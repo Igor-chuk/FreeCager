@@ -42,6 +42,10 @@
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/storage/ltc_lut.gen.h"
 
+#include "modules/modules_enabled.gen.h"
+#ifdef MODULE_CAGE_RT_PREVIEW_ENABLED
+#include "modules/cage_rt_preview/cage_render_bridge.h"
+#endif
 using namespace RendererSceneRenderImplementation;
 
 #define PRELOAD_PIPELINES_ON_SURFACE_CACHE_CONSTRUCTION 1
@@ -2460,7 +2464,11 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	if (rb_data.is_valid() && (using_upscaling || using_taa)) {
 		if (scale_type == SCALE_FSR2) {
-			rb_data->ensure_fsr2(fsr2_effect);
+			bool reset_history = false;
+#ifdef MODULE_CAGE_RT_PREVIEW_ENABLED
+			const uint64_t frame_id = RSG::rasterizer->get_frame_number();
+			reset_history = CageRenderBridge::update_history(rb, p_render_data->scene_data->cam_transform, p_render_data->scene_data->cam_projection, frame_id);
+#endif
 
 			RID exposure;
 			if (RSG::camera_attributes->camera_attributes_uses_auto_exposure(p_render_data->camera_attributes)) {
@@ -2476,7 +2484,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				real_t fovy = p_render_data->scene_data->cam_projection.get_fovy(fov, 1.0 / aspect);
 				Vector2 jitter = p_render_data->scene_data->taa_jitter * Vector2(rb->get_internal_size()) * 0.5f;
 				RendererRD::FSR2Effect::Parameters params;
-				params.context = rb_data->get_fsr2_context();
+				params.context = nullptr;
 				params.internal_size = rb->get_internal_size();
 				params.sharpness = CLAMP(1.0f - (rb->get_fsr_sharpness() / 2.0f), 0.0f, 1.0f);
 				params.color = rb->get_internal_texture(v);
@@ -2487,10 +2495,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				params.output = rb->get_upscaled_texture(v);
 				params.z_near = p_render_data->scene_data->z_near;
 				params.z_far = p_render_data->scene_data->z_far;
-				params.fovy = fovy;
+				params.fovy = Math::deg_to_rad(fovy); // FFX and FreeCager APIs both take radians.
 				params.jitter = jitter;
 				params.delta_time = float(time_step);
-				params.reset_accumulation = false; // FIXME: The engine does not provide a way to reset the accumulation.
+				params.reset_accumulation = reset_history;
 
 				Projection correction;
 				correction.set_depth_correction(true, true, false);
@@ -2501,6 +2509,11 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				const Transform3D &cur_transform = p_render_data->scene_data->cam_transform;
 				params.reprojection = (correction * prev_proj) * prev_transform.affine_inverse() * cur_transform * (correction * cur_proj).inverse();
 
+				#ifdef MODULE_CAGE_RT_PREVIEW_ENABLED
+				if (CageRenderBridge::upscale(rb, params, v, frame_id)) continue;
+#endif
+				rb_data->ensure_fsr2(fsr2_effect);
+				params.context = rb_data->get_fsr2_context();
 				fsr2_effect->upscale(params);
 			}
 

@@ -1,4 +1,6 @@
 #include "cage_path_tracer_3d.h"
+#include "scene/main/scene_tree.h"
+#include "scene/main/window.h"
 #include "cage_path_view_source.gen.h"
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
@@ -23,7 +25,7 @@ void CagePathTracer3D::set_surface_reflections(bool active,bool fallback){
 	if(driver){driver->set("surface_reflections",active);driver->set("auto_use_probes",fallback);}
 }
 void CagePathTracer3D::set_global_scope(int p_scope) {
-	int value = CLAMP(p_scope,0,2);
+	int value = CLAMP(p_scope,0,3);
 	if (global_scope == value) {return;} global_scope = value;
 	if (driver) {driver->set("global_scope",value);}
 }
@@ -57,10 +59,20 @@ float CagePathTracer3D::trace_exposure(Camera3D *p_camera) const {
 }
 void CagePathTracer3D::_notification(int p_what) {
 	if (p_what == NOTIFICATION_READY && !Engine::get_singleton()->is_editor_hint() && !driver) {
-		Ref<Script> script = Object::cast_to<Script>(ClassDB::instantiate("GDScript"));
-		if (script.is_null()) { return; }
-		script->set_source_code(String::utf8(CAGE_PATH_VIEW_SOURCE));
-		if (script->reload() != OK || !script->can_instantiate()) { return; }
+		// Embedded GDScript includes inner shader classes. Recompiling for every scene kept
+		// ~955 KiB in the language's class cache per transition. The Window outlives scene
+		// changes but is destroyed before ScriptServer; this is deliberately not a static Ref.
+		Window *window = get_tree()->get_root();
+		static ObjectID compiled;
+		Ref<Script> script(ObjectDB::get_instance<Script>(compiled));
+		if (script.is_null()) {
+			script = Object::cast_to<Script>(ClassDB::instantiate("GDScript"));
+			if (script.is_null()) return;
+			script->set_source_code(String::utf8(CAGE_PATH_VIEW_SOURCE));
+			if (script->reload() != OK || !script->can_instantiate()) return;
+			compiled = script->get_instance_id();
+		}
+		window->set_meta(SNAME("_freecager_runtime_controller_script"), script);
 		driver = memnew(Node);
 		driver->set_script(script);
 		driver->set("surface_reflections",surface_reflections);driver->set("auto_use_probes",auto_use_probes);driver->set("global_scope",global_scope); driver->set("mode", mode); driver->set("max_side", max_trace_side); driver->set("quality", reconstruction_quality);

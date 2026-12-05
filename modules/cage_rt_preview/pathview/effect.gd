@@ -13,7 +13,7 @@ const HISTORY_BYTES_PER_SAMPLE := 48
 const EDGE_BYTES_PER_PIXEL := 16
 const MASK_BYTES_PER_PIXEL := 8
 const EDGE_MAX_PIXELS := 4194304
-const EDGE_QUALITY_SAMPLES := [2,4,4,8]
+const EDGE_QUALITY_SAMPLES := [2,4,8,16]
 const MAX_TRACE_SAMPLES := 2097152
 const WORLD_UBO_BYTES := 1408
 const TRACE_SCALE := [.50, 2.0/3.0, 1.0, 1.0]
@@ -244,7 +244,7 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	var camera:=sd.get_cam_transform()
 	var view:=Projection(camera.affine_inverse())
 	var proj:=base*view
-	var key:Array=[size,small,state.gen,state.sun,state.sun_color,state.sun_energy,state.sun_params,state.emission_exposure,state.far_z,state.mirrors_only,state.mirror_on,state.local_lights,state.sky,state.ground,state.ambient,quality]
+	var key:Array=[size,small,state.gen,state.sun,state.sun_color,state.sun_energy,state.sun_params,state.emission_exposure,state.far_z,state.mirrors_only,state.scene_rt,state.mirror_on,state.local_lights,state.sky,state.ground,state.ambient,quality]
 	var why:="none"
 	if key!=_last_key:
 		why="resolution_scene_or_lighting_changed"
@@ -261,7 +261,7 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	_matrix(args,_last_view_projection if valid else proj)
 	_matrix(args,view)
 	var sun:Vector3=state.sun;var sc:Color=state.sun_color
-	args.append_array(PackedFloat32Array([0,state.far_z,1 if state.mirrors_only else 0,float(state.local_lights.size()/20),sun.x,sun.y,sun.z,state.sun_energy,sc.r,sc.g,sc.b,state.emission_exposure]))
+	args.append_array(PackedFloat32Array([0,state.far_z,1 if state.mirrors_only else (2 if state.scene_rt else 0),float(state.local_lights.size()/20),sun.x,sun.y,sun.z,state.sun_energy,sc.r,sc.g,sc.b,state.emission_exposure]))
 	var sky:Color=state.sky;var ground:Color=state.ground;var ambient:Color=state.ambient
 	args.append_array(PackedFloat32Array([sky.r,sky.g,sky.b,float(state.water.size()/24),ground.r,ground.g,ground.b,1 if state.mirror_on else 0,ambient.r,ambient.g,ambient.b,float(state.special_geometry),1.0 if valid else 0.0,float(_seed),float(cap),1.0 if water_same else 0.0]))
 	args.append_array(state.sun_params)

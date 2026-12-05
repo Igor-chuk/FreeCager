@@ -235,7 +235,7 @@ Traced trace_sample(vec2 uv,vec2 dims,uint rng,bool direct_only){
    break;
   }
   bool mirror=face.albedo[id].a>.5;
-  if(b==0 && ((cam.limits.z>.5 && !mirror)||(cam.ground.w<.5 && mirror)))break;
+  if(b==0 && ((cam.limits.z==1. && !mirror)||(cam.ground.w<.5 && mirror)))break;
   vec3 hit=o+d*info.y;
   vec3 gn=geom.normal[id*8].xyz;
   vec3 n=geom.normal[id*8+1].xyz*(1.-info.z-info.w)+geom.normal[id*8+2].xyz*info.z+geom.normal[id*8+3].xyz*info.w;
@@ -247,7 +247,7 @@ Traced trace_sample(vec2 uv,vec2 dims,uint rng,bool direct_only){
   }
   o=hit+gn*eps;far_t=cam.limits.y;
   accumulate_flux(wt*geom.normal[id*8+6].rgb*cam.sunColor.w,deterministic,direct,indirect);
-  if(mirror){if(b==0)first_reflect=true;d=reflect(d,n);continue;}
+  if(mirror){if(b==0)first_reflect=true;if(cam.limits.z==2. && b>0){direct+=wt*cam.sky.rgb;break;}d=reflect(d,n);continue;}
   vec3 base=pigment(id,info.zw);
   vec2 material=clamp(geom.normal[id*8+7].rg,vec2(0),vec2(1));
   float diffuse=1.-material.y;
@@ -285,6 +285,19 @@ Traced trace_sample(vec2 uv,vec2 dims,uint rng,bool direct_only){
    lit+=lc.rgb*falloff*shadow*direct_brdf(base,material,specular,styles,n,-d,L,lod.x);
   }
   accumulate_flux(wt*lit,deterministic,direct,indirect);
+  // Scene RT = deterministic direct light with visibility rays + a single Fresnel-weighted
+  // reflection from authored PBR surfaces. Do not silently run the diffuse path tracer.
+  if(cam.limits.z==2.) {
+   if(b>0 || cam.ground.w<.5)break;
+   vec3 f0=mix(vec3(.16*specular*specular),base,material.y);
+   vec3 F=f0+(vec3(1.)-f0)*fifth(1.-clamp(dot(n,-d),0.,1.));
+   float weight=1.-material.x*material.x;
+   wt*=F*weight*weight;
+   if(max(wt.x,max(wt.y,wt.z))<.003)break;
+   first_reflect=true;d=reflect(d,n);
+   if(material.x>.04){d=normalize(mix(d,cosine_dir(n,rng),material.x*material.x));deterministic=false;}
+   continue;
+  }
   if(b>=2 || direct_only)break;
   wt*=base;
   if(material.y>=.9999 || (material.y>.001 && draw(rng)<material.y)){
@@ -297,9 +310,11 @@ Traced trace_sample(vec2 uv,vec2 dims,uint rng,bool direct_only){
 }
 // Fixed, symmetric rotated-grid strata. All samples belong to the current
 // output pixel and frame, including when a reflection target is moving.
-const vec2 EDGE_TAPS[8]=vec2[](vec2(-.1875,-.375),vec2(.1875,.375),
+const vec2 EDGE_TAPS[16]=vec2[](vec2(-.1875,-.375),vec2(.1875,.375),
  vec2(-.375,.1875),vec2(.375,-.1875),vec2(-.4375,-.0625),vec2(.4375,.0625),
- vec2(-.0625,.4375),vec2(.0625,-.4375));
+ vec2(-.0625,.4375),vec2(.0625,-.4375),
+ vec2(-.46875,.28125),vec2(.46875,-.28125),vec2(-.28125,-.46875),vec2(.28125,.46875),
+ vec2(-.09375,-.15625),vec2(.09375,.15625),vec2(-.15625,.09375),vec2(.15625,-.09375));
 
 PixelSample sample_at(ivec2 q){return current.samples[q.y*sz.src.x+q.x];}
 bool in_range(ivec2 q){return all(greaterThanEqual(q,ivec2(0)))&&all(lessThan(q,sz.src));}

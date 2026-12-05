@@ -861,7 +861,7 @@ void FSR2Effect::upscale(const Parameters &p_params) {
 	dispatch_desc.renderSize.height = p_params.internal_size.height;
 	dispatch_desc.enableSharpening = (p_params.sharpness > 1e-6f);
 	dispatch_desc.sharpness = p_params.sharpness;
-	dispatch_desc.frameTimeDelta = p_params.delta_time;
+	dispatch_desc.frameTimeDelta = p_params.delta_time * 1000.0f; // The FSR2 API uses milliseconds.
 	dispatch_desc.preExposure = 1.0f;
 	dispatch_desc.cameraNear = p_params.z_near;
 	dispatch_desc.cameraFar = p_params.z_far;

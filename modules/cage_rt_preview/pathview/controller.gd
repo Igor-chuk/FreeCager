@@ -6,7 +6,7 @@ var max_side:int=0
 var quality:int=1
 var surface_reflections:=true
 var auto_use_probes:=false
-var global_scope:=0 # legacy selected, full scene, mirrors only
+var global_scope:=0 # 0 legacy, 1 full PT, 2 mirror-only, 3 scene RT (shadows + a specular ray, no diffuse bounces)
 var _meshes:Dictionary={}
 var _lights:Dictionary={}
 var _tracking:=false
@@ -41,7 +41,10 @@ func get_status()->Dictionary:
 	if not _effect or not _reason.is_empty():
 		return {"backend":"raster_probe_reflections" if not _fallback.is_empty() else "raster","reason":_reason,"camera_color_composed":false,"scene_meshes":_meshes.size(),"probes":_fallback.size(),"mirrors":_mirrors,"skipped_surfaces":_skipped}
 	var r:Dictionary=_effect.status()
-	r["skipped_surfaces"]=_skipped;r["skipped_instances"]=_skipped_instances;r["scene_meshes"]=_seen;r["mirrors"]=_mirrors;r["scope"]=global_scope;r["local_lights_budget"]=8;r["water_surfaces"]=_water_count;r["surface_reflections"]="traced" if surface_reflections and not auto_use_probes else ("raster_probe" if not _fallback.is_empty() else "raster")
+	if global_scope==3:
+		r["backend"]="software_vulkan_scene_rt" if str(r.get("backend","")).begins_with("software") else "vulkan_scene_rt"
+		r["max_bounces"]=1;r["diffuse_bounces"]=0;r["reason"]="scene_shadow_and_specular_rays"
+	r["skipped_surfaces"]=_skipped;r["skipped_instances"]=_skipped_instances;r["scene_meshes"]=_seen;r["mirrors"]=_mirrors;r["scope"]=global_scope;r["scene_rt_shadows"]=global_scope==3;r["scene_rt_reflections"]=global_scope==3;r["local_lights_budget"]=8;r["water_surfaces"]=_water_count;r["surface_reflections"]="traced" if surface_reflections and not auto_use_probes else ("raster_probe" if not _fallback.is_empty() else "raster")
 	return r
 func _detach()->void:
 	if is_instance_valid(_pending_camera) and _pending_camera.get_meta("_cage_requested_path",0)==get_instance_id():
@@ -174,7 +177,7 @@ func _update_badge(dt:float)->void:
 	var s:=get_status();var backend:String=s.get("backend","raster");var why:String=s.get("reason","")
 	var b:=""
 	if s.get("camera_color_composed",false):
-		b=("Зеркала" if ru else "Mirrors") if global_scope==2 else ("Трассировка сцены" if ru else "Scene path tracing")
+		b=("Зеркала" if ru else "Mirrors") if global_scope==2 else (("RT-тени и отражения" if ru else "Scene RT shadows and reflections") if global_scope==3 else ("Трассировка путей" if ru else "Scene path tracing"))
 		b+="  ·  Vulkan RT";b+=(" (программный)" if ru else " (software)") if backend.begins_with("software") else ""
 		var dim:Vector2i=s.get("trace_size",Vector2i.ZERO)
 		b+="  ·  %d×%d"%[dim.x,dim.y]
@@ -196,7 +199,8 @@ func _update_badge(dt:float)->void:
 func _process(_delta:float)->void:
 	_update_badge(_delta)
 	var requested:bool=mode==2 or (mode==0 and ProjectSettings.get_setting("rendering/cage/path_view/enabled",false))
-	if not requested:
+	if not requested or (not global_scope and not CageGraphicsSettings.is_local_tracing_allowed()):
+		_clear_fallback()
 		if _effect or is_instance_valid(_pending_camera):_detach()
 		_reason="disabled";return
 	var camera:=get_viewport().get_camera_3d()
@@ -248,12 +252,13 @@ func _process(_delta:float)->void:
 		_effect=Effect.new();fx.append(_effect);_composite.compositor_effects=fx;_camera.compositor=_composite
 		_camera.set_meta("_cage_path_controller",get_instance_id())
 	var selected:Array[MeshInstance3D]=[]
-	var sig:Array=[_change_epoch]
+	var sig:Array=[_change_epoch,global_scope]
 	_seen=0;_mirrors=0;_skipped_instances=0;_water_count=0
 	var water:=PackedFloat32Array()
 	var scene_meshes:Array=_objects(_meshes) if global_scope else get_tree().get_nodes_in_group("cage_path_geometry")
 	for n in scene_meshes:
 		if not n is MeshInstance3D or not n.is_visible_in_tree() or n.get_world_3d()!=camera.get_world_3d() or not (n.layers&camera.cull_mask) or not n.mesh:continue
+		if global_scope==3 and get_tree().current_scene and n!=get_tree().current_scene and not get_tree().current_scene.is_ancestor_of(n):continue
 		_seen+=1
 		if _is_mirror(n):_mirrors+=1
 		if n.is_class("CageWaterSurface3D"):
@@ -306,6 +311,7 @@ func _process(_delta:float)->void:
 	var scene_lights:Array=_objects(_lights) if global_scope else get_tree().get_nodes_in_group("cage_path_sun")
 	for l in scene_lights:
 		if not l is Light3D or l.get_world_3d()!=camera.get_world_3d() or not l.is_visible_in_tree() or absf(l.light_energy)<.00001:continue
+		if global_scope==3 and get_tree().current_scene and l!=get_tree().current_scene and not get_tree().current_scene.is_ancestor_of(l):continue
 		var srgb:Color=l.light_color
 		var linear:=srgb.srgb_to_linear() * (l.get_correlated_color() as Color if physical else Color.WHITE)
 		var strength:float=l.light_energy * (-1.0 if l.light_negative else 1.0) * exposure
@@ -327,7 +333,7 @@ func _process(_delta:float)->void:
 			var cone_exp:float=1./maxf(.0001,l.spot_angle_attenuation) if l is SpotLight3D else 1.
 			locals.append_array(PackedFloat32Array([lp.x,lp.y,lp.z,radius,lc.r,lc.g,lc.b,att,dir.x,dir.y,dir.z,cone,
 				cone_exp,shadow,receivers,casters,l.light_specular*2.0,l.distance_fade_begin,l.distance_fade_shadow,l.distance_fade_length if l.distance_fade_enabled else 0.]))
-	_effect.commit({"on":true,"mirrors_only":global_scope==2,"mirror_on":surface_reflections and not auto_use_probes,"gen":_generation,"vertices":_vertices,"colors":_colors,"normals":_normals,"texels":_texels,"local_lights":locals,"water":water,"sun":sun,"sun_color":sc,"sun_energy":power,"sun_params":sun_params,"emission_exposure":exposure,"sky":sky,"ground":ground,"ambient":ambient,"max_side":max_side,"quality":quality,"far_z":camera.far,"software":soft,"special_geometry":_special_geometry,
+	_effect.commit({"on":true,"mirrors_only":global_scope==2,"scene_rt":global_scope==3,"mirror_on":surface_reflections and not auto_use_probes,"gen":_generation,"vertices":_vertices,"colors":_colors,"normals":_normals,"texels":_texels,"local_lights":locals,"water":water,"sun":sun,"sun_color":sc,"sun_energy":power,"sun_params":sun_params,"emission_exposure":exposure,"sky":sky,"ground":ground,"ambient":ambient,"max_side":max_side,"quality":quality,"far_z":camera.far,"software":soft,"special_geometry":_special_geometry,
 		"edge_aa":ProjectSettings.get_setting("rendering/cage/studio/trace_edge_aa",true)})
 
 # Bounded atlas: never read a runtime ViewportTexture or GPU-only procedural texture;

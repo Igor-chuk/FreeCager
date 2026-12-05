@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "project_dialog.h"
+#include "core/object/class_db.h"
 
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
@@ -575,6 +576,10 @@ void ProjectDialog::ok_pressed() {
 		// and "gl_compatibility" for the web override.
 		String renderer_type = renderer_button_group->get_pressed_button()->get_meta(SNAME("rendering_method"));
 		initial_settings["rendering/renderer/rendering_method"] = renderer_type;
+		if (ClassDB::class_exists(SNAME("CageGraphicsSettings"))) {
+			initial_settings["rendering/cage/optimization/profile"] = 0;
+			initial_settings["rendering/cage/studio/auto_nested_scenes"] = true;
+		}
 
 		EditorSettings::get_singleton()->set("project_manager/default_renderer", renderer_type);
 		EditorSettings::get_singleton()->save();

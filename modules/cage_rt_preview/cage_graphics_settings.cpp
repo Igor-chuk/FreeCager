@@ -1,4 +1,6 @@
 #include "cage_graphics_settings.h"
+#include "cage_scene_policy.h"
+#include "cage_render_bridge.h"
 #include "cage_settings_menu_source.gen.h"
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
@@ -12,7 +14,12 @@
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_device.h"
 #include "core/os/os.h"
+bool CageGraphicsSettings::explicit_rt_off() const { return (rt>=0?rt:int(GLOBAL_GET("rendering/cage/player/reflections_policy")))==OFF; }
+bool CageGraphicsSettings::explicit_pt_off() const { return (pt>=0?pt:int(GLOBAL_GET("rendering/cage/player/path_policy")))==OFF; }
+bool CageGraphicsSettings::explicit_path_on() const { return pt==ON || (pt<0 && int(GLOBAL_GET("rendering/cage/player/path_policy"))==ON); }
+bool CageGraphicsSettings::is_local_tracing_allowed() const { return !scene_policy || scene_policy->local_allowed; }
 void CageGraphicsSettings::_bind_methods(){
+ ClassDB::bind_method(D_METHOD("is_local_tracing_allowed"), &CageGraphicsSettings::is_local_tracing_allowed);
  ClassDB::bind_method(D_METHOD("set_reflections_policy","policy"),&CageGraphicsSettings::set_reflections_policy);
  ClassDB::bind_method(D_METHOD("set_path_policy","policy"),&CageGraphicsSettings::set_path_policy);
  ClassDB::bind_method(D_METHOD("set_quality","quality"),&CageGraphicsSettings::set_quality);
@@ -70,8 +77,8 @@ bool CageGraphicsSettings::load_user_settings(){
  rt=a;pt=b;quality=q;return true;
 }
 Dictionary CageGraphicsSettings::get_status() const {
- Dictionary d; d["reflections_policy"]=get_reflections_policy();d["path_policy"]=get_path_policy();d["quality"]=get_quality();
- d["mode"]=effective_mode(); d["physical_rt_capable"]=is_hardware_capable();d["mean_frame_ms"]=mean_ms;d["target_ms"]=double(GLOBAL_GET("rendering/cage/player/frame_budget_ms"));d["auto_rt"]=auto_rt;d["auto_pt"]=auto_pt;d["trace_side"]=trace_side();
+ Dictionary d; d["providers"]=CageRenderBridge::status(); if(scene_policy) d["scene"]=scene_policy->status(); d["reflections_policy"]=get_reflections_policy();d["path_policy"]=get_path_policy();d["quality"]=get_quality();
+ d["project_mode"]=effective_mode(); d["mode"]=scene_policy?scene_policy->request:effective_mode(); d["physical_rt_capable"]=is_hardware_capable();d["mean_frame_ms"]=mean_ms;d["target_ms"]=double(GLOBAL_GET("rendering/cage/player/frame_budget_ms"));d["auto_rt"]=auto_rt;d["auto_pt"]=auto_pt;d["trace_side"]=trace_side();
  SceneTree *t=SceneTree::get_singleton();Node *n=t?t->get_first_node_in_group("_cage_live_rendering"):nullptr;
  Dictionary b;if(n){b=n->call("get_status");}else{b["backend"]="raster";b["reason"]=(get_path_policy()==AUTO||get_reflections_policy()==AUTO)?"auto_raster_budget_or_device":"effects_off";}
  d["runtime"]=b;return d;

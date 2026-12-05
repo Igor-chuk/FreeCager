@@ -29,6 +29,12 @@
 /**************************************************************************/
 
 #include "game_graphics_pane.h"
+#include "modules/modules_enabled.gen.h"
+#ifdef MODULE_CAGE_RT_PREVIEW_ENABLED
+#include "modules/cage_rt_preview/cage_render_bridge.h"
+#include "scene/gui/dialogs.h"
+#include "core/io/file_access.h"
+#endif
 
 #include "core/config/project_settings.h"
 #include "core/string/translation_server.h"
@@ -316,6 +322,39 @@ GameGraphicsPane::GameGraphicsPane(ProjectSettingsEditor *p_host) {
 	};
 	VBoxContainer *quality_page = section_page("CageQuality");
 	VBoxContainer *quality_card = add_graphics_card(quality_page, TTR("Image Quality"));
+	if (ClassDB::class_exists(SNAME("CageGraphicsSettings"))) {
+		scene_profile = memnew(OptionButton);
+		scene_profile->set_name("CageOptimizationProfile");
+		scene_profile->set_fit_to_longest_item(false);
+		scene_profile->add_item(studio_text("Existing project settings","Настройки существующего проекта"));
+		scene_profile->add_item(studio_text("Auto: match scene","Авто: по сцене"));
+		scene_profile->add_item(studio_text("2D: keep canvas crisp","2D: чёткий холст"));
+		scene_profile->add_item(studio_text("3D: native edges and culling","3D: сглаживание и отсечение"));
+		scene_profile->add_item(studio_text("Off","Выкл."));
+		scene_profile->add_item(studio_text("Custom: manual settings","Вручную"));
+		scene_profile->connect(SNAME("item_selected"), callable_mp(this, &GameGraphicsPane::_scene_profile_changed));
+		_add_field(quality_card, studio_text("Optimization profile","Профиль оптимизации"), scene_profile);
+		add_note(quality_card, studio_text("Auto leaves canvas/UI sharp. In 3D it smooths native-resolution edges and uses authored occluders. It never lowers resolution or enables path tracing.", "Авто не размывает 2D и интерфейс. В 3D сглаживает края при родном разрешении и использует подготовленные окклюдеры. Разрешение не снижается, трассировка путей не включается."));
+	}
+#ifdef MODULE_CAGE_RT_PREVIEW_ENABLED
+		if (!CageRenderBridge::platform_suffix().is_empty()) {
+			provider_mode = memnew(OptionButton);provider_mode->set_name("CageRenderProvider");
+			provider_mode->set_fit_to_longest_item(false);
+			provider_mode->add_item(studio_text("Native / bilinear","Нативный / билинейный"));
+			provider_mode->add_item("AMD FSR 1");provider_mode->add_item("AMD FSR 2");
+			provider_mode->add_item(studio_text("Trusted native adapter…","Доверенный нативный адаптер…"));
+			provider_mode->connect(SNAME("item_selected"),callable_mp(this,&GameGraphicsPane::_provider_choose));
+			_add_field(quality_card,studio_text("Frame reconstruction","Реконструкция кадра"),provider_mode);
+			provider_status=memnew(Label);provider_status->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);quality_card->add_child(provider_status);
+			Button *pick=memnew(Button);pick->set_text(studio_text("Choose / replace native adapter…","Выбрать / заменить нативный адаптер…"));pick->set_name("CageRenderProviderBrowse");pick->connect(SNAME("pressed"),callable_mp(this,&GameGraphicsPane::_provider_choose).bind(3));quality_card->add_child(pick);
+			provider_picker=memnew(EditorFileDialog);provider_picker->set_name("CageRenderProviderPicker");provider_picker->set_access(FileDialog::ACCESS_RESOURCES);
+			provider_picker->set_file_mode(FileDialog::FILE_MODE_OPEN_FILE);
+			provider_picker->add_filter(CageRenderBridge::platform_suffix()=="linux"?"*.cagerp.so":"*.cagerp.dll","FreeCager ABI v1");
+			provider_picker->connect(SNAME("file_selected"),callable_mp(this,&GameGraphicsPane::_provider_selected));add_child(provider_picker);
+			provider_confirm=memnew(ConfirmationDialog);provider_confirm->set_name("CageRenderProviderTrust");provider_confirm->set_title(studio_text("Trust native code?","Доверять нативному коду?"));
+			provider_confirm->connect(SNAME("confirmed"),callable_mp(this,&GameGraphicsPane::_provider_confirm));add_child(provider_confirm);
+		}
+#endif
 	quality_preset = memnew(OptionButton);
 	quality_preset->set_name("CageQualityPreset");
 	quality_preset->add_item(TTR("Custom"));
@@ -397,7 +436,7 @@ GameGraphicsPane::GameGraphicsPane(ProjectSettingsEditor *p_host) {
 		path_view->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);
 		path_view->connect(SNAME("toggled"), callable_mp(this, &GameGraphicsPane::_path_view_toggled));
 		path_card->add_child(path_view);
-		add_note(path_card, TTR("Add a CagePathTracer3D to opt a camera into this mode. Supported Vulkan RT is required; the renderer keeps raster output on unsupported systems. This does not start CPU rendering in the game."));
+		add_note(path_card, TTR("Choose Scene rendering on the root of a 3D scene. Existing CagePathTracer3D nodes remain supported. Unsupported devices keep raster rendering; CPU tracing never starts automatically."));
 	}
 	VBoxContainer *feature_card = add_graphics_card(advanced_page, TTR("Experimental CAGE features"));
 	add_note(feature_card, TTR("For screen-space reflections, open Environment and select a WorldEnvironment. For a local hybrid reflection, add a CageReflectionPlane3D node. This is not a switch for the whole game."));
@@ -770,7 +809,44 @@ void GameGraphicsPane::_studio_action(int action) {
 	}
 #endif
 }
+#ifdef MODULE_CAGE_RT_PREVIEW_ENABLED
+void GameGraphicsPane::_provider_sync(){
+	if(!provider_mode) return;
+	const String os=CageRenderBridge::platform_suffix(),path=CageRenderBridge::get_library(os),hash=CageRenderBridge::get_hash(os);
+	bool external=bool(GLOBAL_GET("rendering/cage/providers/enabled"));
+	const int mode=GLOBAL_GET("rendering/scaling_3d/mode");
+	provider_mode->select(external?3:CLAMP(mode,0,2));
+	provider_status->set_text(external?(path.get_file()+" · "+(CageRenderBridge::has_local_trust(path,hash)?studio_text("trusted here","доверен здесь"):studio_text("not trusted on this machine; using FSR2","здесь не доверен; используется FSR2"))):
+		studio_text("FSR 2 and native adapters use Forward+. Render scale is unchanged. Vendor SDKs require a matching adapter.","FSR 2 и нативные адаптеры используют Forward+. Масштаб не меняется. Для SDK производителя нужен совместимый адаптер."));
+}
+void GameGraphicsPane::_provider_choose(int i) {
+	if(i==3){_provider_sync();provider_picker->popup_file_dialog();return;}
+	if(i<0||i>2)return;
+	_change_project("rendering/cage/providers/enabled",false);_change_project("rendering/scaling_3d/mode",i);_provider_sync();
+}
+void GameGraphicsPane::_provider_selected(const String &file){
+	provider_selected=ProjectSettings::get_singleton()->localize_path(file);provider_sha="";
+	if (!CageRenderBridge::valid_path(provider_selected,CageRenderBridge::platform_suffix())) return;
+	provider_sha=FileAccess::get_sha256(file); if(provider_sha.length()!=64)return;
+	provider_confirm->set_text(studio_text("This library runs native code with the game's permissions. Trust only a library you built or verified. The editor will not load it here.","Эта библиотека выполняет нативный код с правами игры. Доверяйте только проверенной или собранной вами библиотеке. Редактор не загрузит её сейчас.")+"\n\n"+provider_selected.get_file()+"\nSHA-256: "+provider_sha.substr(0,32)+"\n                "+provider_sha.substr(32));
+	provider_confirm->popup_centered();
+}
+void GameGraphicsPane::_provider_confirm(){
+	if(!CageRenderBridge::trust_for_editor(provider_selected,provider_sha))return;
+	const String os=CageRenderBridge::platform_suffix();
+	_change_project("rendering/cage/providers/library_"+os,provider_selected);
+	_change_project("rendering/cage/providers/sha256_"+os,provider_sha);
+	_change_project("rendering/scaling_3d/mode",2);_change_project("rendering/cage/providers/enabled",true);_provider_sync();
+}
+#endif
+void GameGraphicsPane::_scene_profile_changed(int i) {
+	if (i >= 0 && i < 6) _change_project("rendering/cage/optimization/profile", i-1);
+}
 void GameGraphicsPane::_sync_quick() {
+#ifdef MODULE_CAGE_RT_PREVIEW_ENABLED
+	_provider_sync();
+#endif
+	if (scene_profile) scene_profile->select(CLAMP(int(GLOBAL_GET("rendering/cage/optimization/profile"))+1, 0, 5));
 	if (!is_visible_in_tree()) {
 		return;
 	}

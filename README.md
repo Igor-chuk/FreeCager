@@ -91,6 +91,8 @@ The editor and template appear in `bin/`. With the flags above, the build output
 
 To export a game, create a **Linux** preset and select the template built from this tree under **Custom Template → Release**. The stock Godot template does not contain FreeCager’s classes. Build Rust/C++ for the export target first, then distribute the exported executable with any libraries and data files copied alongside it.
 
+[Scene-wide tracing, AA profiles and trusted native render adapters](docs/RENDERING-LOCATION.md)
+
 ## Current limits
 
 - Live tracing requires **Forward+ / Vulkan** and a GPU/driver exposing the required Vulkan ray-tracing features. On unsupported devices, the game keeps raster rendering and can use available reflection probes. Probes are approximate, not per-pixel ray tracing.

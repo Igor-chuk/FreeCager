@@ -1,0 +1,12 @@
+config_version=5
+[application]
+config/name="FreeCager Render Provider QA"
+run/main_scene="res://export_main.tscn"
+[display]
+window/size/viewport_width=480
+window/size/viewport_height=270
+[rendering]
+renderer/rendering_method="forward_plus"
+scaling_3d/mode=2
+scaling_3d/scale=0.65
+cage/studio/play_status=false
