@@ -17,9 +17,14 @@
 bool CageGraphicsSettings::explicit_rt_off() const { return (rt>=0?rt:int(GLOBAL_GET("rendering/cage/player/reflections_policy")))==OFF; }
 bool CageGraphicsSettings::explicit_pt_off() const { return (pt>=0?pt:int(GLOBAL_GET("rendering/cage/player/path_policy")))==OFF; }
 bool CageGraphicsSettings::explicit_path_on() const { return pt==ON || (pt<0 && int(GLOBAL_GET("rendering/cage/player/path_policy"))==ON); }
-bool CageGraphicsSettings::is_local_tracing_allowed() const { return !scene_policy || scene_policy->local_allowed; }
+bool CageGraphicsSettings::is_local_tracing_allowed(Node *controller) const {
+ if (!scene_policy || scene_policy->local_allowed) return true;
+ if (!controller) return false; // Public policy status for the main viewport.
+ SceneTree *t=SceneTree::get_singleton();
+ return !t || controller->get_viewport()!=t->get_root();
+}
 void CageGraphicsSettings::_bind_methods(){
- ClassDB::bind_method(D_METHOD("is_local_tracing_allowed"), &CageGraphicsSettings::is_local_tracing_allowed);
+ ClassDB::bind_method(D_METHOD("is_local_tracing_allowed", "controller"), &CageGraphicsSettings::is_local_tracing_allowed, DEFVAL(Variant()));
  ClassDB::bind_method(D_METHOD("set_reflections_policy","policy"),&CageGraphicsSettings::set_reflections_policy);
  ClassDB::bind_method(D_METHOD("set_path_policy","policy"),&CageGraphicsSettings::set_path_policy);
  ClassDB::bind_method(D_METHOD("set_quality","quality"),&CageGraphicsSettings::set_quality);

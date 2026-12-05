@@ -3,6 +3,7 @@
 #include "core/variant/variant.h"
 #include "core/object/class_db.h"
 class CageScenePolicy;
+class Node;
 class CageGraphicsSettings : public Object {
  GDCLASS(CageGraphicsSettings,Object);
  int rt=-1, pt=-1, quality=-1; bool attempted_load=false;
@@ -15,7 +16,7 @@ protected:
 public:
  CageScenePolicy *scene_policy=nullptr;
  bool explicit_path_on() const;
-	bool explicit_rt_off() const; bool explicit_pt_off() const; bool is_local_tracing_allowed() const;
+	bool explicit_rt_off() const; bool explicit_pt_off() const; bool is_local_tracing_allowed(Node *p_controller = nullptr) const;
  enum Policy { OFF=0, AUTO=1, ON=2 };
  enum Quality { PERFORMANCE=0, BALANCED=1, HIGH=2, CINEMATIC=3 };
  void set_reflections_policy(int p_value);void set_path_policy(int p_value);void set_quality(int p_value);

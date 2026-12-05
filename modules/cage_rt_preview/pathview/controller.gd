@@ -199,7 +199,7 @@ func _update_badge(dt:float)->void:
 func _process(_delta:float)->void:
 	_update_badge(_delta)
 	var requested:bool=mode==2 or (mode==0 and ProjectSettings.get_setting("rendering/cage/path_view/enabled",false))
-	if not requested or (not global_scope and not CageGraphicsSettings.is_local_tracing_allowed()):
+	if not requested or (not global_scope and not CageGraphicsSettings.is_local_tracing_allowed(self)):
 		_clear_fallback()
 		if _effect or is_instance_valid(_pending_camera):_detach()
 		_reason="disabled";return
