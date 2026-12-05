@@ -1,0 +1,634 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://water_controls.gd" id="control"]
+[ext_resource type="ArrayMesh" path="res://ship.obj" id="ship"]
+
+[sub_resource type="StandardMaterial3D" id="Plaster"]
+albedo_color = Color(0.84706,0.79608,0.69412,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Sage"]
+albedo_color = Color(0.45882,0.57647,0.51373,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Sill"]
+albedo_color = Color(0.20392,0.29412,0.31373,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Roof"]
+albedo_color = Color(0.44706,0.2549,0.21569,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Wood"]
+albedo_color = Color(0.61569,0.4549,0.32941,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Old"]
+albedo_color = Color(0.38431,0.30588,0.23922,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Brass"]
+albedo_color = Color(0.73333,0.57255,0.34118,1)
+metallic = 0.65
+roughness = 0.35
+
+[sub_resource type="StandardMaterial3D" id="Signal"]
+albedo_color = Color(0.72157,0.24314,0.19216,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="SignalLit"]
+albedo_color = Color(0.98039,0.37647,0.23137,1)
+metallic = 0.0
+roughness = 0.38
+emission_enabled = true
+emission = Color(0.84314,0.17255,0.09804,1)
+emission_energy_multiplier = 1.8
+
+[sub_resource type="StandardMaterial3D" id="Paper"]
+albedo_color = Color(0.89804,0.84314,0.68627,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Deep"]
+albedo_color = Color(0.16078,0.26667,0.29804,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Rock"]
+albedo_color = Color(0.52157,0.4902,0.41961,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="BoxMesh" id="G0"]
+material = SubResource("Old")
+size = Vector3(0.95, 0.11, 0.115)
+
+[sub_resource type="BoxMesh" id="G1"]
+material = SubResource("Wood")
+size = Vector3(0.95, 0.11, 0.115)
+
+[sub_resource type="CylinderMesh" id="G2"]
+material = SubResource("Old")
+top_radius = 0.14
+bottom_radius = 0.115
+height = 1.8
+radial_segments = 12
+rings = 1
+
+[sub_resource type="CylinderMesh" id="G3"]
+material = SubResource("Brass")
+top_radius = 0.13
+bottom_radius = 0.13
+height = 0.1
+radial_segments = 12
+rings = 1
+
+[sub_resource type="BoxMesh" id="G4"]
+material = SubResource("Rock")
+size = Vector3(14, 1, 1.2)
+
+[sub_resource type="BoxMesh" id="G5"]
+material = SubResource("Wood")
+size = Vector3(14.3, 0.14, 1.48)
+
+[sub_resource type="BoxMesh" id="G6"]
+material = SubResource("Sage")
+size = Vector3(1.5, 1.18, 1.1)
+
+[sub_resource type="BoxMesh" id="G7"]
+material = SubResource("Roof")
+size = Vector3(1.74, 0.125, 0.78)
+
+[sub_resource type="BoxMesh" id="G8"]
+material = SubResource("Sill")
+size = Vector3(0.3, 0.39, 0.065)
+
+[sub_resource type="BoxMesh" id="G9"]
+material = SubResource("Wood")
+size = Vector3(0.25, 0.023, 0.04)
+
+[sub_resource type="BoxMesh" id="G10"]
+material = SubResource("Plaster")
+size = Vector3(1.8, 1.56, 1.1)
+
+[sub_resource type="BoxMesh" id="G11"]
+material = SubResource("Roof")
+size = Vector3(2.04, 0.125, 0.78)
+
+[sub_resource type="BoxMesh" id="G12"]
+material = SubResource("Sage")
+size = Vector3(1.75, 1.18, 1.1)
+
+[sub_resource type="BoxMesh" id="G13"]
+material = SubResource("Roof")
+size = Vector3(1.99, 0.125, 0.78)
+
+[sub_resource type="BoxMesh" id="G14"]
+material = SubResource("Plaster")
+size = Vector3(1.7, 1.56, 1.1)
+
+[sub_resource type="BoxMesh" id="G15"]
+material = SubResource("Roof")
+size = Vector3(1.94, 0.125, 0.78)
+
+[sub_resource type="CylinderMesh" id="G16"]
+material = SubResource("Rock")
+top_radius = 0.59
+bottom_radius = 0.68
+height = 1.2
+radial_segments = 32
+rings = 1
+
+[sub_resource type="CylinderMesh" id="G17"]
+material = SubResource("Paper")
+top_radius = 0.49
+bottom_radius = 0.57
+height = 1.0
+radial_segments = 32
+rings = 1
+
+[sub_resource type="CylinderMesh" id="G18"]
+material = SubResource("Signal")
+top_radius = 0.43
+bottom_radius = 0.49
+height = 0.65
+radial_segments = 32
+rings = 1
+
+[sub_resource type="CylinderMesh" id="G19"]
+material = SubResource("Paper")
+top_radius = 0.39
+bottom_radius = 0.43
+height = 0.45
+radial_segments = 32
+rings = 1
+
+[sub_resource type="CylinderMesh" id="G20"]
+material = SubResource("Brass")
+top_radius = 0.58
+bottom_radius = 0.58
+height = 0.12
+radial_segments = 32
+rings = 1
+
+[sub_resource type="CylinderMesh" id="G21"]
+material = SubResource("SignalLit")
+top_radius = 0.3
+bottom_radius = 0.3
+height = 0.5
+radial_segments = 32
+rings = 1
+
+[sub_resource type="CylinderMesh" id="G22"]
+material = SubResource("Brass")
+top_radius = 0.53
+bottom_radius = 0.53
+height = 0.11
+radial_segments = 32
+rings = 1
+
+[sub_resource type="CylinderMesh" id="G23"]
+material = SubResource("Roof")
+top_radius = 0.06
+bottom_radius = 0.62
+height = 0.35
+radial_segments = 32
+rings = 1
+
+[sub_resource type="CylinderMesh" id="G24"]
+material = SubResource("Sill")
+top_radius = 0.022
+bottom_radius = 0.022
+height = 0.52
+radial_segments = 10
+rings = 1
+
+[sub_resource type="BoxMesh" id="G25"]
+material = SubResource("Wood")
+size = Vector3(0.13, 0.07, 0.63)
+
+[sub_resource type="Environment" id="Dusk"]
+background_mode = 1
+background_color = Color(0.61569,0.68235,0.6902,1)
+ambient_light_source = 2
+ambient_light_color = Color(0.72157,0.79608,0.78824,1)
+ambient_light_energy = 0.74
+tonemap_mode = 2
+
+[node name="LanternQuay" type="Node3D"]
+
+[node name="Weathered pier" type="Node3D" parent="."]
+
+[node name="Harbor light" type="Node3D" parent="."]
+
+[node name="Skiff" type="Node3D" parent="."]
+
+[node name="Quay buildings" type="Node3D" parent="."]
+
+[node name="Detail117" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G0")
+position = Vector3(-3.2, 1, -2.62)
+
+[node name="Detail118" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, -2.49)
+
+[node name="Detail119" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, -2.36)
+
+[node name="Detail120" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, -2.23)
+
+[node name="Detail121" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G0")
+position = Vector3(-3.2, 1, -2.1)
+
+[node name="Detail122" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, -1.97)
+
+[node name="Detail123" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, -1.84)
+
+[node name="Detail124" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, -1.71)
+
+[node name="Detail125" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G0")
+position = Vector3(-3.2, 1, -1.58)
+
+[node name="Detail126" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, -1.45)
+
+[node name="Detail127" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, -1.32)
+
+[node name="Detail128" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, -1.19)
+
+[node name="Detail129" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G0")
+position = Vector3(-3.2, 1, -1.06)
+
+[node name="Detail130" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, -0.93)
+
+[node name="Detail131" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, -0.8)
+
+[node name="Detail132" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, -0.67)
+
+[node name="Detail133" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G0")
+position = Vector3(-3.2, 1, -0.54)
+
+[node name="Detail134" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, -0.41)
+
+[node name="Detail135" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, -0.28)
+
+[node name="Detail136" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, -0.15)
+
+[node name="Detail137" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G0")
+position = Vector3(-3.2, 1, -0.02)
+
+[node name="Detail138" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, 0.11)
+
+[node name="Detail139" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, 0.24)
+
+[node name="Detail140" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, 0.37)
+
+[node name="Detail141" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G0")
+position = Vector3(-3.2, 1, 0.5)
+
+[node name="Detail142" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, 0.63)
+
+[node name="Detail143" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, 0.76)
+
+[node name="Detail144" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G1")
+position = Vector3(-3.2, 1, 0.89)
+
+[node name="Detail145" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G0")
+position = Vector3(-3.2, 1, 1.02)
+
+[node name="Detail146" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G2")
+position = Vector3(-3.62, 0.39, -2.7)
+
+[node name="Detail147" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G3")
+position = Vector3(-3.62, 1.22, -2.7)
+
+[node name="Detail148" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G2")
+position = Vector3(-3.62, 0.39, -1)
+
+[node name="Detail149" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G3")
+position = Vector3(-3.62, 1.22, -1)
+
+[node name="Detail150" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G2")
+position = Vector3(-3.62, 0.39, 0.8)
+
+[node name="Detail151" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G3")
+position = Vector3(-3.62, 1.22, 0.8)
+
+[node name="Detail152" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G2")
+position = Vector3(-2.79, 0.39, -2.7)
+
+[node name="Detail153" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G3")
+position = Vector3(-2.79, 1.22, -2.7)
+
+[node name="Detail154" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G2")
+position = Vector3(-2.79, 0.39, -1)
+
+[node name="Detail155" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G3")
+position = Vector3(-2.79, 1.22, -1)
+
+[node name="Detail156" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G2")
+position = Vector3(-2.79, 0.39, 0.8)
+
+[node name="Detail157" type="MeshInstance3D" parent="Weathered pier"]
+mesh = SubResource("G3")
+position = Vector3(-2.79, 1.22, 0.8)
+
+[node name="Mole" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G4")
+position = Vector3(0, 0.15, -7.12)
+
+[node name="Coping" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G5")
+position = Vector3(0, 0.72, -6.97)
+
+[node name="Detail158" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G6")
+position = Vector3(-4.9, 1.37, -7.35)
+
+[node name="Detail159" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G7")
+position = Vector3(-4.9, 2.11, -7.66)
+rotation = Vector3(-0.38, 0, 0)
+
+[node name="Detail160" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G7")
+position = Vector3(-4.9, 2.11, -7.04)
+rotation = Vector3(0.38, 0, 0)
+
+[node name="Detail161" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G8")
+position = Vector3(-5.17, 1.55, -6.78)
+
+[node name="Detail162" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G9")
+position = Vector3(-5.17, 1.53, -6.73)
+
+[node name="Detail163" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G8")
+position = Vector3(-4.62, 1.55, -6.78)
+
+[node name="Detail164" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G9")
+position = Vector3(-4.62, 1.53, -6.73)
+
+[node name="Detail165" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G10")
+position = Vector3(-2.8, 1.56, -7.35)
+
+[node name="Detail166" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G11")
+position = Vector3(-2.8, 2.49, -7.66)
+rotation = Vector3(-0.38, 0, 0)
+
+[node name="Detail167" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G11")
+position = Vector3(-2.8, 2.49, -7.04)
+rotation = Vector3(0.38, 0, 0)
+
+[node name="Detail168" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G8")
+position = Vector3(-3.07, 1.55, -6.78)
+
+[node name="Detail169" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G9")
+position = Vector3(-3.07, 1.53, -6.73)
+
+[node name="Detail170" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G8")
+position = Vector3(-2.52, 1.55, -6.78)
+
+[node name="Detail171" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G9")
+position = Vector3(-2.52, 1.53, -6.73)
+
+[node name="Detail172" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G12")
+position = Vector3(2.6, 1.37, -7.35)
+
+[node name="Detail173" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G13")
+position = Vector3(2.6, 2.11, -7.66)
+rotation = Vector3(-0.38, 0, 0)
+
+[node name="Detail174" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G13")
+position = Vector3(2.6, 2.11, -7.04)
+rotation = Vector3(0.38, 0, 0)
+
+[node name="Detail175" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G8")
+position = Vector3(2.33, 1.55, -6.78)
+
+[node name="Detail176" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G9")
+position = Vector3(2.33, 1.53, -6.73)
+
+[node name="Detail177" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G8")
+position = Vector3(2.88, 1.55, -6.78)
+
+[node name="Detail178" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G9")
+position = Vector3(2.88, 1.53, -6.73)
+
+[node name="Detail179" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G14")
+position = Vector3(4.9, 1.56, -7.35)
+
+[node name="Detail180" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G15")
+position = Vector3(4.9, 2.49, -7.66)
+rotation = Vector3(-0.38, 0, 0)
+
+[node name="Detail181" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G15")
+position = Vector3(4.9, 2.49, -7.04)
+rotation = Vector3(0.38, 0, 0)
+
+[node name="Detail182" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G8")
+position = Vector3(4.63, 1.55, -6.78)
+
+[node name="Detail183" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G9")
+position = Vector3(4.63, 1.53, -6.73)
+
+[node name="Detail184" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G8")
+position = Vector3(5.18, 1.55, -6.78)
+
+[node name="Detail185" type="MeshInstance3D" parent="Quay buildings"]
+mesh = SubResource("G9")
+position = Vector3(5.18, 1.53, -6.73)
+
+[node name="Detail186" type="MeshInstance3D" parent="Harbor light"]
+mesh = SubResource("G16")
+position = Vector3(0.28, 1.02, -6.73)
+
+[node name="Detail187" type="MeshInstance3D" parent="Harbor light"]
+mesh = SubResource("G17")
+position = Vector3(0.28, 2, -6.73)
+
+[node name="Detail188" type="MeshInstance3D" parent="Harbor light"]
+mesh = SubResource("G18")
+position = Vector3(0.28, 2.75, -6.73)
+
+[node name="Detail189" type="MeshInstance3D" parent="Harbor light"]
+mesh = SubResource("G19")
+position = Vector3(0.28, 3.28, -6.73)
+
+[node name="Detail190" type="MeshInstance3D" parent="Harbor light"]
+mesh = SubResource("G20")
+position = Vector3(0.28, 3.56, -6.73)
+
+[node name="Detail191" type="MeshInstance3D" parent="Harbor light"]
+mesh = SubResource("G21")
+position = Vector3(0.28, 3.87, -6.73)
+
+[node name="Detail192" type="MeshInstance3D" parent="Harbor light"]
+mesh = SubResource("G22")
+position = Vector3(0.28, 4.16, -6.73)
+
+[node name="Detail193" type="MeshInstance3D" parent="Harbor light"]
+mesh = SubResource("G23")
+position = Vector3(0.28, 4.35, -6.73)
+
+[node name="Detail194" type="MeshInstance3D" parent="Harbor light"]
+mesh = SubResource("G24")
+position = Vector3(0.7, 3.84, -6.73)
+
+[node name="Detail195" type="MeshInstance3D" parent="Harbor light"]
+mesh = SubResource("G24")
+position = Vector3(0.5769848, 3.84, -6.433015)
+
+[node name="Detail196" type="MeshInstance3D" parent="Harbor light"]
+mesh = SubResource("G24")
+position = Vector3(0.28, 3.84, -6.31)
+
+[node name="Detail197" type="MeshInstance3D" parent="Harbor light"]
+mesh = SubResource("G24")
+position = Vector3(-0.01698485, 3.84, -6.433015)
+
+[node name="Detail198" type="MeshInstance3D" parent="Harbor light"]
+mesh = SubResource("G24")
+position = Vector3(-0.14, 3.84, -6.73)
+
+[node name="Detail199" type="MeshInstance3D" parent="Harbor light"]
+mesh = SubResource("G24")
+position = Vector3(-0.01698485, 3.84, -7.026985)
+
+[node name="Detail200" type="MeshInstance3D" parent="Harbor light"]
+mesh = SubResource("G24")
+position = Vector3(0.28, 3.84, -7.15)
+
+[node name="Detail201" type="MeshInstance3D" parent="Harbor light"]
+mesh = SubResource("G24")
+position = Vector3(0.5769848, 3.84, -7.026985)
+
+[node name="Skiff hull" type="MeshInstance3D" parent="Skiff"]
+mesh = ExtResource("ship")
+position = Vector3(1.7, -0.04, -3.45)
+rotation = Vector3(0, -0.34, 0)
+scale = Vector3(1.18, 1.18, 1.18)
+material_override = SubResource("Deep")
+
+[node name="Detail202" type="MeshInstance3D" parent="Skiff"]
+mesh = SubResource("G25")
+position = Vector3(1.13, 0.36, -3.46)
+rotation = Vector3(0, -0.34, 0)
+
+[node name="Detail203" type="MeshInstance3D" parent="Skiff"]
+mesh = SubResource("G25")
+position = Vector3(1.68, 0.36, -3.46)
+rotation = Vector3(0, -0.34, 0)
+
+[node name="Detail204" type="MeshInstance3D" parent="Skiff"]
+mesh = SubResource("G25")
+position = Vector3(2.23, 0.36, -3.46)
+rotation = Vector3(0, -0.34, 0)
+
+[node name="Cove water" type="CageWaterSurface3D" parent="."]
+surface_size = Vector2(26,28)
+water_color = Color(0.16078,0.31373,0.34902,1)
+reflection_strength = 0.79
+
+[node name="Evening" type="WorldEnvironment" parent="."]
+environment = SubResource("Dusk")
+
+[node name="Last light" type="DirectionalLight3D" parent="."]
+rotation = Vector3(-0.88,-0.48,0)
+light_color = Color(0.98431,0.88235,0.74902,1)
+light_energy = 0.86
+shadow_enabled = true
+
+[node name="Camera" type="Camera3D" parent="."]
+position = Vector3(0.0,1.86,5.6)
+rotation = Vector3(-0.18,0,0)
+fov = 42
+current = true
+
+[node name="Controls" type="CanvasLayer" parent="."]
+script = ExtResource("control")

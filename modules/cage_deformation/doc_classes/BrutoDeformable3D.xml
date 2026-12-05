@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="BrutoDeformable3D" inherits="Node3D" experimental="Experimental Bruto extension; API and file format may change." xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		An opt-in bounded local node-beam deformer.
+	</brief_description>
+	<description>
+		This experimental node updates authored points and beam rest lengths at a fixed internal 120 Hz, with up to four internal substeps per automatic physics notification. Add it to the running scene, supply a [BrutoDeformableAsset], and enable it explicitly. It is not a physics body. It does not create, change, collide with, or apply impulses to any physics-server objects. To display the result, sample [method get_deformed_points] and update an authored visualization. Keep a separate rigid proxy where collision is needed. It never simulates in the editor.
+		A maximum of four valid enabled nodes may run at once. The limit is process-wide. A blocked node stays blocked until explicitly retried or returned to the tree. Automatic processing follows normal node pause rules. API and sampling are intended to be used on the main thread.
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="apply_local_contact_impulse">
+			<return type="int" />
+			<param index="0" name="position" type="Vector3" />
+			<param index="1" name="impulse" type="Vector3" />
+			<param index="2" name="effective_mass" type="float" default="1.0" />
+			<param index="3" name="radius" type="float" default="0.75" />
+			<param index="4" name="velocity_limit" type="float" default="9.0" />
+			<description>
+				Selects the nearest unpinned point within [param radius], using the lower point index to break ties. Coordinates and impulse direction are local to the node. Impulse is in newton-seconds; [param effective_mass] is in kilograms. Applies a local velocity change bounded by [param velocity_limit] (at most 9 m/s). Returns the point index or -1 when no impulse was applied. It does not write to the physics server or alter a rigid body's velocity.
+			</description>
+		</method>
+	</methods>
+	<members>
+		<member name="asset" type="BrutoDeformableAsset" setter="set_asset" getter="get_asset">
+			Authored topology. Setting it resets and validates the node.
+		</member>
+		<member name="automatic_step" type="bool" setter="set_automatic_step" getter="is_automatic_step" default="true">
+			Use physics notifications to advance the local simulation. Manual steps are available only when this is disabled.
+		</member>
+		<member name="enabled" type="bool" setter="set_enabled" getter="is_enabled" default="false">
+			Request an active slot. Query [method get_activation_status] for the result.
+		</member>
+		<member name="local_floor_height" type="float" setter="set_local_floor_height" getter="get_local_floor_height" default="0.0">
+			Height of the optional local plane.
+		</member>
+		<member name="local_gravity" type="Vector3" setter="set_local_gravity" getter="get_local_gravity" default="Vector3(0, 0, 0)">
+			Object-local acceleration, clamped to magnitude 80.
+		</member>
+		<member name="plasticity" type="bool" setter="set_plasticity" getter="is_plasticity_enabled" default="false">
+			Allow bounded changes to beam rest lengths. Disabling freezes current rest lengths; resetting restores the authored ones.
+		</member>
+		<member name="use_local_floor" type="bool" setter="set_use_local_floor" getter="has_local_floor" default="false">
+			Add a one-sided local plane for free points only. This is not a world collision.
+		</member>
+	</members>
+</class>

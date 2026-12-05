@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="BrutoDeformableAsset" inherits="Resource" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../../../doc/class.xsd">
+	<brief_description>
+		Experimental local topology for a Bruto node-beam deformation node.
+	</brief_description>
+	<description>
+		Assign this resource to a [BrutoDeformable3D]. Each consecutive pair of indices in [member beam_indices] defines one distance constraint. The order of constraints is explicit. Repeated edges, including reversed duplicates, and edges shorter than 0.01 local units are rejected. The current limits are 64 points and 256 beams. Changes on an attached resource require an explicit call to [method BrutoDeformable3D.rebuild_from_asset]. Runtime deformation is not saved into this resource.
+	</description>
+	<tutorials>
+	</tutorials>
+	<members>
+		<member name="beam_indices" type="PackedInt32Array" setter="set_beam_indices" getter="get_beam_indices" default="PackedInt32Array()">
+			Consecutive endpoint pairs as zero-based point indices.
+		</member>
+		<member name="pinned_indices" type="PackedInt32Array" setter="set_pinned_indices" getter="get_pinned_indices" default="PackedInt32Array()">
+			Distinct zero-based point indices fixed to their authored local positions.
+		</member>
+		<member name="points" type="PackedVector3Array" setter="set_points" getter="get_points" default="PackedVector3Array()">
+			Authored rest positions in object-local coordinates.
+		</member>
+	</members>
+</class>

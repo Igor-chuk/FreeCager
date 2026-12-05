@@ -1,0 +1,375 @@
+extends Node
+## Opt-in experimental camera pass. Project default is OFF. Rendering never falls back to CPU path tracing.
+const Effect = preload("effect.gd")
+var mode:int=0 # 0 project, 1 disabled, 2 explicit Vulkan (guard still applies).
+var max_side:int=480
+var surface_reflections:=true
+var auto_use_probes:=false
+var global_scope:=0 # legacy selected, full scene, mirrors only
+var _meshes:Dictionary={}
+var _lights:Dictionary={}
+var _tracking:=false
+var _seen:=0
+var _water_count:=0
+var _mirrors:=0
+var _fallback:Dictionary={}
+var _fallback_update:=0.
+var _probe_signature:int=0
+var _skipped_instances:=0
+var _camera:Camera3D
+var _pending_camera:Camera3D
+var _effect:CompositorEffect
+var _prior:Compositor
+var _composite:Compositor
+var _reason:="waiting_for_camera"
+var _sig:Array=[]
+var _vertices:=PackedFloat32Array()
+var _colors:=PackedFloat32Array()
+var _normals:=PackedFloat32Array()
+var _texels:=PackedByteArray()
+var _image_cache:Dictionary={}
+var _observed:Dictionary={}
+var _change_epoch:=0
+var _tex_ids:Dictionary={}
+var _generation:=0
+var _skipped:=0
+var _overflow:=false
+
+func get_status()->Dictionary:
+	if not _effect or not _reason.is_empty():
+		return {"backend":"raster_probe_reflections" if not _fallback.is_empty() else "raster","reason":_reason,"camera_color_composed":false,"scene_meshes":_meshes.size(),"probes":_fallback.size(),"mirrors":_mirrors,"skipped_surfaces":_skipped}
+	var r:Dictionary=_effect.status()
+	r["skipped_surfaces"]=_skipped;r["skipped_instances"]=_skipped_instances;r["scene_meshes"]=_seen;r["mirrors"]=_mirrors;r["scope"]=global_scope;r["local_lights_budget"]=8;r["water_surfaces"]=_water_count;r["surface_reflections"]="traced" if surface_reflections and not auto_use_probes else ("raster_probe" if not _fallback.is_empty() else "raster")
+	return r
+func _detach()->void:
+	if is_instance_valid(_pending_camera) and _pending_camera.get_meta("_cage_requested_path",0)==get_instance_id():
+		_pending_camera.remove_meta("_cage_requested_path")
+	_pending_camera=null
+	if is_instance_valid(_camera):
+		if _camera.compositor==_composite:_camera.compositor=_prior
+		if _camera.get_meta("_cage_path_controller",0)==get_instance_id():_camera.remove_meta("_cage_path_controller")
+	if _effect:_effect.dispose()
+	_effect=null;_camera=null;_prior=null;_composite=null;_sig=[]
+
+func _exit_tree()->void:
+	_clear_fallback()
+	_detach()
+
+func _is_mirror(n:Node)->bool:
+	if n.is_class("CageWaterSurface3D"):return true
+	if n.has_meta("cage_mirror"):return bool(n.get_meta("cage_mirror"))
+	var named:=String(n.name).to_lower()
+	return named=="mirror" or named.begins_with("mirror_") or named.begins_with("mirror.") or (named.begins_with("mirror") and named.trim_prefix("mirror").is_valid_int()) or n.is_in_group("cage_path_mirror")
+
+func _invalidated(id:int)->void:
+	_image_cache.erase(id);_change_epoch+=1
+func _observe(res:Resource)->void:
+	if not res:return
+	var id:=res.get_instance_id()
+	if _observed.has(id):return
+	if _observed.size()>=2048:
+		for key in _observed.keys():
+			if not is_instance_id_valid(key):_observed.erase(key)
+	if _observed.size()>=2048:return
+	_observed[id]=true;res.changed.connect(_invalidated.bind(id))
+func _track(n:Node)->void:
+	if n is MeshInstance3D:_meshes[n.get_instance_id()]=true
+	elif n is Light3D:_lights[n.get_instance_id()]=true
+func _untrack(n:Node)->void:
+	var i:=n.get_instance_id()
+	_meshes.erase(i);_lights.erase(i)
+	if _fallback.has(i):_release_fallback(i)
+func _start_tracking()->void:
+	if _tracking:return
+	_tracking=true
+	get_tree().node_added.connect(_track);get_tree().node_removed.connect(_untrack)
+	for n in get_tree().root.find_children("*","MeshInstance3D",true,false):_track(n)
+	for n in get_tree().root.find_children("*","Light3D",true,false):_track(n)
+func _objects(index:Dictionary)->Array:
+	var list:Array=[]
+	for i in index:
+		var obj:=instance_from_id(i)
+		if is_instance_valid(obj):list.append(obj)
+	return list
+func _release_fallback(i:int)->void:
+	var rec:Dictionary=_fallback[i];_fallback.erase(i)
+	var obj:=instance_from_id(i) as MeshInstance3D
+	if obj and obj.material_override==rec.mat:obj.material_override=rec.old
+	var probe:=instance_from_id(rec.id) as ReflectionProbe
+	if probe and not probe.is_queued_for_deletion():probe.queue_free()
+func _clear_fallback()->void:
+	for i in _fallback.keys():_release_fallback(i)
+func _probe_fallback(camera:Camera3D,dt:float)->void:
+	if not surface_reflections:
+		_clear_fallback();return
+	if not global_scope or not RenderingServer.get_rendering_device():return
+	_fallback_update-=dt
+	if _fallback_update>0.:return
+	_fallback_update=.4
+	var stamp:Array=[_change_epoch]
+	for n in _objects(_meshes):
+		var me:=n as MeshInstance3D
+		if me and me.mesh and me.get_world_3d()==camera.get_world_3d():
+			_observe(me.mesh)
+			for si in me.mesh.get_surface_count():
+				var material:=me.get_active_material(si);_observe(material)
+				if material is BaseMaterial3D:_observe(material.albedo_texture)
+				stamp.append(material.get_instance_id() if material else 0)
+			stamp.append_array([me.get_instance_id(),me.global_transform,me.is_visible_in_tree(),me.mesh.get_rid()])
+	for n in _objects(_lights):
+		var l:=n as Light3D
+		if l and l.get_world_3d()==camera.get_world_3d():stamp.append_array([l.get_instance_id(),l.global_transform,l.light_energy,l.light_color,l.is_visible_in_tree()])
+	var h:=hash(stamp);var dirty:bool=h!=_probe_signature;_probe_signature=h
+	var keep:Dictionary={};_mirrors=0
+	for n in _objects(_meshes):
+		var m:=n as MeshInstance3D
+		if not m or not m.mesh or not _is_mirror(m) or not m.is_visible_in_tree() or m.get_world_3d()!=camera.get_world_3d():continue
+		_mirrors+=1
+		if keep.size()>=4:continue
+		var id:=m.get_instance_id();keep[id]=true
+		if _fallback.has(id):continue
+		var probe:=ReflectionProbe.new();probe.name="CAGEReflectionProbe";probe.size=(m.global_transform*m.get_aabb()).size.abs()+Vector3.ONE*1.5;probe.max_distance=40.;probe.box_projection=false;probe.blend_distance=.12
+		var prior:=m.material_override
+		var mat:Material=prior
+		if not m.is_class("CageWaterSurface3D"):
+			var polished:=StandardMaterial3D.new();polished.albedo_color=Color(.95,.96,.98);polished.metallic=1.;polished.roughness=.045;mat=polished;m.material_override=mat
+		m.add_child(probe,false,Node.INTERNAL_MODE_BACK)
+		probe.top_level=true;probe.global_position=m.to_global(m.get_aabb().get_center())+(m.global_transform.basis.y if m.is_class("CageWaterSurface3D") else m.global_transform.basis.z).normalized()*.15
+		_fallback[id]={"id":probe.get_instance_id(),"mat":mat,"old":prior}
+	for id in _fallback.keys():
+		if not keep.has(id):_release_fallback(id)
+		else:
+			var obj:=instance_from_id(id) as MeshInstance3D;var probe:=instance_from_id(_fallback[id].id) as ReflectionProbe
+			if obj and probe:
+				var pos:=obj.to_global(obj.get_aabb().get_center())+(obj.global_transform.basis.y if obj.is_class("CageWaterSurface3D") else obj.global_transform.basis.z).normalized()*.15
+				if pos.distance_squared_to(probe.global_position)>.0025:probe.global_position=pos
+				if dirty:probe.update_mode=ReflectionProbe.UPDATE_ONCE
+
+
+var _status_layer:CanvasLayer
+var _status_label:Label
+var _status_back:PanelContainer
+var _status_timer:=0.
+func _update_badge(dt:float)->void:
+	if not global_scope:return
+	_status_timer-=dt
+	if _status_timer>0.:return
+	_status_timer=.25
+	var show:bool=OS.has_feature("editor") and ProjectSettings.get_setting("rendering/cage/studio/play_status",true)
+	if not show:
+		if _status_layer:_status_layer.visible=false
+		return
+	if not _status_layer:
+		_status_layer=CanvasLayer.new();_status_layer.layer=110;add_child(_status_layer,false,Node.INTERNAL_MODE_BACK)
+		_status_back=PanelContainer.new();_status_layer.add_child(_status_back);_status_back.mouse_filter=Control.MOUSE_FILTER_IGNORE
+		var sty:=StyleBoxFlat.new();sty.bg_color=Color(.038,.055,.073,.93);sty.set_corner_radius_all(7)
+		sty.content_margin_left=12.;sty.content_margin_right=12.;sty.content_margin_top=5.;sty.content_margin_bottom=5.
+		sty.border_width_left=3;sty.border_color=Color(.25,.78,.70);_status_back.add_theme_stylebox_override("panel",sty)
+		_status_back.position=Vector2(12,12);_status_label=Label.new();_status_label.add_theme_font_size_override("font_size",14)
+		_status_back.add_child(_status_label)
+	_status_layer.visible=true
+	var ru:=TranslationServer.get_locale().begins_with("ru")
+	var s:=get_status();var backend:String=s.get("backend","raster");var why:String=s.get("reason","")
+	var b:=""
+	if s.get("camera_color_composed",false):
+		b=("Зеркала" if ru else "Mirrors") if global_scope==2 else ("Трассировка сцены" if ru else "Scene path tracing")
+		b+="  ·  Vulkan RT";b+=(" (программный)" if ru else " (software)") if backend.begins_with("software") else ""
+		b+="  ·  %d spp"%int(s.get("samples_weight",0))
+	else:
+		b=("Растр + отражения проб" if ru else "Raster + probe reflections") if backend=="raster_probe_reflections" else ("Растр" if ru else "Raster")
+		match why:
+			"physical_gpu_not_reported":b+=("  ·  программный/неопознанный адаптер" if ru else "  ·  software or unrecognized adapter")
+			"no_vulkan_rt_pipeline":b+=("  ·  драйвер не предоставляет Vulkan RT" if ru else "  ·  driver has no Vulkan RT")
+			"forward_plus_vulkan_required":b+=("  ·  нужен Forward+ / Vulkan" if ru else "  ·  requires Forward+ / Vulkan")
+			"no_geometry_selected","no_supported_triangles":b+=("  ·  нет подходящих поверхностей" if ru else "  ·  no supported surfaces")
+			"waiting_for_camera":b+=("  ·  добавь Camera3D" if ru else "  ·  add a Camera3D")
+			"disabled":b+=("  ·  трассировка выключена" if ru else "  ·  tracing switched off")
+			"one_path_view_per_camera":b+=("  ·  камера занята локальной трассировкой" if ru else "  ·  a local path pass owns the camera")
+			_:b+=("  ·  "+why) if not why.is_empty() else ""
+	var kept:int=s.get("skipped_surfaces",0)+s.get("skipped_instances",0)
+	if kept>0:b+=("  ·  растр: %d" if ru else "  ·  raster fallback: %d")%kept
+	_status_label.text=b
+
+func _process(_delta:float)->void:
+	_update_badge(_delta)
+	var requested:bool=mode==2 or (mode==0 and ProjectSettings.get_setting("rendering/cage/path_view/enabled",false))
+	if not requested:
+		if _effect or is_instance_valid(_pending_camera):_detach()
+		_reason="disabled";return
+	var camera:=get_viewport().get_camera_3d()
+	if not camera:
+		if _effect or is_instance_valid(_pending_camera):_detach()
+		_reason="waiting_for_camera";return
+	if (_effect and _camera!=camera) or (is_instance_valid(_pending_camera) and _pending_camera!=camera):_detach()
+	if global_scope:_start_tracking()
+	var rd:=RenderingServer.get_rendering_device()
+	if not rd or RenderingServer.get_current_rendering_method()!="forward_plus" or RenderingServer.get_current_rendering_driver_name()!="vulkan":
+		_probe_fallback(camera,_delta);_reason="forward_plus_vulkan_required";return
+	var adapter:=RenderingServer.get_video_adapter_type()
+	var soft:=adapter==RenderingDevice.DEVICE_TYPE_CPU
+	var gpu:=adapter in [RenderingDevice.DEVICE_TYPE_DISCRETE_GPU,RenderingDevice.DEVICE_TYPE_INTEGRATED_GPU]
+	if not gpu and not (soft and "--allow-software-lab" in OS.get_cmdline_user_args()):
+		_probe_fallback(camera,_delta);_reason="physical_gpu_not_reported";return
+	if not rd.has_feature(RenderingDevice.SUPPORTS_RAYTRACING_PIPELINE) or not rd.has_feature(RenderingDevice.SUPPORTS_BUFFER_DEVICE_ADDRESS):
+		_probe_fallback(camera,_delta);_reason="no_vulkan_rt_pipeline";return
+	if auto_use_probes and global_scope==2:
+		if _effect:_detach()
+		_probe_fallback(camera,_delta);_reason="auto_frame_budget";return
+	if auto_use_probes:_probe_fallback(camera,_delta)
+	elif not _fallback.is_empty():_clear_fallback()
+	if not _effect:
+		var owner_id:int=camera.get_meta("_cage_path_controller",0)
+		if owner_id!=0 and owner_id!=get_instance_id() and is_instance_id_valid(owner_id):
+			_reason="one_path_view_per_camera";return
+		var pending:int=camera.get_meta("_cage_requested_path",0)
+		if pending!=0 and pending!=get_instance_id() and is_instance_id_valid(pending):
+			_reason="one_path_view_per_camera";return
+		_pending_camera=camera
+		camera.set_meta("_cage_requested_path",get_instance_id())
+		if camera.has_meta("_cage_native_planar_receiver"):
+			_reason="switching_from_hybrid_plane";return
+		_camera=camera
+		_prior=_camera.compositor
+		_composite=Compositor.new()
+		var fx:Array[CompositorEffect]=[]
+		if _prior:
+			fx.assign(_prior.compositor_effects)
+		else:
+			for n in get_tree().get_nodes_in_group("cage_path_environment"):
+				if n is WorldEnvironment and n.get_viewport().find_world_3d()==camera.get_world_3d() and n.compositor:
+					fx.assign(n.compositor.compositor_effects);break
+			if fx.is_empty():
+				for n in get_tree().root.find_children("*","WorldEnvironment",true,false):
+					if n is WorldEnvironment and n.get_viewport().find_world_3d()==camera.get_world_3d() and n.compositor:
+						fx.assign(n.compositor.compositor_effects);break
+		_effect=Effect.new();fx.append(_effect);_composite.compositor_effects=fx;_camera.compositor=_composite
+		_camera.set_meta("_cage_path_controller",get_instance_id())
+	var selected:Array[MeshInstance3D]=[]
+	var sig:Array=[_change_epoch]
+	_seen=0;_mirrors=0;_skipped_instances=0;_water_count=0
+	var water:=PackedFloat32Array()
+	var scene_meshes:Array=_objects(_meshes) if global_scope else get_tree().get_nodes_in_group("cage_path_geometry")
+	for n in scene_meshes:
+		if not n is MeshInstance3D or not n.is_visible_in_tree() or n.get_world_3d()!=camera.get_world_3d() or not (n.layers&camera.cull_mask) or not n.mesh:continue
+		_seen+=1
+		if _is_mirror(n):_mirrors+=1
+		if n.is_class("CageWaterSurface3D"):
+			if _water_count>=4 or absf(n.global_transform.basis.determinant())<.0000001:_skipped_instances+=1;continue
+			var wtx:Transform3D=n.global_transform.affine_inverse()
+			var bs:Basis=wtx.basis
+			for r in 3:
+				water.append_array(PackedFloat32Array([bs.x[r],bs.y[r],bs.z[r],wtx.origin[r]]))
+			var sz:Vector2=n.get_surface_size();var tint:Color=n.get_water_color().srgb_to_linear()
+			water.append_array(PackedFloat32Array([sz.x*.5,sz.y*.5,n.get_wave_amplitude(),n.get_wave_length(),tint.r,tint.g,tint.b,n.get_wave_time(),n.get_reflection_strength(),0,0,0]))
+			_water_count+=1;continue
+		if selected.size()>=256:
+			if global_scope:_skipped_instances+=1;continue
+			_effect.commit({"on":false});_reason="geometry_limit";return
+		selected.append(n)
+		_observe(n.mesh)
+		sig.append_array([n.get_instance_id(),n.global_transform,n.mesh.get_rid(),n.skin!=null,n.material_overlay!=null,n.transparency,_is_mirror(n)])
+		for j in n.mesh.get_surface_count():
+			var m:Material=n.get_active_material(j)
+			_observe(m)
+			if m is BaseMaterial3D:_observe(m.albedo_texture)
+			sig.append(m.get_instance_id() if m else 0)
+			if m is BaseMaterial3D:sig.append_array([m.albedo_color,m.transparency,m.albedo_texture,m.next_pass,m.metallic,m.roughness,m.uv1_scale,m.uv1_offset,m.texture_repeat,m.emission_enabled,m.emission,m.emission_energy_multiplier,m.emission_texture,m.normal_enabled])
+	_reason=""
+	if sig!=_sig:
+		_sig=sig;_snapshot(selected);_generation+=1
+	if _vertices.is_empty() and _water_count>0:
+		# A water-only scene still needs a nonempty native Vulkan TLAS for reflected rays.
+		_vertices=PackedFloat32Array([1e7,1e7,1e7,1e7+2,1e7,1e7,1e7,1e7+2,1e7]);_colors=PackedFloat32Array([0,0,0,0]);_normals.resize(32);_generation+=1
+	if _vertices.is_empty():
+		_reason="geometry_limit" if _overflow else ("no_geometry_selected" if selected.is_empty() else "no_supported_triangles")
+		_effect.commit({"on":false});return
+	var sky:=Color(.42,.62,.92);var ground:=Color(.13,.13,.15);var ambient:=Color(0,0,0)
+	var env:Environment=camera.environment if camera.environment else camera.get_world_3d().environment
+	if env:
+		if env.background_mode==Environment.BG_COLOR:
+			var bg:=env.background_color.srgb_to_linear()*env.background_energy_multiplier
+			sky=bg;ground=bg
+		if env.ambient_light_source==Environment.AMBIENT_SOURCE_COLOR:
+			ambient=env.ambient_light_color.srgb_to_linear()*env.ambient_light_energy
+	var sun:=Vector3.UP;var sc:=Color.WHITE;var power:=0.;var locals:=PackedFloat32Array()
+	var scene_lights:Array=_objects(_lights) if global_scope else get_tree().get_nodes_in_group("cage_path_sun")
+	for light in scene_lights:
+		if light is DirectionalLight3D and light.get_world_3d()==camera.get_world_3d() and light.is_visible_in_tree():
+			if power==0.:sun=light.global_transform.basis.z.normalized();sc=light.light_color.srgb_to_linear();power=maxf(0,light.light_energy)
+		elif (light is OmniLight3D or light is SpotLight3D) and light.get_world_3d()==camera.get_world_3d() and light.is_visible_in_tree() and locals.size()<8*12:
+			var lp:Vector3=light.global_position;var lc:Color=light.light_color.srgb_to_linear()*maxf(0,light.light_energy)
+			var radius:float=light.omni_range if light is OmniLight3D else light.spot_range
+			var att:float=light.omni_attenuation if light is OmniLight3D else light.spot_attenuation
+			var dir:Vector3=-light.global_transform.basis.z.normalized()
+			var cone:float=cos(deg_to_rad(light.spot_angle)) if light is SpotLight3D else -2.
+			locals.append_array(PackedFloat32Array([lp.x,lp.y,lp.z,radius,lc.r,lc.g,lc.b,att,dir.x,dir.y,dir.z,cone]))
+	_effect.commit({"on":true,"mirrors_only":global_scope==2,"mirror_on":surface_reflections and not auto_use_probes,"gen":_generation,"vertices":_vertices,"colors":_colors,"normals":_normals,"texels":_texels,"local_lights":locals,"water":water,"sun":sun,"sun_color":sc,"sun_energy":power,"sky":sky,"ground":ground,"ambient":ambient,"max_side":clampi(max_side,64,2048),"far_z":camera.far,"software":soft})
+
+# Bounded atlas: never read a runtime ViewportTexture or GPU-only procedural texture;
+# standard imported albedo images and ImageTexture are cached, up to 16 x 128x128 per capture.
+func _atlas_index(t:Texture2D)->int:
+	if not t:return -1
+	var id:=t.get_instance_id()
+	if _tex_ids.has(id):return _tex_ids[id]
+	if _tex_ids.size()>=16 or (not t is CompressedTexture2D and not t is ImageTexture):return -2
+	if not _image_cache.has(id):
+		var im:=t.get_image()
+		if not im or im.is_empty():return -2
+		if im.is_compressed() and im.decompress()!=OK:return -2
+		im.convert(Image.FORMAT_RGBA8);im.resize(128,128,Image.INTERPOLATE_BILINEAR)
+		if _image_cache.size()>=32:_image_cache.clear()
+		_image_cache[id]=im.get_data()
+	var index:=_tex_ids.size();_tex_ids[id]=index;_texels.append_array(_image_cache[id]);return index
+
+func _snapshot(selected:Array[MeshInstance3D])->void:
+	_vertices=PackedFloat32Array();_colors=PackedFloat32Array();_normals=PackedFloat32Array();_skipped=0;_overflow=false;_texels=PackedByteArray();_tex_ids.clear()
+	for n in selected:
+		var mesh:=n.mesh
+		if n.skin or n.material_overlay or n.transparency!=0 or (mesh is ArrayMesh and mesh.get_blend_shape_count()>0):
+			_skipped+=mesh.get_surface_count();continue
+		for s in mesh.get_surface_count():
+			var mat:Material=n.get_active_material(s)
+			if mat and (not mat is BaseMaterial3D or mat.normal_enabled or mat.emission_texture or mat.transparency!=BaseMaterial3D.TRANSPARENCY_DISABLED or mat.next_pass):
+				_skipped+=1;continue
+			if mesh is ArrayMesh and mesh.surface_get_primitive_type(s)!=Mesh.PRIMITIVE_TRIANGLES:
+				_skipped+=1;continue
+			if not (mesh is ArrayMesh or mesh is PrimitiveMesh):
+				_skipped+=1;continue
+			var a:=mesh.surface_get_arrays(s)
+			if a.size()!=Mesh.ARRAY_MAX:continue
+			var vv:PackedVector3Array=a[Mesh.ARRAY_VERTEX];var ii:PackedInt32Array=a[Mesh.ARRAY_INDEX]
+			var count:=vv.size() if ii.is_empty() else ii.size()
+			if global_scope and int(_vertices.size()/3.0)+count>393216:
+				_skipped+=1;continue
+			if count%3!=0 or (not global_scope and int(_vertices.size()/3.0)+count>98304):
+				_vertices.clear();_colors.clear();_normals.clear();_skipped+=1;_overflow=true;return
+			var idx:=_atlas_index(mat.albedo_texture) if mat else -1
+			if idx < -1:_skipped+=1;continue
+			var uv:PackedVector2Array=a[Mesh.ARRAY_TEX_UV] if a[Mesh.ARRAY_TEX_UV]!=null else PackedVector2Array()
+			if idx>=0 and uv.size()!=vv.size():_skipped+=1;continue
+			var uv_scale:=Vector2(mat.uv1_scale.x,mat.uv1_scale.y) if mat else Vector2.ONE
+			var uv_off:=Vector2(mat.uv1_offset.x,mat.uv1_offset.y) if mat else Vector2.ZERO
+			var emit:Color=mat.emission.srgb_to_linear()*mat.emission_energy_multiplier if mat and mat.emission_enabled else Color.BLACK
+			var alb:Color=mat.albedo_color.srgb_to_linear() if mat else Color(.36,.36,.36)
+			var mir:bool=_is_mirror(n) or (not global_scope and mat is BaseMaterial3D and mat.metallic>=.90 and mat.roughness<=.15)
+			var vn:PackedVector3Array=a[Mesh.ARRAY_NORMAL] if a[Mesh.ARRAY_NORMAL]!=null else PackedVector3Array()
+			if absf(n.global_transform.basis.determinant())<.00000001:continue
+			var normal_xform:=n.global_transform.basis.inverse().transposed()
+			for face in range(0,count,3):
+				var i0:=face if ii.is_empty() else ii[face];var i1:=face+1 if ii.is_empty() else ii[face+1];var i2:=face+2 if ii.is_empty() else ii[face+2]
+				if mini(i0,mini(i1,i2))<0 or maxi(i0,maxi(i1,i2))>=vv.size():continue
+				var x:=n.global_transform*vv[i0];var y:=n.global_transform*vv[i1];var z:=n.global_transform*vv[i2]
+				var normal:Vector3=(y-x).cross(z-x).normalized()
+				if not x.is_finite() or not y.is_finite() or not z.is_finite() or normal.is_zero_approx():continue
+				_vertices.append_array(PackedFloat32Array([x.x,x.y,x.z,y.x,y.y,y.z,z.x,z.y,z.z]))
+				_colors.append_array(PackedFloat32Array([alb.r,alb.g,alb.b,1.0 if mir else 0.0]))
+				_normals.append_array(PackedFloat32Array([normal.x,normal.y,normal.z,0]))
+				for vi in [i0,i1,i2]:
+					var per:Vector3=(normal_xform*vn[vi]).normalized() if vn.size()==vv.size() else normal
+					if not per.is_finite() or per.is_zero_approx():per=normal
+					_normals.append_array(PackedFloat32Array([per.x,per.y,per.z,0]))
+
+				var u0:Vector2=uv[i0]*uv_scale+uv_off if idx>=0 else Vector2.ZERO
+				var u1:Vector2=uv[i1]*uv_scale+uv_off if idx>=0 else Vector2.ZERO
+				var u2:Vector2=uv[i2]*uv_scale+uv_off if idx>=0 else Vector2.ZERO
+				_normals.append_array(PackedFloat32Array([u0.x,u0.y,u1.x,u1.y,u2.x,u2.y,idx,1 if not mat or mat.texture_repeat else 0,emit.r,emit.g,emit.b,0,mat.roughness if mat else 1.,mat.metallic if mat else 0.,0,0]))

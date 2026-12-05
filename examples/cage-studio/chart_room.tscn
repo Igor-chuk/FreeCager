@@ -1,0 +1,1092 @@
+[gd_scene format=3]
+
+[ext_resource type="Script" path="res://controls.gd" id="controls"]
+[ext_resource type="Texture2D" path="res://oak.png" id="wood"]
+[ext_resource type="ArrayMesh" path="res://ship.obj" id="ship"]
+[ext_resource type="ArrayMesh" path="res://canvas.obj" id="canvas"]
+[ext_resource type="ArrayMesh" path="res://shade.obj" id="shade"]
+[ext_resource type="ArrayMesh" path="res://lamp.obj" id="lamp"]
+
+[sub_resource type="StandardMaterial3D" id="Plaster"]
+albedo_color = Color(0.84706,0.79608,0.69412,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Putty"]
+albedo_color = Color(0.65882,0.61569,0.53333,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Trim"]
+albedo_color = Color(0.27843,0.36078,0.35294,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Deep"]
+albedo_color = Color(0.14902,0.23529,0.25098,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Pine"]
+albedo_color = Color(0.70588,0.56863,0.39608,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="LightWood"]
+albedo_color = Color(0.83529,0.70588,0.51765,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Burl"]
+albedo_color = Color(0.43922,0.26667,0.17647,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Oak"]
+albedo_color = Color(0.90588,0.78039,0.63529,1)
+metallic = 0
+roughness = 0.55
+albedo_texture = ExtResource("wood")
+uv1_scale = Vector3(1.0,1.0,1.0)
+
+[sub_resource type="StandardMaterial3D" id="Brass"]
+albedo_color = Color(0.78824,0.57647,0.31373,1)
+metallic = 0.71
+roughness = 0.32
+
+[sub_resource type="StandardMaterial3D" id="Bronze"]
+albedo_color = Color(0.53333,0.37647,0.23529,1)
+metallic = 0.48
+roughness = 0.5
+
+[sub_resource type="StandardMaterial3D" id="Charcoal"]
+albedo_color = Color(0.18824,0.23529,0.23137,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Linen"]
+albedo_color = Color(0.9451,0.88627,0.73333,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Red"]
+albedo_color = Color(0.72549,0.29804,0.21176,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Warm"]
+albedo_color = Color(1.0,0.8,0.51373,1)
+metallic = 0
+roughness = 0.46
+emission_enabled = true
+emission = Color(0.96471,0.62745,0.32941,1)
+emission_energy_multiplier = 1.8
+
+[sub_resource type="StandardMaterial3D" id="Sea"]
+albedo_color = Color(0.34118,0.49412,0.51373,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="MatteMirror"]
+albedo_color = Color(0.54902,0.6,0.61569,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Paper"]
+albedo_color = Color(0.89804,0.84706,0.7098,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Ink"]
+albedo_color = Color(0.23529,0.31765,0.31765,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="StandardMaterial3D" id="Salt"]
+albedo_color = Color(0.78039,0.81569,0.73725,1)
+metallic = 0
+roughness = 0.8
+
+[sub_resource type="BoxMesh" id="G0"]
+material = SubResource("Plaster")
+size = Vector3(12, 5.4, 0.18)
+
+[sub_resource type="BoxMesh" id="G1"]
+material = SubResource("Putty")
+size = Vector3(0.16, 5.28, 12)
+
+[sub_resource type="BoxMesh" id="G2"]
+material = SubResource("Putty")
+size = Vector3(0.16, 5.3, 12)
+
+[sub_resource type="BoxMesh" id="G3"]
+material = SubResource("Plaster")
+size = Vector3(9.5, 0.15, 12)
+
+[sub_resource type="BoxMesh" id="G4"]
+material = SubResource("Trim")
+size = Vector3(0.13, 0.08, 9)
+
+[sub_resource type="BoxMesh" id="G5"]
+material = SubResource("Burl")
+size = Vector3(0.18, 0.22, 9)
+
+[sub_resource type="BoxMesh" id="G6"]
+material = SubResource("Oak")
+size = Vector3(0.635, 0.14, 9)
+
+[sub_resource type="BoxMesh" id="G7"]
+material = SubResource("Trim")
+size = Vector3(0.06, 1.04, 0.1)
+
+[sub_resource type="BoxMesh" id="G8"]
+material = SubResource("Trim")
+size = Vector3(9, 0.07, 0.15)
+
+[sub_resource type="BoxMesh" id="G9"]
+material = SubResource("Burl")
+size = Vector3(2.34, 1.7, 0.12)
+
+[sub_resource type="BoxMesh" id="G10"]
+material = SubResource("Paper")
+size = Vector3(2.22, 1.58, 0.04)
+
+[sub_resource type="BoxMesh" id="G11"]
+material = SubResource("Pine")
+size = Vector3(0.006, 1.38, 0.014)
+
+[sub_resource type="BoxMesh" id="G12"]
+material = SubResource("Pine")
+size = Vector3(2.02, 0.007, 0.015)
+
+[sub_resource type="SphereMesh" id="G13"]
+material = SubResource("Sea")
+radius = 0.24
+height = 0.48
+radial_segments = 24
+rings = 12
+
+[sub_resource type="SphereMesh" id="G14"]
+material = SubResource("Sea")
+radius = 0.17
+height = 0.34
+radial_segments = 24
+rings = 12
+
+[sub_resource type="SphereMesh" id="G15"]
+material = SubResource("Sea")
+radius = 0.09
+height = 0.18
+radial_segments = 24
+rings = 12
+
+[sub_resource type="SphereMesh" id="G16"]
+material = SubResource("Sea")
+radius = 0.18
+height = 0.36
+radial_segments = 24
+rings = 12
+
+[sub_resource type="SphereMesh" id="G17"]
+material = SubResource("Sea")
+radius = 0.08
+height = 0.16
+radial_segments = 24
+rings = 12
+
+[sub_resource type="BoxMesh" id="G18"]
+material = SubResource("Burl")
+size = Vector3(1.84, 0.075, 0.39)
+
+[sub_resource type="BoxMesh" id="G19"]
+material = SubResource("Deep")
+size = Vector3(0.1, 0.32, 0.23)
+
+[sub_resource type="BoxMesh" id="G20"]
+material = SubResource("Red")
+size = Vector3(0.1, 0.406, 0.23)
+
+[sub_resource type="BoxMesh" id="G21"]
+material = SubResource("Pine")
+size = Vector3(0.1, 0.492, 0.23)
+
+[sub_resource type="BoxMesh" id="G22"]
+material = SubResource("Sea")
+size = Vector3(0.1, 0.363, 0.23)
+
+[sub_resource type="BoxMesh" id="G23"]
+material = SubResource("Charcoal")
+size = Vector3(0.1, 0.449, 0.23)
+
+[sub_resource type="CylinderMesh" id="G24"]
+material = SubResource("Linen")
+top_radius = 0.079
+bottom_radius = 0.079
+height = 0.3
+radial_segments = 32
+rings = 1
+
+[sub_resource type="BoxMesh" id="G25"]
+material = SubResource("Oak")
+size = Vector3(4.85, 0.13, 1.85)
+
+[sub_resource type="BoxMesh" id="G26"]
+material = SubResource("LightWood")
+size = Vector3(4.82, 0.06, 0.085)
+
+[sub_resource type="BoxMesh" id="G27"]
+material = SubResource("Deep")
+size = Vector3(0.14, 0.94, 0.13)
+
+[sub_resource type="BoxMesh" id="G28"]
+material = SubResource("Trim")
+size = Vector3(1.04, 0.28, 0.075)
+
+[sub_resource type="BoxMesh" id="G29"]
+material = SubResource("Oak")
+size = Vector3(1, 0.24, 0.1)
+
+[sub_resource type="CylinderMesh" id="G30"]
+material = SubResource("Brass")
+top_radius = 0.048
+bottom_radius = 0.047
+height = 0.045
+radial_segments = 32
+rings = 1
+
+[sub_resource type="BoxMesh" id="G31"]
+material = SubResource("Trim")
+size = Vector3(4.45, 0.12, 0.08)
+
+[sub_resource type="BoxMesh" id="G32"]
+material = SubResource("Burl")
+size = Vector3(2.49, 0.12, 1.06)
+
+[sub_resource type="BoxMesh" id="G33"]
+material = SubResource("Brass")
+size = Vector3(2.36, 0.055, 0.95)
+
+[sub_resource type="CylinderMesh" id="G34"]
+material = SubResource("Bronze")
+top_radius = 0.063
+bottom_radius = 0.075
+height = 0.19
+radial_segments = 32
+rings = 1
+
+[sub_resource type="CylinderMesh" id="G35"]
+material = SubResource("Burl")
+top_radius = 0.014
+bottom_radius = 0.025
+height = 1.16
+radial_segments = 16
+rings = 1
+
+[sub_resource type="CylinderMesh" id="G36"]
+material = SubResource("Bronze")
+top_radius = 0.012
+bottom_radius = 0.015
+height = 0.9
+radial_segments = 16
+rings = 1
+
+[sub_resource type="BoxMesh" id="G37"]
+material = SubResource("Brass")
+size = Vector3(0.18, 0.032, 0.018)
+
+[sub_resource type="SphereMesh" id="G38"]
+material = SubResource("Warm")
+radius = 0.1
+height = 0.2
+radial_segments = 24
+rings = 12
+
+[sub_resource type="BoxMesh" id="G39"]
+material = SubResource("Sea")
+size = Vector3(0.74, 0.052, 0.48)
+
+[sub_resource type="BoxMesh" id="G40"]
+material = SubResource("Burl")
+size = Vector3(0.74, 0.052, 0.48)
+
+[sub_resource type="BoxMesh" id="G41"]
+material = SubResource("Paper")
+size = Vector3(0.74, 0.052, 0.48)
+
+[sub_resource type="CylinderMesh" id="G42"]
+material = SubResource("Brass")
+top_radius = 0.25
+bottom_radius = 0.27
+height = 0.095
+radial_segments = 32
+rings = 1
+
+[sub_resource type="CylinderMesh" id="G43"]
+material = SubResource("Paper")
+top_radius = 0.223
+bottom_radius = 0.223
+height = 0.018
+radial_segments = 32
+rings = 1
+
+[sub_resource type="BoxMesh" id="G44"]
+material = SubResource("Red")
+size = Vector3(0.031, 0.01, 0.31)
+
+[sub_resource type="BoxMesh" id="G45"]
+material = SubResource("Ink")
+size = Vector3(0.008, 0.01, 0.037)
+
+[sub_resource type="BoxMesh" id="G46"]
+material = SubResource("MatteMirror")
+size = Vector3(2.16, 2.14, 0.052)
+
+[sub_resource type="BoxMesh" id="G47"]
+material = SubResource("Brass")
+size = Vector3(2.31, 0.085, 0.14)
+
+[sub_resource type="BoxMesh" id="G48"]
+material = SubResource("Brass")
+size = Vector3(0.085, 2.14, 0.14)
+
+[sub_resource type="CylinderMesh" id="G49"]
+material = SubResource("Red")
+top_radius = 0.2
+bottom_radius = 0.49
+height = 0.95
+radial_segments = 32
+rings = 1
+
+[sub_resource type="CylinderMesh" id="G50"]
+material = SubResource("Linen")
+top_radius = 0.31
+bottom_radius = 0.33
+height = 0.12
+radial_segments = 32
+rings = 1
+
+[sub_resource type="CylinderMesh" id="G51"]
+material = SubResource("Brass")
+top_radius = 0.043
+bottom_radius = 0.043
+height = 0.24
+radial_segments = 32
+rings = 1
+
+[sub_resource type="Environment" id="Evening"]
+background_mode = 1
+background_color = Color(0.40784,0.48235,0.51765,1)
+ambient_light_source = 2
+ambient_light_color = Color(0.76078,0.79216,0.8,1)
+ambient_light_energy = 0.49
+tonemap_mode = 2
+
+[node name="ChartRoom" type="Node3D"]
+
+[node name="Architecture" type="Node3D" parent="."]
+
+[node name="Workbench" type="Node3D" parent="."]
+
+[node name="ChartShelves" type="Node3D" parent="."]
+
+[node name="ModelBrig" type="Node3D" parent="."]
+
+[node name="Instruments" type="Node3D" parent="."]
+
+[node name="BrassMirror" type="Node3D" parent="."]
+
+[node name="OutOfFrameMarkers" type="Node3D" parent="."]
+
+[node name="Rear wall" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G0")
+position = Vector3(0, 2.7, -3.65)
+
+[node name="Left wall" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G1")
+position = Vector3(-4.65, 2.64, 0)
+
+[node name="Right wall" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G2")
+position = Vector3(4.65, 2.65, 0)
+
+[node name="Ceiling" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G3")
+position = Vector3(0, 5.2, 0)
+
+[node name="Detail001" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G4")
+position = Vector3(-4.47, 0.16, 0)
+
+[node name="Detail002" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G4")
+position = Vector3(-4.47, 1.08, 0)
+
+[node name="Detail003" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G4")
+position = Vector3(-4.47, 3.8, 0)
+
+[node name="Detail004" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G4")
+position = Vector3(4.47, 0.16, 0)
+
+[node name="Detail005" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G4")
+position = Vector3(4.47, 1.08, 0)
+
+[node name="Detail006" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G4")
+position = Vector3(4.47, 3.8, 0)
+
+[node name="Detail007" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G5")
+position = Vector3(-3.85, 4.87, -0.3)
+
+[node name="Detail008" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G5")
+position = Vector3(-1.3, 4.87, -0.3)
+
+[node name="Detail009" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G5")
+position = Vector3(1.3, 4.87, -0.3)
+
+[node name="Detail010" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G5")
+position = Vector3(3.85, 4.87, -0.3)
+
+[node name="Floorboard00" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G6")
+position = Vector3(-4.55, -0.07, 0)
+
+[node name="Floorboard01" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G6")
+position = Vector3(-3.9, -0.07, 0)
+
+[node name="Floorboard02" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G6")
+position = Vector3(-3.25, -0.07, 0)
+
+[node name="Floorboard03" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G6")
+position = Vector3(-2.6, -0.07, 0)
+
+[node name="Floorboard04" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G6")
+position = Vector3(-1.95, -0.07, 0)
+
+[node name="Floorboard05" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G6")
+position = Vector3(-1.3, -0.07, 0)
+
+[node name="Floorboard06" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G6")
+position = Vector3(-0.65, -0.07, 0)
+
+[node name="Floorboard07" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G6")
+position = Vector3(0, -0.07, 0)
+
+[node name="Floorboard08" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G6")
+position = Vector3(0.65, -0.07, 0)
+
+[node name="Floorboard09" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G6")
+position = Vector3(1.3, -0.07, 0)
+
+[node name="Floorboard10" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G6")
+position = Vector3(1.95, -0.07, 0)
+
+[node name="Floorboard11" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G6")
+position = Vector3(2.6, -0.07, 0)
+
+[node name="Floorboard12" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G6")
+position = Vector3(3.25, -0.07, 0)
+
+[node name="Floorboard13" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G6")
+position = Vector3(3.9, -0.07, 0)
+
+[node name="Floorboard14" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G6")
+position = Vector3(4.55, -0.07, 0)
+
+[node name="Detail011" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G7")
+position = Vector3(-4.15, 0.55, -3.49)
+
+[node name="Detail012" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G7")
+position = Vector3(-3.11, 0.55, -3.49)
+
+[node name="Detail013" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G7")
+position = Vector3(-2.07, 0.55, -3.49)
+
+[node name="Detail014" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G7")
+position = Vector3(-1.03, 0.55, -3.49)
+
+[node name="Detail015" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G7")
+position = Vector3(0.01, 0.55, -3.49)
+
+[node name="Detail016" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G7")
+position = Vector3(1.05, 0.55, -3.49)
+
+[node name="Detail017" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G7")
+position = Vector3(2.09, 0.55, -3.49)
+
+[node name="Detail018" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G7")
+position = Vector3(3.13, 0.55, -3.49)
+
+[node name="Detail019" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G7")
+position = Vector3(4.17, 0.55, -3.49)
+
+[node name="Detail020" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G8")
+position = Vector3(0, 0.12, -3.46)
+
+[node name="Detail021" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G8")
+position = Vector3(0, 1, -3.46)
+
+[node name="Detail022" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G8")
+position = Vector3(0, 1.07, -3.46)
+
+[node name="Detail023" type="MeshInstance3D" parent="Architecture"]
+mesh = SubResource("G8")
+position = Vector3(0, 3.8, -3.46)
+
+[node name="Chart frame" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G9")
+position = Vector3(-1.7, 2.41, -3.44)
+
+[node name="Paper" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G10")
+position = Vector3(-1.7, 2.41, -3.362)
+
+[node name="Detail024" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G11")
+position = Vector3(-2.7, 2.4, -3.337)
+
+[node name="Detail025" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G11")
+position = Vector3(-2.37, 2.4, -3.337)
+
+[node name="Detail026" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G11")
+position = Vector3(-2.04, 2.4, -3.337)
+
+[node name="Detail027" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G11")
+position = Vector3(-1.71, 2.4, -3.337)
+
+[node name="Detail028" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G11")
+position = Vector3(-1.38, 2.4, -3.337)
+
+[node name="Detail029" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G11")
+position = Vector3(-1.05, 2.4, -3.337)
+
+[node name="Detail030" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G11")
+position = Vector3(-0.72, 2.4, -3.337)
+
+[node name="Detail031" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G12")
+position = Vector3(-1.7, 1.81, -3.333)
+
+[node name="Detail032" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G12")
+position = Vector3(-1.7, 2.1, -3.333)
+
+[node name="Detail033" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G12")
+position = Vector3(-1.7, 2.39, -3.333)
+
+[node name="Detail034" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G12")
+position = Vector3(-1.7, 2.68, -3.333)
+
+[node name="Detail035" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G12")
+position = Vector3(-1.7, 2.97, -3.333)
+
+[node name="Detail036" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G13")
+position = Vector3(-2.18, 2.62, -3.32)
+scale = Vector3(1, 0.52, 0.06)
+
+[node name="Detail037" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G14")
+position = Vector3(-1.76, 2.28, -3.32)
+scale = Vector3(1, 0.52, 0.06)
+
+[node name="Detail038" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G15")
+position = Vector3(-1.42, 2.55, -3.32)
+scale = Vector3(1, 0.52, 0.06)
+
+[node name="Detail039" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G16")
+position = Vector3(-1.2, 2.14, -3.32)
+scale = Vector3(1, 0.52, 0.06)
+
+[node name="Detail040" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G17")
+position = Vector3(-1.98, 2.02, -3.32)
+scale = Vector3(1, 0.52, 0.06)
+
+[node name="Detail041" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G18")
+position = Vector3(3.12, 1.5, -3.29)
+
+[node name="Detail042" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G18")
+position = Vector3(3.12, 2.45, -3.29)
+
+[node name="Detail043" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G18")
+position = Vector3(3.12, 3.2, -3.29)
+
+[node name="Detail044" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G19")
+position = Vector3(2.43, 1.71, -3.3)
+
+[node name="Detail045" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G20")
+position = Vector3(2.546, 1.753, -3.3)
+
+[node name="Detail046" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G21")
+position = Vector3(2.662, 1.796, -3.3)
+
+[node name="Detail047" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G22")
+position = Vector3(2.778, 1.7315, -3.3)
+
+[node name="Detail048" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G23")
+position = Vector3(2.894, 1.7745, -3.3)
+
+[node name="Detail049" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G19")
+position = Vector3(3.01, 1.71, -3.3)
+
+[node name="Detail050" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G20")
+position = Vector3(3.126, 1.753, -3.3)
+
+[node name="Detail051" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G21")
+position = Vector3(3.242, 1.796, -3.3)
+
+[node name="Detail052" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G22")
+position = Vector3(3.358, 1.7315, -3.3)
+rotation = Vector3(0, 0, -0.045)
+
+[node name="Detail053" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G23")
+position = Vector3(3.474, 1.7745, -3.3)
+rotation = Vector3(0, 0, -0.045)
+
+[node name="Detail054" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G24")
+position = Vector3(2.48, 2.58, -3.28)
+rotation = Vector3(1.570796, 0, 0)
+
+[node name="Detail055" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G24")
+position = Vector3(2.617, 2.58, -3.28)
+rotation = Vector3(1.570796, 0, 0)
+
+[node name="Detail056" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G24")
+position = Vector3(2.754, 2.58, -3.28)
+rotation = Vector3(1.570796, 0, 0)
+
+[node name="Detail057" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G24")
+position = Vector3(2.891, 2.58, -3.28)
+rotation = Vector3(1.570796, 0, 0)
+
+[node name="Detail058" type="MeshInstance3D" parent="ChartShelves"]
+mesh = SubResource("G24")
+position = Vector3(3.028, 2.58, -3.28)
+rotation = Vector3(1.570796, 0, 0)
+
+[node name="Tabletop" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G25")
+position = Vector3(-0.25, 1.01, -0.65)
+
+[node name="Raised lip" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G26")
+position = Vector3(-0.25, 1.095, -1.54)
+
+[node name="Detail059" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G27")
+position = Vector3(-2.4, 0.48, -1.4)
+
+[node name="Detail060" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G27")
+position = Vector3(-2.4, 0.48, 0.08)
+
+[node name="Detail061" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G27")
+position = Vector3(1.9, 0.48, -1.4)
+
+[node name="Detail062" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G27")
+position = Vector3(1.9, 0.48, 0.08)
+
+[node name="Detail063" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G28")
+position = Vector3(-1.82, 0.78, 0.245)
+
+[node name="Detail064" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G29")
+position = Vector3(-1.82, 0.78, 0.195)
+
+[node name="Detail065" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G30")
+position = Vector3(-1.82, 0.77, 0.293)
+rotation = Vector3(1.570796, 0, 0)
+
+[node name="Detail066" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G28")
+position = Vector3(-0.66, 0.78, 0.245)
+
+[node name="Detail067" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G29")
+position = Vector3(-0.66, 0.78, 0.195)
+
+[node name="Detail068" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G30")
+position = Vector3(-0.66, 0.77, 0.293)
+rotation = Vector3(1.570796, 0, 0)
+
+[node name="Detail069" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G28")
+position = Vector3(0.5, 0.78, 0.245)
+
+[node name="Detail070" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G29")
+position = Vector3(0.5, 0.78, 0.195)
+
+[node name="Detail071" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G30")
+position = Vector3(0.5, 0.77, 0.293)
+rotation = Vector3(1.570796, 0, 0)
+
+[node name="Detail072" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G28")
+position = Vector3(1.47, 0.78, 0.245)
+
+[node name="Detail073" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G29")
+position = Vector3(1.47, 0.78, 0.195)
+
+[node name="Detail074" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G30")
+position = Vector3(1.47, 0.77, 0.293)
+rotation = Vector3(1.570796, 0, 0)
+
+[node name="Detail075" type="MeshInstance3D" parent="Workbench"]
+mesh = SubResource("G31")
+position = Vector3(-0.25, 0.25, -1.41)
+
+[node name="Model base" type="MeshInstance3D" parent="ModelBrig"]
+mesh = SubResource("G32")
+position = Vector3(-0.8, 1.13, -0.71)
+
+[node name="Detail076" type="MeshInstance3D" parent="ModelBrig"]
+mesh = SubResource("G33")
+position = Vector3(-0.8, 1.2, -0.71)
+
+[node name="Detail077" type="MeshInstance3D" parent="ModelBrig"]
+mesh = SubResource("G34")
+position = Vector3(-1.4, 1.31, -0.71)
+
+[node name="Detail078" type="MeshInstance3D" parent="ModelBrig"]
+mesh = SubResource("G34")
+position = Vector3(-0.2, 1.31, -0.71)
+
+[node name="Carvel hull" type="MeshInstance3D" parent="ModelBrig"]
+mesh = ExtResource("ship")
+position = Vector3(-0.8, 1.33, -0.71)
+material_override = SubResource("Deep")
+
+[node name="Mast44" type="MeshInstance3D" parent="ModelBrig"]
+mesh = SubResource("G35")
+position = Vector3(-1.24, 2.14, -0.71)
+
+[node name="Detail079" type="MeshInstance3D" parent="ModelBrig"]
+mesh = SubResource("G36")
+position = Vector3(-1.24, 2.23, -0.71)
+rotation = Vector3(0, 0, 1.570796)
+
+[node name="Detail080" type="MeshInstance3D" parent="ModelBrig"]
+mesh = ExtResource("canvas")
+position = Vector3(-1.24, 2.08, -0.685)
+scale = Vector3(0.74, 0.72, 1)
+material_override = SubResource("Linen")
+
+[node name="Detail081" type="MeshInstance3D" parent="ModelBrig"]
+mesh = SubResource("G36")
+position = Vector3(-1.24, 2.64, -0.71)
+rotation = Vector3(0, 0, 1.570796)
+
+[node name="Detail082" type="MeshInstance3D" parent="ModelBrig"]
+mesh = ExtResource("canvas")
+position = Vector3(-1.24, 2.49, -0.685)
+scale = Vector3(0.74, 0.72, 1)
+material_override = SubResource("Linen")
+
+[node name="Mast32" type="MeshInstance3D" parent="ModelBrig"]
+mesh = SubResource("G35")
+position = Vector3(-0.48, 2.14, -0.71)
+
+[node name="Detail083" type="MeshInstance3D" parent="ModelBrig"]
+mesh = SubResource("G36")
+position = Vector3(-0.48, 2.23, -0.71)
+rotation = Vector3(0, 0, 1.570796)
+
+[node name="Detail084" type="MeshInstance3D" parent="ModelBrig"]
+mesh = ExtResource("canvas")
+position = Vector3(-0.48, 2.08, -0.685)
+scale = Vector3(0.74, 0.72, 1)
+material_override = SubResource("Linen")
+
+[node name="Detail085" type="MeshInstance3D" parent="ModelBrig"]
+mesh = SubResource("G36")
+position = Vector3(-0.48, 2.64, -0.71)
+rotation = Vector3(0, 0, 1.570796)
+
+[node name="Detail086" type="MeshInstance3D" parent="ModelBrig"]
+mesh = ExtResource("canvas")
+position = Vector3(-0.48, 2.49, -0.685)
+scale = Vector3(0.74, 0.72, 1)
+material_override = SubResource("Linen")
+
+[node name="Detail087" type="MeshInstance3D" parent="ModelBrig"]
+mesh = SubResource("G37")
+position = Vector3(-1.36, 1.69, -0.39)
+
+[node name="Detail088" type="MeshInstance3D" parent="ModelBrig"]
+mesh = SubResource("G37")
+position = Vector3(-0.8, 1.69, -0.39)
+
+[node name="Detail089" type="MeshInstance3D" parent="ModelBrig"]
+mesh = SubResource("G37")
+position = Vector3(-0.31, 1.69, -0.39)
+
+[node name="Turned lamp" type="MeshInstance3D" parent="Instruments"]
+mesh = ExtResource("lamp")
+position = Vector3(-2.12, 1.08, -0.7)
+material_override = SubResource("Brass")
+
+[node name="Lampshade" type="MeshInstance3D" parent="Instruments"]
+mesh = ExtResource("shade")
+position = Vector3(-2.12, 1.82, -0.7)
+material_override = SubResource("Linen")
+
+[node name="Warm bulb" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G38")
+position = Vector3(-2.12, 1.88, -0.7)
+scale = Vector3(1, 1, 1)
+
+[node name="Detail090" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G39")
+position = Vector3(0.8, 1.1, -0.29)
+
+[node name="Detail091" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G40")
+position = Vector3(0.8, 1.164, -0.29)
+rotation = Vector3(0, 0.15, 0)
+
+[node name="Detail092" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G41")
+position = Vector3(0.8, 1.228, -0.29)
+rotation = Vector3(0, 0.3, 0)
+
+[node name="Compass bezel" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G42")
+position = Vector3(1.43, 1.13, -0.25)
+
+[node name="Dial" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G43")
+position = Vector3(1.43, 1.182, -0.25)
+
+[node name="Compass needle" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G44")
+position = Vector3(1.43, 1.199, -0.25)
+rotation = Vector3(0, 0.52, 0)
+
+[node name="Detail093" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G45")
+position = Vector3(1.43, 1.198, -0.055)
+
+[node name="Detail094" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G45")
+position = Vector3(1.504623, 1.198, -0.06984349)
+rotation = Vector3(0, 0.3926991, 0)
+
+[node name="Detail095" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G45")
+position = Vector3(1.567886, 1.198, -0.1121142)
+rotation = Vector3(0, 0.7853982, 0)
+
+[node name="Detail096" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G45")
+position = Vector3(1.610157, 1.198, -0.1753767)
+rotation = Vector3(0, 1.178097, 0)
+
+[node name="Detail097" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G45")
+position = Vector3(1.625, 1.198, -0.25)
+rotation = Vector3(0, 1.570796, 0)
+
+[node name="Detail098" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G45")
+position = Vector3(1.610157, 1.198, -0.3246233)
+rotation = Vector3(0, 1.963495, 0)
+
+[node name="Detail099" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G45")
+position = Vector3(1.567886, 1.198, -0.3878858)
+rotation = Vector3(0, 2.356194, 0)
+
+[node name="Detail100" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G45")
+position = Vector3(1.504623, 1.198, -0.4301565)
+rotation = Vector3(0, 2.748894, 0)
+
+[node name="Detail101" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G45")
+position = Vector3(1.43, 1.198, -0.445)
+rotation = Vector3(0, 3.141593, 0)
+
+[node name="Detail102" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G45")
+position = Vector3(1.355377, 1.198, -0.4301565)
+rotation = Vector3(0, 3.534292, 0)
+
+[node name="Detail103" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G45")
+position = Vector3(1.292114, 1.198, -0.3878858)
+rotation = Vector3(0, 3.926991, 0)
+
+[node name="Detail104" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G45")
+position = Vector3(1.249843, 1.198, -0.3246233)
+rotation = Vector3(0, 4.31969, 0)
+
+[node name="Detail105" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G45")
+position = Vector3(1.235, 1.198, -0.25)
+rotation = Vector3(0, 4.712389, 0)
+
+[node name="Detail106" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G45")
+position = Vector3(1.249843, 1.198, -0.1753767)
+rotation = Vector3(0, 5.105088, 0)
+
+[node name="Detail107" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G45")
+position = Vector3(1.292114, 1.198, -0.1121142)
+rotation = Vector3(0, 5.497787, 0)
+
+[node name="Detail108" type="MeshInstance3D" parent="Instruments"]
+mesh = SubResource("G45")
+position = Vector3(1.355377, 1.198, -0.06984349)
+rotation = Vector3(0, 5.890486, 0)
+
+[node name="Mirror" type="MeshInstance3D" parent="BrassMirror"]
+mesh = SubResource("G46")
+position = Vector3(1.36, 2.28, -2.61)
+rotation = Vector3(0, -0.55, 0)
+
+[node name="Detail109" type="MeshInstance3D" parent="BrassMirror"]
+mesh = SubResource("G47")
+position = Vector3(1.36, 1.21, -2.61)
+rotation = Vector3(0, -0.55, 0)
+
+[node name="Detail110" type="MeshInstance3D" parent="BrassMirror"]
+mesh = SubResource("G47")
+position = Vector3(1.36, 3.35, -2.61)
+rotation = Vector3(0, -0.55, 0)
+
+[node name="Detail111" type="MeshInstance3D" parent="BrassMirror"]
+mesh = SubResource("G48")
+position = Vector3(0.4392735, 2.28, -3.174502)
+rotation = Vector3(0, -0.55, 0)
+
+[node name="Detail112" type="MeshInstance3D" parent="BrassMirror"]
+mesh = SubResource("G48")
+position = Vector3(2.280726, 2.28, -2.045498)
+rotation = Vector3(0, -0.55, 0)
+
+[node name="Buoy 0" type="MeshInstance3D" parent="OutOfFrameMarkers"]
+mesh = SubResource("G49")
+position = Vector3(-3.8, 1.86, 0.8)
+
+[node name="Detail113" type="MeshInstance3D" parent="OutOfFrameMarkers"]
+mesh = SubResource("G50")
+position = Vector3(-3.8, 2.14, 0.8)
+
+[node name="Detail114" type="MeshInstance3D" parent="OutOfFrameMarkers"]
+mesh = SubResource("G51")
+position = Vector3(-3.8, 2.49, 0.8)
+
+[node name="Buoy 1" type="MeshInstance3D" parent="OutOfFrameMarkers"]
+mesh = SubResource("G49")
+position = Vector3(-4.4, 1.86, 0.8)
+
+[node name="Detail115" type="MeshInstance3D" parent="OutOfFrameMarkers"]
+mesh = SubResource("G50")
+position = Vector3(-4.4, 2.14, 0.8)
+
+[node name="Detail116" type="MeshInstance3D" parent="OutOfFrameMarkers"]
+mesh = SubResource("G51")
+position = Vector3(-4.4, 2.49, 0.8)
+
+[node name="Evening" type="WorldEnvironment" parent="."]
+environment = SubResource("Evening")
+
+[node name="Late sun" type="DirectionalLight3D" parent="."]
+rotation = Vector3(-0.75, -0.5, 0)
+light_color = Color(1.0,0.85882,0.67451,1)
+light_energy = 0.95
+shadow_enabled = true
+
+[node name="Lamp" type="OmniLight3D" parent="."]
+position = Vector3(-2.12,1.77,-0.65)
+light_color = Color(1.0,0.72157,0.43922,1)
+light_energy = 1.55
+omni_range = 4.2
+shadow_enabled = true
+
+[node name="Bounce" type="OmniLight3D" parent="."]
+position = Vector3(2.4,3.05,1.0)
+light_color = Color(0.69804,0.78824,0.86667,1)
+light_energy = 2.6
+omni_range = 7
+
+[node name="Camera" type="Camera3D" parent="."]
+position = Vector3(0,2.14,4.97)
+rotation = Vector3(-0.12,0,0)
+fov = 44.0
+current = true
+
+[node name="Controls" type="CanvasLayer" parent="."]
+script = ExtResource("controls")

@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "modules": [
+    {"id":"cpp_example","language":"cpp","class":"CageCppExample","sources":["src/bridge.cpp","src/kernel.cpp"]},
+    {"id":"rust_example","language":"rust","class":"CageRustExample","sources":["src/bridge.cpp"],"crate":"src/kernel.rs"}
+  ]
+}

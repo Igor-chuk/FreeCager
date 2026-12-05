@@ -1,0 +1,14 @@
+config_version=5
+[application]
+config/name="CAGE • Комната картографа"
+run/main_scene="res://chart_room.tscn"
+config/features=PackedStringArray("4.7", "Forward Plus")
+[display]
+window/size/viewport_width=1280
+window/size/viewport_height=720
+[rendering]
+renderer/rendering_method="forward_plus"
+cage/studio/mode=1
+cage/studio/trace_side=960
+cage/studio/play_status=false
+cage/player/enable_menu=true

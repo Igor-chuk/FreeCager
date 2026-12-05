@@ -1,0 +1,5 @@
+Linux x86_64: SCons и компилятор под Linux. Из исходников:
+scons platform=linuxbsd target=editor dev_build=no optimize=debug debug_symbols=no wayland=no accesskit=no -j6
+scons platform=linuxbsd target=template_release dev_build=no optimize=speed debug_symbols=no wayland=no accesskit=no -j6
+SDK нативных исходников находится в modules/cage_native/sdk.
+Исходные встроенные шейдеры/скрипты находятся рядом с modules/cage_rt_preview.
