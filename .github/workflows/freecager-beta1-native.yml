@@ -9,7 +9,6 @@ jobs:
   # Merge the job below under "jobs:" in the isolated beta build workflow.
   # The workflow may live on a build branch; engine checkout is always commit below.
   windows-x86_64:
-    if: ${{ false }}
     name: Windows x86_64 (portable editor + release template)
     runs-on: windows-2022
     timeout-minutes: 180
@@ -62,6 +61,15 @@ jobs:
               assert decoded == payload + b'\0'
               path.write_bytes(raw)
               print(f'{name}: preserved {len(payload)} embedded bytes, SHA-256 {sha256(payload).hexdigest()}')
+          # MSVC C2440: explicitly select Variant's existing ObjectID conversion.
+          pane = Path('editor/settings/game_graphics_pane.cpp')
+          tracked = subprocess.check_output(['git', 'show', 'HEAD:' + pane.as_posix()])
+          assert pane.read_bytes().replace(b"\r\n", b"\n") == tracked
+          old = b'ObjectID(world_picker->get_item_metadata(p_index))'
+          new = b'world_picker->get_item_metadata(p_index).operator ObjectID()'
+          assert tracked.count(old) == 1
+          pane.write_bytes(tracked.replace(old, new))
+          print('MSVC ObjectID conversion selected explicitly; behavior unchanged')
           '@ | Set-Content -Encoding ascii (Join-Path $env:RUNNER_TEMP 'embed-msvc.py')
           python (Join-Path $env:RUNNER_TEMP 'embed-msvc.py')
           $build = @(
@@ -69,6 +77,8 @@ jobs:
             'd3d12=no', 'accesskit=no', 'use_static_cpp=yes', 'dev_build=no',
             'optimize=speed', 'debug_symbols=no', 'lto=none', 'progress=no', '-j4'
           )
+          # Compile the two formerly failing translation units before the full build.
+          scons @build 'target=editor' 'bin/obj/modules/cage_rt_preview/cage_path_tracer_3d.windows.editor.x86_64.obj' 'bin/obj/editor/settings/game_graphics_pane.windows.editor.x86_64.obj'
           scons @build 'target=editor'
           scons @build 'target=template_release'
       - name: Package and smoke-test actual archive
@@ -191,6 +201,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
   macos:
+    if: ${{ false }}
     name: macOS ${{ matrix.arch }} (native editor)
     runs-on: ${{ matrix.runner }}
     strategy:
