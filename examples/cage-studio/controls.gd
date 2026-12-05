@@ -26,7 +26,8 @@ func _process(dt:float)->void:
 	var driver:=get_tree().get_first_node_in_group("_cage_live_rendering");var info:Dictionary=driver.get_status() if driver else {}
 	var actual:=text_("Обычный рендер","Standard raster")
 	if info.get("camera_color_composed",false):
-		actual="Vulkan RT"+(" (software)" if str(info.get("backend","")).begins_with("software") else "")+" · %d spp"%int(info.get("samples_weight",0))
+		var size:Vector2i=info.get("trace_size",Vector2i.ZERO)
+		actual="Vulkan RT"+(" (software)" if str(info.get("backend","")).begins_with("software") else "")+" · %d×%d"%[size.x,size.y]
 	elif info.get("backend","")=="raster_probe_reflections":actual=text_("Растровые пробы · аппаратный RT недоступен","Raster probes · hardware RT unavailable")
 	elif driver:actual=text_("Растр · ","Raster · ")+str(info.get("reason",""))
 	state.text=actual+"   ·   %d FPS"%Engine.get_frames_per_second()

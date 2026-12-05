@@ -41,12 +41,14 @@ static void tick_global_cage_rendering() {
 		driver->set_global_scope(requested == 2 ? 1 : 2);
 		driver->set_mode(2);
 		driver->set_max_trace_side(player_settings->trace_side());
+		driver->set_reconstruction_quality(player_settings->get_quality());
 		driver->set_surface_reflections(player_settings->mirrors_requested(),player_settings->use_probe_fallback());
 		tree->get_root()->add_child(driver, false, Node::INTERNAL_MODE_BACK);
 		scene_driver = driver->get_instance_id();
 	} else {
 		driver->set_global_scope(requested == 2 ? 1 : 2);
 		driver->set_max_trace_side(player_settings->trace_side());
+		driver->set_reconstruction_quality(player_settings->get_quality());
 		driver->set_surface_reflections(player_settings->mirrors_requested(),player_settings->use_probe_fallback());
 	}
 }
@@ -61,11 +63,12 @@ void initialize_cage_rt_preview_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(CageWaterSurface3D);
 		GLOBAL_DEF("rendering/cage/path_view/enabled", false);
 		GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/cage/studio/mode", PROPERTY_HINT_ENUM, "Project raster,Scene mirrors,Global path tracing"), 0);
-		GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/cage/studio/trace_side", PROPERTY_HINT_RANGE, "64,2048,1"), 720);
+		GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/cage/studio/trace_side", PROPERTY_HINT_RANGE, "0,4096,1"), 0);
 		GLOBAL_DEF("rendering/cage/studio/play_status", true);
+		GLOBAL_DEF("rendering/cage/studio/trace_edge_aa", true);
 		GLOBAL_DEF(PropertyInfo(Variant::INT,"rendering/cage/player/reflections_policy",PROPERTY_HINT_ENUM,"Project:-1,Off:0,Auto:1,On:2"),-1);
 		GLOBAL_DEF(PropertyInfo(Variant::INT,"rendering/cage/player/path_policy",PROPERTY_HINT_ENUM,"Project:-1,Off:0,Auto:1,On:2"),-1);
-		GLOBAL_DEF(PropertyInfo(Variant::INT,"rendering/cage/player/quality",PROPERTY_HINT_ENUM,"Use scene limit:-1,Performance:0,Balanced:1,High:2,Cinematic:3"),-1);
+		GLOBAL_DEF(PropertyInfo(Variant::INT,"rendering/cage/player/quality",PROPERTY_HINT_ENUM,"Use scene setting:-1,Performance:0,Balanced:1,High:2,Cinematic:3"),-1);
 		GLOBAL_DEF(PropertyInfo(Variant::FLOAT,"rendering/cage/player/frame_budget_ms",PROPERTY_HINT_RANGE,"8,50,0.1"),16.7);
 		GLOBAL_DEF("rendering/cage/player/enable_menu",false);
 		GDREGISTER_ABSTRACT_CLASS(CageGraphicsSettings);player_settings=memnew(CageGraphicsSettings); Engine::get_singleton()->add_singleton(Engine::Singleton("CageGraphicsSettings",player_settings));

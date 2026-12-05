@@ -28,6 +28,13 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#include "modules/modules_enabled.gen.h"
+#ifdef MODULE_CAGE_NATIVE_ENABLED
+#include "modules/cage_native/native_authoring.h"
+#include "modules/cage_native/editor/native_highlighter.h"
+#include "scene/main/scene_tree.h"
+static void _cage_open_build() {SceneTree::get_singleton()->call_group("_cage_native_tool","emit_signal","cage_build");}
+#endif
 #include "script_editor_plugin.h"
 
 #include "core/config/project_settings.h"
@@ -2203,6 +2210,17 @@ bool ScriptEditor::edit(const Ref<Resource> &p_resource, int p_line, int p_col, 
 	}
 
 	Ref<Script> scr = p_resource;
+#ifdef MODULE_CAGE_NATIVE_ENABLED
+	if(scr.is_valid() && scr->get_path().begins_with("res://native/bindings/cb_")) {
+		const String marker="# CAGE Native Binding v1 | ";
+		const String headline=scr->get_source_code().get_slicec('\n',0);
+		const String path=headline.trim_prefix(marker);
+		if(headline.begins_with(marker) && path.begins_with("res://") && path==path.simplify_path() && (path.has_extension("rs")||path.has_extension("cpp")) && CageNativeAuthoring::binding_path(path)==scr->get_path() && FileAccess::exists(path)) {
+			return open_file(path).is_valid();
+		}
+	}
+#endif
+
 
 	// Don't open dominant script if using an external editor.
 	bool use_external_editor =
@@ -2446,6 +2464,22 @@ void ScriptEditor::save_current_script() {
 	}
 }
 
+Error ScriptEditor::save_native_sources_for_build(String &r_message) {
+	// Never silently change other scripts, and don't race a user's external edits.
+	for (int i=0;i<tab_container->get_tab_count();i++) {
+		ScriptEditorBase *entry=Object::cast_to<ScriptEditorBase>(tab_container->get_tab_control(i));
+		if(!entry || !entry->is_unsaved()) {continue;}
+		Ref<TextFile> f=entry->get_edited_resource();
+		if(f.is_null()){continue;}
+		const String path=f->get_path();
+		if(!(path.has_extension("rs")||path.has_extension("cpp")||path.has_extension("cc")||path.has_extension("cxx")||path.has_extension("h")||path.has_extension("hpp"))){continue;}
+		if(!FileAccess::exists(path) || (f->get_last_modified_time()!=0 && f->get_last_modified_time()!=FileAccess::get_modified_time(path))) {r_message=path;return ERR_FILE_ALREADY_IN_USE;}
+		entry->apply_code();Error e=_save_text_file(f,path);
+		if(e!=OK){r_message=path;return e;}
+	}
+	return OK;
+}
+
 void ScriptEditor::save_all_scripts() {
 	HashSet<String> scenes_to_save;
 
@@ -2592,6 +2626,12 @@ void ScriptEditor::_reload_scripts(bool p_refresh_only) {
 }
 
 void ScriptEditor::_auto_format_text(ScriptEditorBase *p_seb) {
+	const Ref<Resource> item=p_seb->get_edited_resource();
+	if(item.is_valid()) {
+		const String ext=item->get_path().get_extension();
+		// Native source may contain multiline string literals. Don't apply GDScript whitespace conversions.
+		if(ext=="rs" || ext=="cpp" || ext=="cc" || ext=="cxx" || ext=="h" || ext=="hpp"){return;}
+	}
 	if (TextEditorBase *teb = Object::cast_to<TextEditorBase>(p_seb)) {
 		if (trim_trailing_whitespace_on_save) {
 			teb->trim_trailing_whitespace();
@@ -4014,6 +4054,12 @@ ScriptEditor::ScriptEditor(WindowWrapper *p_wrapper) {
 	script_search_menu->set_shortcut_context(this);
 	script_search_menu->get_popup()->connect(SceneStringName(id_pressed), callable_mp(this, &ScriptEditor::_menu_option));
 	menu_hb->add_child(script_search_menu);
+#ifdef MODULE_CAGE_NATIVE_ENABLED
+	Button *cage_native_build=memnew(Button);cage_native_build->set_name("CageBuildNativeHere");cage_native_build->set_flat(true);
+	cage_native_build->set_text(CageNativeAuthoring::display("Build Rust / C++","Собрать Rust / C++"));
+	cage_native_build->set_tooltip_text(CageNativeAuthoring::display("Save and explicitly build native scene code. No compilation on project open.","Сохраните и соберите нативный код узлов. Открытие проекта не запускает сборку."));
+	cage_native_build->connect(SceneStringName(pressed),callable_mp_static(&_cage_open_build));menu_hb->add_child(cage_native_build);
+#endif
 
 	MenuButton *debug_menu_btn = memnew(MenuButton);
 	debug_menu_btn->set_flat(false);
@@ -4169,6 +4215,11 @@ ScriptEditor::ScriptEditor(WindowWrapper *p_wrapper) {
 	trim_final_newlines_on_save = EDITOR_GET("text_editor/behavior/files/trim_final_newlines_on_save");
 	convert_indent_on_save = EDITOR_GET("text_editor/behavior/files/convert_indent_on_save");
 
+	#ifdef MODULE_CAGE_NATIVE_ENABLED
+	for (bool is_rust : {false,true}) {
+		Ref<CageNativeSyntaxHighlighter> h; h.instantiate(); h->set_rust(is_rust); register_syntax_highlighter(h);
+	}
+#endif
 	Ref<EditorJSONSyntaxHighlighter> json_syntax_highlighter;
 	json_syntax_highlighter.instantiate();
 	register_syntax_highlighter(json_syntax_highlighter);

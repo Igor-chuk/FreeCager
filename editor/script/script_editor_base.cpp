@@ -29,6 +29,10 @@
 /**************************************************************************/
 
 #include "script_editor_base.h"
+#include "modules/modules_enabled.gen.h"
+#ifdef MODULE_CAGE_NATIVE_ENABLED
+#include "modules/cage_native/editor/file_language.h"
+#endif
 
 #include "core/io/json.h"
 #include "core/object/callable_mp.h"
@@ -85,6 +89,9 @@ String ScriptEditorBase::get_name() {
 }
 
 Ref<Texture2D> ScriptEditorBase::get_theme_icon() {
+#ifdef MODULE_CAGE_NATIVE_ENABLED
+	if(edited_res.is_valid()) {const StringName icon=CageSourceLanguage::icon_for(edited_res->get_path());if(!String(icon).is_empty()){return get_editor_theme_icon(icon);}}
+#endif
 	return EditorNode::get_singleton()->get_object_icon(edited_res.ptr());
 }
 
@@ -634,6 +641,14 @@ void TextEditorBase::set_edit_state(const Variant &p_state) {
 	if (state.has("syntax_highlighter")) {
 		for (const Ref<EditorSyntaxHighlighter> &highlighter : highlighters) {
 			if (highlighter->_get_name() == String(state["syntax_highlighter"])) {
+#ifdef MODULE_CAGE_NATIVE_ENABLED
+				if(!state.has("cage_native_syntax_epoch") && Object::cast_to<EditorPlainTextSyntaxHighlighter>(highlighter.ptr()) && edited_res.is_valid() && !String(CageSourceLanguage::icon_for(edited_res->get_path())).is_empty()) {
+					for(const Ref<EditorSyntaxHighlighter> &candidate : highlighters) {
+						if(candidate->_get_supported_languages().has(edited_res->get_path().get_extension().to_lower())){set_syntax_highlighter(candidate);break;}
+					}
+					break;
+				}
+#endif
 				set_syntax_highlighter(highlighter);
 				break;
 			}

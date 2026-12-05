@@ -3,3 +3,6 @@ Import("env")
 Import("env_modules")
 env_native = env_modules.Clone()
 env_native.add_source_files(env.modules_sources, "register_types.cpp")
+
+if env["target"] == "editor":
+    env_native.add_source_files(env.modules_sources, "editor/native_highlighter.cpp")

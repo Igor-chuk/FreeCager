@@ -18,6 +18,8 @@
 
 It is a fork of Godot, not an engine written from scratch. Existing GDScript projects do not have to adopt the new rendering modes, nodes, or scripting language. Open a copy of an existing project before trying it in a different engine build.
 
+**This source snapshot:** [quick guide to the revised tracing presets and native authoring](docs/START-HERE.md).
+
 ## Quick start
 
 1. **Build the editor** using the commands in [Build and export](#build-and-export). This is the source repository; the first import does not include executables in Git.
@@ -47,7 +49,7 @@ These are captures from the engine. The rendering demonstration is not a hardwar
 | **Player graphics settings** | Developers can expose an optional **F10** menu or open it from their own UI via `CageGraphicsSettings.open_menu()`. Ray-traced reflections and path tracing have separate **Off / Auto / On when supported** policies. User settings can be saved separately from project defaults. |
 | **Physics profiles and deformation** | Choose a project physics profile and create a deformable copy of a selected mesh when needed. The local lattice works alongside the existing physics backend; it is not a replacement for every rigid body or collider. |
 | **Cager** | A GDScript-based dialect using `.cager`, with constructs such as `fn` and mutable `let`. Existing `.gd` scripts still work without conversion. |
-| **Rust and C++** | Create named classes from the editor, open their source, check the toolchain, and explicitly build trusted code. The resulting libraries are GDExtensions built for the target platform. |
+| **Rust and C++** | Create native source from Attach Script, edit Rust and C++ in the editor, and explicitly build trusted code. Authored properties appear in the ordinary Inspector. The resulting libraries are GDExtensions built for the target platform. |
 
 ### Cager in a few lines
 
@@ -68,7 +70,7 @@ Save as `.cager`, not `.gd`. Existing GDScript and Cager scripts can live in the
 
 ## Build and export
 
-The verified target for this source edition is **Linux x86_64**. You need Git, Python 3, SCons and a supported C/C++ toolchain. Install the system development dependencies described in the [upstream Linux build guide](https://docs.godotengine.org/en/latest/engine_details/development/compiling/compiling_for_linuxbsd.html). Rust development additionally needs `rustc` for the chosen target. It is not required simply to build the editor.
+The verified target for this source edition is **Linux x86_64**. You need Git, Python 3, SCons 4.4 or newer and a supported C/C++ toolchain. Install the system development dependencies described in the [upstream Linux build guide](https://docs.godotengine.org/en/latest/engine_details/development/compiling/compiling_for_linuxbsd.html). Rust development additionally needs `rustc` for the chosen target. It is not required simply to build the editor.
 
 ```sh
 git clone https://github.com/Igor-chuk/FreeCager.git

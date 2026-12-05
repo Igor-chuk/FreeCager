@@ -2,6 +2,8 @@
 """CAGE Native Sources build tool. Only an explicit build compiles, links and registers code."""
 import argparse, contextlib, hashlib, io, json, os, platform, re, shutil, struct, subprocess, sys, tempfile, zipfile
 from pathlib import Path, PurePosixPath
+if __name__=='__main__': sys.modules.setdefault('cage_native',sys.modules[__name__])
+import behaviour_authoring as behaviour
 ID=re.compile(r'[a-z][a-z0-9_]{0,62}\Z')
 NAME=re.compile(r'[A-Za-z][A-Za-z0-9_]{0,95}\Z')
 TARGETS={'linux.x86_64':('x86_64-unknown-linux-gnu','so'),'linux.arm64':('aarch64-unknown-linux-gnu','so'),
@@ -76,14 +78,17 @@ def read_manifest(native):
     ids=set(); names=set()
     for mod in modules:
         lang=mod.get('language'); check(lang in ('cpp','rust'),'Language must be cpp or rust')
-        check(set(mod)==({'id','language','class','sources'}|({'crate'} if lang=='rust' else set())), 'Unknown or missing module fields (shell commands and flags are not allowed)')
+        component='behaviour' in mod
+        check(set(mod)==({'id','language','class','sources'}|({'behaviour'} if component else {'crate'} if lang=='rust' else set())), 'Unknown or missing module fields (shell commands and flags are not allowed)')
         ident,name=mod['id'],mod['class']; check(isinstance(ident,str) and ID.fullmatch(ident) and ident not in ids,'Invalid or duplicate module id')
         check(isinstance(name,str) and NAME.fullmatch(name) and name not in names,'Invalid or duplicate class')
         ids.add(ident); names.add(name)
         src=mod['sources']; check(isinstance(src,list) and 0<len(src)<=128,'Expected C++ sources')
         for s in src:
             p=under(native,s); check(p.is_file() and s.startswith('src/') and p.suffix in ('.cpp','.cc','.cxx'),'Invalid C++ source: '+s)
-        if lang=='rust':
+        if component:
+            path=mod['behaviour'];f=behaviour.user_source(native.parent,path);check(f.is_file() and lang==behaviour.lang_for(path) and ident==behaviour.ident(path) and name=='CageNodeBehaviour_'+ident[3:],'Invalid scene behaviour: '+str(path))
+        elif lang=='rust':
             s=mod['crate']; p=under(native,s); check(p.is_file() and s.startswith('src/') and p.suffix=='.rs','Invalid Rust crate root')
     return modules
 def program(name,env_key,target,cross=False):
@@ -94,9 +99,9 @@ def program(name,env_key,target,cross=False):
     else:
         path=shutil.which(name); check(path is not None, f'Missing {name}; install a trusted development toolchain'); p=Path(path)
     return str(p.resolve())
-def run(args,cwd):
+def run(args,cwd,env=None):
     print('+',*args,flush=True)
-    subprocess.run(args,cwd=cwd,check=True,stdin=subprocess.DEVNULL)
+    subprocess.run(args,cwd=cwd,env=env,check=True,stdin=subprocess.DEVNULL)
 def hashfile(path):
     h=hashlib.sha256()
     with path.open('rb') as f:
@@ -145,17 +150,24 @@ def build(project,target,select):
             fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
         old=state(n); new={k:dict(v) for k,v in old.items()}
         with tempfile.TemporaryDirectory(prefix='cage-native-') as temp:
-            temp=Path(temp); pending=[]
+            temp=Path(temp); pending=[]; bindings=[]
             for m in mods:
                 i=m['id']; dest=under(n,i+'.gdextension')
                 if dest.exists():
                     check(i in old and dest.read_text('utf-8')==desc(i,old[i]),'Refusing to replace non-generated or edited GDExtension: '+str(dest))
                 roots=[str(under(n,s)) for s in m['sources']]; flags=['-std=c++17','-O2','-fvisibility=hidden','-D'+'CAGE_CLASS="'+m['class']+'"']
+                component='behaviour' in m
+                env=None
+                if component:
+                    bindings.append(behaviour.stage_binding(project,m))
+                    unit=under(n,'src/'+i); flags+=['-I',str(unit)]
+                    if m['language']=='cpp': roots.append(str(behaviour.user_source(project,m['behaviour'])))
+                    env=dict(os.environ,CAGE_NATIVE_BEHAVIOUR_SDK=str(unit/'cage_behaviour.rs'))
                 plat=target.split('.')[0]; flags+=['-dynamiclib'] if plat=='macos' else ['-shared']
                 if plat!='windows': flags+=['-fPIC']
                 if m['language']=='rust':
                     static=temp/(i+'.a')
-                    run([rust,'--edition=2021','--crate-name',i,'--crate-type=staticlib','--target',triple,'-C','panic=abort','-C','opt-level=2',str(under(n,m['crate'])),'-o',str(static)],temp)
+                    run([rust,'--edition=2021','--crate-name',i,'--crate-type=staticlib','--target',triple,'-C','panic=abort','-C','opt-level=2',str(behaviour.user_source(project,m['behaviour']) if component else under(n,m['crate'])),'-o',str(static)],temp,env)
                     roots.append(str(static))
                     if plat=='linux': roots+=['-lpthread','-ldl','-lm']
                     if plat=='windows': roots+=['-lws2_32','-luserenv','-lbcrypt','-lntdll']
@@ -167,6 +179,9 @@ def build(project,target,select):
                 binpath.parent.mkdir(parents=True,exist_ok=True)
                 if binpath.exists(): check(hashfile(binpath)==digest,'Existing immutable artifact hash mismatch')
                 else: atomic_write(binpath,out.read_bytes())
+            for dst,ref,binding in bindings:
+                if dst.read_bytes()!=binding:
+                    atomic_write(dst,binding);atomic_write(ref,hashlib.sha256(binding).hexdigest().encode())
             for i,out,digest,binpath,dest in pending: atomic_write(dest,desc(i,new[i]).encode())
             atomic_write(under(n,'cage-native-lock.json'),(json.dumps(new,indent=2,sort_keys=True)+'\n').encode())
             print(f'Published {len(pending)} module(s) for {target}. Reopen/restart the project to load. Rebuild separately for other export targets.')
@@ -179,7 +194,7 @@ def atomic_write(path,data):
     finally:
         if name and os.path.exists(name): os.unlink(name)
 def main():
-    parser=argparse.ArgumentParser(description=__doc__); parser.add_argument('action',choices=['init','build','status','doctor','new-cpp','new-rust']); parser.add_argument('--project',required=True); parser.add_argument('--target',default='host',choices=['host',*TARGETS]); parser.add_argument('--module')
+    parser=argparse.ArgumentParser(description=__doc__); parser.add_argument('action',choices=['init','build','status','doctor','new-cpp','new-rust','attach-cpp','attach-rust']); parser.add_argument('--path'); parser.add_argument('--header',choices=['h','hpp']); parser.add_argument('--project',required=True); parser.add_argument('--target',default='host',choices=['host',*TARGETS]); parser.add_argument('--module')
     parser.add_argument('--editor-log',help=argparse.SUPPRESS)
     a=parser.parse_args()
     if a.editor_log:
@@ -200,6 +215,7 @@ def main():
             except ValueError as e: print(key,'MISSING:',e);ok=False
         print('No project source was executed, compiled, or changed. Cross builds need a target SDK and linker.')
         return 0 if ok else 2
+    elif a.action in ('attach-cpp','attach-rust'): behaviour.create(project,a.path, 'cpp' if a.action=='attach-cpp' else 'rust',a.header)
     elif a.action in ('new-cpp','new-rust'): create_module(project,a.module,'cpp' if a.action=='new-cpp' else 'rust')
     elif a.action=='init': init(project)
     elif a.action=='build': build(project,a.target,a.module)

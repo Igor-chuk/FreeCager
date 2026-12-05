@@ -19,6 +19,7 @@ void CageGraphicsSettings::_bind_methods(){
  ClassDB::bind_method(D_METHOD("get_reflections_policy"),&CageGraphicsSettings::get_reflections_policy);
  ClassDB::bind_method(D_METHOD("get_path_policy"),&CageGraphicsSettings::get_path_policy);
  ClassDB::bind_method(D_METHOD("get_quality"),&CageGraphicsSettings::get_quality);
+ ClassDB::bind_method(D_METHOD("uses_project_quality"),&CageGraphicsSettings::uses_project_quality);
  ClassDB::bind_method(D_METHOD("save_user_settings"),&CageGraphicsSettings::save_user_settings);
  ClassDB::bind_method(D_METHOD("load_user_settings"),&CageGraphicsSettings::load_user_settings);
  ClassDB::bind_method(D_METHOD("use_project_defaults"),&CageGraphicsSettings::use_project_defaults);
@@ -29,13 +30,13 @@ void CageGraphicsSettings::_bind_methods(){
 }
 void CageGraphicsSettings::set_reflections_policy(int v){ if(v>=0&&v<=2){rt=v;} }
 void CageGraphicsSettings::set_path_policy(int v){ if(v>=0&&v<=2){pt=v;} }
-void CageGraphicsSettings::set_quality(int v){ if(v>=0&&v<=3){quality=v;} }
+void CageGraphicsSettings::set_quality(int v){ if(v>=-1&&v<=3){quality=v;} }
 int CageGraphicsSettings::get_reflections_policy() const {int base=int(GLOBAL_GET("rendering/cage/studio/mode"));int v=int(GLOBAL_GET("rendering/cage/player/reflections_policy"));return rt>=0?rt:(v>=0?CLAMP(v,0,2):(base!=0?ON:OFF));}
 int CageGraphicsSettings::get_path_policy() const {int v=int(GLOBAL_GET("rendering/cage/player/path_policy"));return pt>=0?pt:(v>=0?CLAMP(v,0,2):(int(GLOBAL_GET("rendering/cage/studio/mode"))==2?ON:OFF));}
 int CageGraphicsSettings::get_quality() const {
  const int project=GLOBAL_GET("rendering/cage/player/quality");
  if(quality>=0||project>=0){return CLAMP(quality>=0?quality:project,0,3);}
- const int edge=GLOBAL_GET("rendering/cage/studio/trace_side");return edge<540?0:(edge<900?1:(edge<1500?2:3));
+ const int edge=GLOBAL_GET("rendering/cage/studio/trace_side");return edge==0?BALANCED:edge<540?0:(edge<900?1:(edge<1500?2:3));
 }
 bool CageGraphicsSettings::is_hardware_capable() const {
  RenderingServer *rs=RenderingServer::get_singleton();
@@ -53,9 +54,9 @@ int CageGraphicsSettings::effective_mode() const {
  return 0;
 }
 int CageGraphicsSettings::trace_side() const {
- constexpr int sizes[]={360,720,1080,1920};
  const int raw=int(GLOBAL_GET("rendering/cage/studio/trace_side"));
- return quality>=0||int(GLOBAL_GET("rendering/cage/player/quality"))>=0 ? sizes[get_quality()] : CLAMP(raw,64,2048);
+ // Zero follows the current viewport/preset. Preserve manual limits in existing projects.
+ return quality>=0||int(GLOBAL_GET("rendering/cage/player/quality"))>=0||raw<=0 ? 0 : CLAMP(raw,64,4096);
 }
 void CageGraphicsSettings::use_project_defaults(){rt=-1;pt=-1;quality=-1;}
 bool CageGraphicsSettings::save_user_settings(){

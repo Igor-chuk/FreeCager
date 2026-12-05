@@ -5,6 +5,9 @@ base=Path(__file__).parent
 files={'__main__.py':(base/'sdk/cage_native.py').read_bytes()}
 for p in sorted((base/'sdk/starter').rglob('*')):
     if p.is_file(): files['starter/'+p.relative_to(base/'sdk/starter').as_posix()]=p.read_bytes()
+files['behaviour_authoring.py']=(base/'sdk/behaviour_authoring.py').read_bytes()
+for p in sorted((base/'sdk/behaviour').iterdir()):
+    if p.is_file(): files['behaviour/'+p.name]=p.read_bytes()
 output=io.BytesIO()
 with zipfile.ZipFile(output,'w',compression=zipfile.ZIP_DEFLATED) as z:
     for name in sorted(files):

@@ -29,6 +29,17 @@
 /**************************************************************************/
 
 #include "filesystem_dock.h"
+#include "modules/modules_enabled.gen.h"
+#ifdef MODULE_CAGE_NATIVE_ENABLED
+#include "modules/cage_native/editor/file_language.h"
+#endif
+static String _cage_file_icon(const String &type,const String &path){
+#ifdef MODULE_CAGE_NATIVE_ENABLED
+	return CageSourceLanguage::icon_or_resource(type,path);
+#else
+	return type;
+#endif
+}
 
 #include "core/config/project_settings.h"
 #include "core/input/input.h"
@@ -317,7 +328,7 @@ void FileSystemDock::_create_tree(TreeItem *p_parent, EditorFileSystemDirectory 
 			const String file_metadata = lpath.path_join(file_info.name);
 			file_item->set_text(0, file_info.name);
 			file_item->set_structured_text_bidi_override(0, TextServer::STRUCTURED_TEXT_FILE);
-			file_item->set_icon(0, _get_tree_item_icon(!file_info.import_broken, file_info.type, file_info.icon_path));
+			file_item->set_icon(0, _get_tree_item_icon(!file_info.import_broken, _cage_file_icon(file_info.type,file_info.name), file_info.icon_path));
 			if (da->is_link(file_metadata)) {
 				file_item->set_icon_overlay(0, get_editor_theme_icon(SNAME("LinkOverlay")));
 				// TRANSLATORS: This is a tooltip for a file that is a symbolic link to another file.
@@ -438,7 +449,7 @@ void FileSystemDock::_update_tree(const Vector<String> &p_uncollapsed_paths, boo
 			int index;
 			EditorFileSystemDirectory *dir = EditorFileSystem::get_singleton()->find_file(favorite, &index);
 			if (dir) {
-				icon = _get_tree_item_icon(dir->get_file_import_is_valid(index), dir->get_file_type(index), dir->get_file_icon_path(index));
+				icon = _get_tree_item_icon(dir->get_file_import_is_valid(index), _cage_file_icon(dir->get_file_type(index),favorite), dir->get_file_icon_path(index));
 			} else {
 				icon = get_editor_theme_icon(SNAME("File"));
 			}
@@ -1216,7 +1227,7 @@ void FileSystemDock::_update_file_list(bool p_keep_selection, const Vector<Strin
 		String tooltip = fpath;
 
 		// Select the icons.
-		type_icon = _get_tree_item_icon(!finfo->import_broken, finfo->type, finfo->icon_path);
+		type_icon = _get_tree_item_icon(!finfo->import_broken, _cage_file_icon(finfo->type,fname), finfo->icon_path);
 		if (!finfo->import_broken) {
 			big_icon = file_thumbnail;
 		} else {

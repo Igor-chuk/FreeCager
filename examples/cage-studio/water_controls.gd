@@ -20,4 +20,12 @@ func _process(dt:float)->void:
 	time_to_status-=dt
 	if time_to_status>0:return
 	time_to_status=.35
-	var s:Dictionary=CageGraphicsSettings.get_status().runtime;status.text=str(s.get("backend","raster"))+" · %d FPS"%Engine.get_frames_per_second()
+	var s:Dictionary=CageGraphicsSettings.get_status().runtime
+	var actual:=str(s.get("backend","raster"))
+	if s.get("camera_color_composed",false):
+		var size:Vector2i=s.get("trace_size",Vector2i.ZERO)
+		actual="Vulkan RT · %d×%d"%[size.x,size.y]
+		if str(s.get("backend","")).begins_with("software"):actual+=text_(" (программный тест)", " (software lab)")
+	elif actual=="raster_probe_reflections":actual=text_("Растр + пробы (не RT)", "Raster + probes (not RT)")
+	else:actual=text_("Растр","Raster")
+	status.text=actual+" · %d FPS"%Engine.get_frames_per_second()

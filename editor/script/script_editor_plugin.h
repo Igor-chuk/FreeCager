@@ -425,6 +425,7 @@ public:
 	PackedStringArray get_unsaved_files() const;
 	PackedStringArray get_unsaved_scripts() const;
 	void save_current_script();
+	Error save_native_sources_for_build(String &r_message);
 	void save_all_scripts();
 	void update_script_times();
 

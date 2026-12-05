@@ -902,7 +902,8 @@ material_override = SubResource("Linen")
 
 [node name="Warm bulb" type="MeshInstance3D" parent="Instruments"]
 mesh = SubResource("G38")
-position = Vector3(-2.12, 1.88, -0.7)
+cast_shadow = 0
+position = Vector3(-2.12, 2.013, -0.67)
 scale = Vector3(1, 1, 1)
 
 [node name="Detail090" type="MeshInstance3D" parent="Instruments"]
@@ -1069,11 +1070,14 @@ light_color = Color(1.0,0.85882,0.67451,1)
 light_energy = 0.95
 shadow_enabled = true
 
-[node name="Lamp" type="OmniLight3D" parent="."]
-position = Vector3(-2.12,1.77,-0.65)
+[node name="Lamp" type="SpotLight3D" parent="."]
+position = Vector3(-2.12,2.013,-0.67)
+rotation = Vector3(-1.57079633,0,0)
 light_color = Color(1.0,0.72157,0.43922,1)
-light_energy = 1.55
-omni_range = 4.2
+light_energy = 2.1
+spot_range = 4.2
+spot_angle = 65.0
+spot_angle_attenuation = 1.2
 shadow_enabled = true
 
 [node name="Bounce" type="OmniLight3D" parent="."]

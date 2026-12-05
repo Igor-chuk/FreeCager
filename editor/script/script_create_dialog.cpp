@@ -29,6 +29,14 @@
 /**************************************************************************/
 
 #include "script_create_dialog.h"
+#include "modules/modules_enabled.gen.h"
+#ifdef MODULE_CAGE_NATIVE_ENABLED
+#include "modules/cage_native/native_authoring.h"
+static String _cage_format(OptionButton *menu) {
+	if (!menu || menu->get_selected() < ScriptServer::get_language_count()) { return String(); }
+	return menu->get_selected_metadata();
+}
+#endif
 #include "editor/gui/cage_dialog_bounds.h"
 #include "scene/gui/scroll_container.h"
 
@@ -156,6 +164,11 @@ void ScriptCreateDialog::_notification(int p_what) {
 				}
 			}
 
+			#ifdef MODULE_CAGE_NATIVE_ENABLED
+			for(int i=ScriptServer::get_language_count();i<language_menu->get_item_count();i++) {
+				const String ext=language_menu->get_item_metadata(i);if(ext=="rs"||ext=="cpp"){language_menu->set_item_icon(i,get_editor_theme_icon(ext=="rs"?SNAME("CageRustSource"):SNAME("CageCppSource")));}
+			}
+#endif
 			path_button->set_button_icon(get_editor_theme_icon(SNAME("Folder")));
 			parent_browse_button->set_button_icon(get_editor_theme_icon(SNAME("Folder")));
 			parent_search_button->set_button_icon(get_editor_theme_icon(SNAME("ClassList")));
@@ -281,12 +294,31 @@ String ScriptCreateDialog::_validate_path(const String &p_path, bool p_file_must
 		*r_path_valid = true;
 	}
 
+#ifdef MODULE_CAGE_NATIVE_ENABLED
+	const String native=_cage_format(language_menu);
+	if(!native.is_empty()) {
+		if(p_path!=p_path.strip_edges() || p!=p.simplify_path() || !p_path.begins_with("res://") || p.begins_with("res://native/") || p.contains("/.")) {
+			return CageNativeAuthoring::display("Choose a project folder such as res://scripts/. The native/ folder is managed.","Выберите папку проекта, например res://scripts/. Папка native/ служебная.");
+		}
+		if(p.get_extension()!=native){return CageNativeAuthoring::display("The selected language and extension do not match.","Расширение не соответствует выбранному языку.");}
+		if(native=="cpp" && !FileAccess::exists(p) && source_format_menu->get_selected()>=0) {
+			const String companion=source_format_menu->get_selected_metadata();
+			if((companion=="h"||companion=="hpp") && FileAccess::exists(p.get_basename()+"."+companion)) {
+				return CageNativeAuthoring::display("Companion header exists. Choose only .cpp or change the file name.","Заголовок уже существует. Выберите только .cpp или измените имя файла.");
+			}
+		}
+		if(FileAccess::exists(p) && (!load_enabled || !CageNativeAuthoring::is_binding(p))) {
+			return CageNativeAuthoring::display("File already exists. It will not be overwritten. Choose a new filename.","Файл уже существует. Перезаписи не будет. Выберите другое имя.");
+		}
+		return String();
+	}
+#endif
 	// Check file extension.
 	String extension = p.get_extension();
 	List<String> extensions;
 
 	// Get all possible extensions for script.
-	for (int l = 0; l < language_menu->get_item_count(); l++) {
+	for (int l = 0; l < ScriptServer::get_language_count(); l++) {
 		ScriptServer::get_language(l)->get_recognized_extensions(&extensions);
 	}
 
@@ -354,6 +386,18 @@ void ScriptCreateDialog::_template_changed(int p_template) {
 }
 
 void ScriptCreateDialog::ok_pressed() {
+#ifdef MODULE_CAGE_NATIVE_ENABLED
+	if(!_cage_format(language_menu).is_empty()) {
+		const String src=file_path->get_text().strip_edges();String reason=_validate_path(src,false);
+		if(reason.is_empty()&&!FileAccess::exists(src)){CageNativeAuthoring::create(src,reason,source_format_menu->get_selected()>=0 ? String(source_format_menu->get_selected_metadata()) : String());}
+		if(!reason.is_empty()){alert->set_text(reason);alert->popup_centered();return;}
+		const String bp=CageNativeAuthoring::binding_path(src);
+		Ref<Script> sc=ResourceLoader::load(bp,"Script");
+		if(sc.is_null()||!sc->is_valid()){alert->set_text(CageNativeAuthoring::display("Unable to load the node binding.","Не удалось загрузить привязку узла."));alert->popup_centered();return;}
+		emit_signal(SNAME("script_created"),sc); hide();EditorSettings::get_singleton()->save();
+		EditorFileSystem::get_singleton()->scan();return;
+	}
+#endif
 	if (is_new_script_created) {
 		_create_new();
 		if (_can_be_built_in()) {
@@ -446,6 +490,9 @@ void ScriptCreateDialog::select_cager_format() {
 }
 
 void ScriptCreateDialog::_source_format_changed(int p_index) {
+#ifdef MODULE_CAGE_NATIVE_ENABLED
+	if(!_cage_format(language_menu).is_empty()){_path_changed(file_path->get_text());return;}
+#endif
 	String ext = source_format_menu->get_item_metadata(p_index);
 	if (ext == "cager") {
 		built_in->set_pressed(false);
@@ -460,6 +507,22 @@ void ScriptCreateDialog::_source_format_changed(int p_index) {
 }
 
 void ScriptCreateDialog::_language_changed(int l) {
+	#ifdef MODULE_CAGE_NATIVE_ENABLED
+	const String native=_cage_format(language_menu);
+	if(!native.is_empty()) {
+		language=nullptr;supports_built_in=false;can_inherit_from_file=false;is_built_in=false;built_in->set_pressed(false);
+		source_format_menu->clear();
+		if(native=="cpp") {
+			source_format_menu->add_item(".cpp");source_format_menu->set_item_metadata(0,"cpp");
+			source_format_menu->add_item(".cpp + .hpp");source_format_menu->set_item_metadata(1,"hpp");
+			source_format_menu->add_item(".cpp + .h");source_format_menu->set_item_metadata(2,"h");
+			source_format_menu->select(0);source_format_menu->show();source_format_label->show();
+		}else{source_format_menu->hide();source_format_label->hide();}
+		const String previous=file_path->get_text(); if(!previous.is_empty()){file_path->set_text(previous.get_basename()+"."+native);}
+		_path_changed(file_path->get_text());_parent_name_changed(parent_name->get_text());validation_panel->update();
+		EditorSettings::get_singleton()->set_project_metadata("script_setup","last_selected_language",language_menu->get_item_text(l));return;
+	}
+#endif
 	language = ScriptServer::get_language(l);
 	if (language == nullptr) {
 		return;
@@ -531,7 +594,11 @@ void ScriptCreateDialog::_browse_path(bool browse_parent, bool p_save) {
 	List<String> extensions;
 
 	int lang = language_menu->get_selected();
-	ScriptServer::get_language(lang)->get_recognized_extensions(&extensions);
+	#ifdef MODULE_CAGE_NATIVE_ENABLED
+	const String native=_cage_format(language_menu);
+	if(!native.is_empty()){extensions.push_back(native);}else
+#endif
+	{ScriptServer::get_language(lang)->get_recognized_extensions(&extensions);}
 
 	for (const String &E : extensions) {
 		file_browse->add_filter("*." + E);
@@ -571,6 +638,14 @@ void ScriptCreateDialog::_browse_class_in_tree() {
 }
 
 void ScriptCreateDialog::_path_changed(const String &p_path) {
+#ifdef MODULE_CAGE_NATIVE_ENABLED
+	const String ext=p_path.get_extension();
+	if((ext=="rs" || ext=="cpp") && _cage_format(language_menu)!=ext && file_path->get_text()==p_path) {
+		for(int j=ScriptServer::get_language_count();j<language_menu->get_item_count();j++) {
+			if(String(language_menu->get_item_metadata(j))==ext){language_menu->select(j);_language_changed(j);return;}
+		}
+	}
+#endif
 	if (is_built_in) {
 		return;
 	}
@@ -683,6 +758,26 @@ void ScriptCreateDialog::_update_template_menu() {
 }
 
 void ScriptCreateDialog::_update_dialog() {
+	#ifdef MODULE_CAGE_NATIVE_ENABLED
+	const String native=_cage_format(language_menu);
+	if(!native.is_empty()) {
+		path_controls[0]->show();path_controls[1]->show();name_controls[0]->hide();name_controls[1]->hide();file_path->set_editable(true);path_button->set_disabled(false);
+		built_in->set_disabled(true);use_templates->set_disabled(true);template_menu->clear();
+		template_menu->add_item(CageNativeAuthoring::display("Scene node behaviour","Поведение узла сцены"));template_menu->set_disabled(true);
+		parent_name->set_editable(false);parent_browse_button->set_disabled(true);parent_search_button->set_disabled(true);
+		const bool supported=parent_name->get_text()=="Object" || ClassDB::is_parent_class(parent_name->get_text(),"Node");
+		if(!supported){validation_panel->set_message(MSG_ID_SCRIPT,CageNativeAuthoring::display("Select a scene node for this behaviour.","Для этого компонента выберите узел сцены."),EditorValidationPanel::MSG_ERROR);}
+		const bool reuse=FileAccess::exists(file_path->get_text()) && CageNativeAuthoring::is_binding(file_path->get_text());
+		if(!path_error.is_empty()||!is_path_valid){
+			validation_panel->set_message(MSG_ID_PATH,path_error.is_empty()?TTRC("Invalid path."):path_error,EditorValidationPanel::MSG_ERROR);
+		}else{
+			validation_panel->set_message(MSG_ID_PATH,reuse?CageNativeAuthoring::display("Attach existing behaviour. Source is not overwritten.","Подключится существующий компонент. Исходник не перезаписывается."):CageNativeAuthoring::display("Creates the source and attaches it via a generated scene binding.","Будет создан исходник и прикреплён к узлу через служебную привязку."),EditorValidationPanel::MSG_OK);
+		}
+		validation_panel->set_message(MSG_ID_TEMPLATE,CageNativeAuthoring::display("Edit // @export fields in the source. Then choose Build Rust / C++.","Свойства Инспектора: // @export в исходнике. Затем выберите «Собрать Rust / C++»."),EditorValidationPanel::MSG_INFO);
+		set_ok_button_text(reuse?CageNativeAuthoring::display("Attach existing","Подключить"):TTR("Create"));return;
+	}
+#endif
+	use_templates->set_disabled(false);
 	// "Add Script Dialog" GUI logic and script checks.
 	_update_template_menu();
 
@@ -990,6 +1085,12 @@ ScriptCreateDialog::ScriptCreateDialog() {
 		language_menu->select(0);
 	}
 
+#ifdef MODULE_CAGE_NATIVE_ENABLED
+	if(default_language>=0) {
+		int i=language_menu->get_item_count();language_menu->add_item("Rust (.rs)");language_menu->set_item_metadata(i,"rs");
+		i=language_menu->get_item_count();language_menu->add_item("C++ (.cpp)");language_menu->set_item_metadata(i,"cpp");
+	}
+#endif
 	language_menu->connect(SceneStringName(item_selected), callable_mp(this, &ScriptCreateDialog::_language_changed));
 
 	/* Inherits */

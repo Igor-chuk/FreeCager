@@ -2,7 +2,8 @@ extends Node
 ## Opt-in experimental camera pass. Project default is OFF. Rendering never falls back to CPU path tracing.
 const Effect = preload("effect.gd")
 var mode:int=0 # 0 project, 1 disabled, 2 explicit Vulkan (guard still applies).
-var max_side:int=480
+var max_side:int=0
+var quality:int=1
 var surface_reflections:=true
 var auto_use_probes:=false
 var global_scope:=0 # legacy selected, full scene, mirrors only
@@ -11,6 +12,7 @@ var _lights:Dictionary={}
 var _tracking:=false
 var _seen:=0
 var _water_count:=0
+var _special_geometry:=0
 var _mirrors:=0
 var _fallback:Dictionary={}
 var _fallback_update:=0.
@@ -174,7 +176,8 @@ func _update_badge(dt:float)->void:
 	if s.get("camera_color_composed",false):
 		b=("Зеркала" if ru else "Mirrors") if global_scope==2 else ("Трассировка сцены" if ru else "Scene path tracing")
 		b+="  ·  Vulkan RT";b+=(" (программный)" if ru else " (software)") if backend.begins_with("software") else ""
-		b+="  ·  %d spp"%int(s.get("samples_weight",0))
+		var dim:Vector2i=s.get("trace_size",Vector2i.ZERO)
+		b+="  ·  %d×%d"%[dim.x,dim.y]
 	else:
 		b=("Растр + отражения проб" if ru else "Raster + probe reflections") if backend=="raster_probe_reflections" else ("Растр" if ru else "Raster")
 		match why:
@@ -267,43 +270,65 @@ func _process(_delta:float)->void:
 			_effect.commit({"on":false});_reason="geometry_limit";return
 		selected.append(n)
 		_observe(n.mesh)
-		sig.append_array([n.get_instance_id(),n.global_transform,n.mesh.get_rid(),n.skin!=null,n.material_overlay!=null,n.transparency,_is_mirror(n)])
+		sig.append_array([n.get_instance_id(),n.global_transform,n.mesh.get_rid(),n.skin!=null,n.material_overlay!=null,n.transparency,n.layers,n.cast_shadow,_is_mirror(n)])
 		for j in n.mesh.get_surface_count():
 			var m:Material=n.get_active_material(j)
 			_observe(m)
 			if m is BaseMaterial3D:_observe(m.albedo_texture)
 			sig.append(m.get_instance_id() if m else 0)
-			if m is BaseMaterial3D:sig.append_array([m.albedo_color,m.transparency,m.albedo_texture,m.next_pass,m.metallic,m.roughness,m.uv1_scale,m.uv1_offset,m.texture_repeat,m.emission_enabled,m.emission,m.emission_energy_multiplier,m.emission_texture,m.normal_enabled])
+			if m is BaseMaterial3D:sig.append_array([m.albedo_color,m.transparency,m.albedo_texture,m.next_pass,m.metallic,m.roughness,m.metallic_specular,m.diffuse_mode,m.specular_mode,m.uv1_scale,m.uv1_offset,m.texture_repeat,m.emission_enabled,m.emission,m.emission_energy_multiplier,m.emission_intensity,m.emission_texture,m.normal_enabled])
 	_reason=""
 	if sig!=_sig:
 		_sig=sig;_snapshot(selected);_generation+=1
 	if _vertices.is_empty() and _water_count>0:
 		# A water-only scene still needs a nonempty native Vulkan TLAS for reflected rays.
-		_vertices=PackedFloat32Array([1e7,1e7,1e7,1e7+2,1e7,1e7,1e7,1e7+2,1e7]);_colors=PackedFloat32Array([0,0,0,0]);_normals.resize(32);_generation+=1
+		_vertices=PackedFloat32Array([1e7,1e7,1e7,1e7+2,1e7,1e7,1e7,1e7+2,1e7]);_colors=PackedFloat32Array([0,0,0,0]);_normals.resize(32);_normals[30]=1.;_normals[3]=1.;_generation+=1
 	if _vertices.is_empty():
 		_reason="geometry_limit" if _overflow else ("no_geometry_selected" if selected.is_empty() else "no_supported_triangles")
 		_effect.commit({"on":false});return
 	var sky:=Color(.42,.62,.92);var ground:=Color(.13,.13,.15);var ambient:=Color(0,0,0)
+	var physical:bool=ProjectSettings.get_setting("rendering/lights_and_shadows/use_physical_light_units",false)
+	var exposure:float=get_parent()._trace_exposure(camera)
 	var env:Environment=camera.environment if camera.environment else camera.get_world_3d().environment
 	if env:
 		if env.background_mode==Environment.BG_COLOR:
-			var bg:=env.background_color.srgb_to_linear()*env.background_energy_multiplier
+			var bg:=env.background_color.srgb_to_linear()*env.background_energy_multiplier*(env.background_intensity if physical else 1.0)*exposure
 			sky=bg;ground=bg
+		# Match Forward+ authoring: flat ambient colors are already scene-referred;
+		# camera exposure normalizes physical sources and emission, not this fill.
 		if env.ambient_light_source==Environment.AMBIENT_SOURCE_COLOR:
 			ambient=env.ambient_light_color.srgb_to_linear()*env.ambient_light_energy
+		elif env.ambient_light_source==Environment.AMBIENT_SOURCE_BG and env.background_mode==Environment.BG_COLOR:
+			ambient=env.background_color.srgb_to_linear()*env.background_energy_multiplier
 	var sun:=Vector3.UP;var sc:=Color.WHITE;var power:=0.;var locals:=PackedFloat32Array()
+	var sun_params:=PackedFloat32Array([0.,0.,0.,0.])
+	var picked_sun:=false
 	var scene_lights:Array=_objects(_lights) if global_scope else get_tree().get_nodes_in_group("cage_path_sun")
-	for light in scene_lights:
-		if light is DirectionalLight3D and light.get_world_3d()==camera.get_world_3d() and light.is_visible_in_tree():
-			if power==0.:sun=light.global_transform.basis.z.normalized();sc=light.light_color.srgb_to_linear();power=maxf(0,light.light_energy)
-		elif (light is OmniLight3D or light is SpotLight3D) and light.get_world_3d()==camera.get_world_3d() and light.is_visible_in_tree() and locals.size()<8*12:
-			var lp:Vector3=light.global_position;var lc:Color=light.light_color.srgb_to_linear()*maxf(0,light.light_energy)
-			var radius:float=light.omni_range if light is OmniLight3D else light.spot_range
-			var att:float=light.omni_attenuation if light is OmniLight3D else light.spot_attenuation
-			var dir:Vector3=-light.global_transform.basis.z.normalized()
-			var cone:float=cos(deg_to_rad(light.spot_angle)) if light is SpotLight3D else -2.
-			locals.append_array(PackedFloat32Array([lp.x,lp.y,lp.z,radius,lc.r,lc.g,lc.b,att,dir.x,dir.y,dir.z,cone]))
-	_effect.commit({"on":true,"mirrors_only":global_scope==2,"mirror_on":surface_reflections and not auto_use_probes,"gen":_generation,"vertices":_vertices,"colors":_colors,"normals":_normals,"texels":_texels,"local_lights":locals,"water":water,"sun":sun,"sun_color":sc,"sun_energy":power,"sky":sky,"ground":ground,"ambient":ambient,"max_side":clampi(max_side,64,2048),"far_z":camera.far,"software":soft})
+	for l in scene_lights:
+		if not l is Light3D or l.get_world_3d()!=camera.get_world_3d() or not l.is_visible_in_tree() or absf(l.light_energy)<.00001:continue
+		var srgb:Color=l.light_color
+		var linear:=srgb.srgb_to_linear() * (l.get_correlated_color() as Color if physical else Color.WHITE)
+		var strength:float=l.light_energy * (-1.0 if l.light_negative else 1.0) * exposure
+		var shadow:float=l.shadow_opacity if l.shadow_enabled else 0.
+		var receivers:=int(l.light_cull_mask)&0xfffff
+		var casters:=int(l.shadow_caster_mask)&0xfffff
+		if l is DirectionalLight3D and not picked_sun:
+			picked_sun=true;sun=l.global_transform.basis.z.normalized();sc=linear
+			power=strength*(l.light_intensity_lux/PI if physical else 1.0)
+			sun_params=PackedFloat32Array([shadow,receivers,casters,l.light_specular])
+		elif (l is OmniLight3D or l is SpotLight3D) and locals.size()<8*20:
+			var lp:Vector3=l.global_position
+			var intensity:float=(l.light_intensity_lumens/(PI*PI*(4.0 if l is OmniLight3D else 1.0))) if physical else 1.0
+			var lc:=linear*(strength*intensity)
+			var radius:float=l.omni_range if l is OmniLight3D else l.spot_range
+			var att:float=l.omni_attenuation if l is OmniLight3D else l.spot_attenuation
+			var dir:Vector3=-l.global_transform.basis.z.normalized()
+			var cone:float=cos(deg_to_rad(l.spot_angle)) if l is SpotLight3D else -2.
+			var cone_exp:float=1./maxf(.0001,l.spot_angle_attenuation) if l is SpotLight3D else 1.
+			locals.append_array(PackedFloat32Array([lp.x,lp.y,lp.z,radius,lc.r,lc.g,lc.b,att,dir.x,dir.y,dir.z,cone,
+				cone_exp,shadow,receivers,casters,l.light_specular*2.0,l.distance_fade_begin,l.distance_fade_shadow,l.distance_fade_length if l.distance_fade_enabled else 0.]))
+	_effect.commit({"on":true,"mirrors_only":global_scope==2,"mirror_on":surface_reflections and not auto_use_probes,"gen":_generation,"vertices":_vertices,"colors":_colors,"normals":_normals,"texels":_texels,"local_lights":locals,"water":water,"sun":sun,"sun_color":sc,"sun_energy":power,"sun_params":sun_params,"emission_exposure":exposure,"sky":sky,"ground":ground,"ambient":ambient,"max_side":max_side,"quality":quality,"far_z":camera.far,"software":soft,"special_geometry":_special_geometry,
+		"edge_aa":ProjectSettings.get_setting("rendering/cage/studio/trace_edge_aa",true)})
 
 # Bounded atlas: never read a runtime ViewportTexture or GPU-only procedural texture;
 # standard imported albedo images and ImageTexture are cached, up to 16 x 128x128 per capture.
@@ -322,7 +347,9 @@ func _atlas_index(t:Texture2D)->int:
 	var index:=_tex_ids.size();_tex_ids[id]=index;_texels.append_array(_image_cache[id]);return index
 
 func _snapshot(selected:Array[MeshInstance3D])->void:
-	_vertices=PackedFloat32Array();_colors=PackedFloat32Array();_normals=PackedFloat32Array();_skipped=0;_overflow=false;_texels=PackedByteArray();_tex_ids.clear()
+	_vertices=PackedFloat32Array();_colors=PackedFloat32Array();_normals=PackedFloat32Array();_skipped=0;_overflow=false;_texels=PackedByteArray();_tex_ids.clear();_special_geometry=0
+	var surface_tag:=0
+	var physical:bool=ProjectSettings.get_setting("rendering/lights_and_shadows/use_physical_light_units",false)
 	for n in selected:
 		var mesh:=n.mesh
 		if n.skin or n.material_overlay or n.transparency!=0 or (mesh is ArrayMesh and mesh.get_blend_shape_count()>0):
@@ -349,11 +376,20 @@ func _snapshot(selected:Array[MeshInstance3D])->void:
 			if idx>=0 and uv.size()!=vv.size():_skipped+=1;continue
 			var uv_scale:=Vector2(mat.uv1_scale.x,mat.uv1_scale.y) if mat else Vector2.ONE
 			var uv_off:=Vector2(mat.uv1_offset.x,mat.uv1_offset.y) if mat else Vector2.ZERO
-			var emit:Color=mat.emission.srgb_to_linear()*mat.emission_energy_multiplier if mat and mat.emission_enabled else Color.BLACK
+			var emit:Color=Color.BLACK
+			if mat and mat.emission_enabled:
+				emit=mat.emission.srgb_to_linear()*mat.emission_energy_multiplier*(mat.emission_intensity if physical else 1.0)
 			var alb:Color=mat.albedo_color.srgb_to_linear() if mat else Color(.36,.36,.36)
 			var mir:bool=_is_mirror(n) or (not global_scope and mat is BaseMaterial3D and mat.metallic>=.90 and mat.roughness<=.15)
 			var vn:PackedVector3Array=a[Mesh.ARRAY_NORMAL] if a[Mesh.ARRAY_NORMAL]!=null else PackedVector3Array()
 			if absf(n.global_transform.basis.determinant())<.00000001:continue
+			surface_tag+=1
+			var shadow_mode:=int(n.cast_shadow)
+			var layers:=int(n.layers)&0xfffff
+			if shadow_mode==0 or layers!=1:_special_geometry|=1
+			if shadow_mode==3:_special_geometry|=2
+			var style:float=(int(mat.diffuse_mode)&3)|((int(mat.specular_mode)&3)<<2) if mat else 0.
+			var spec:float=mat.metallic_specular if mat else .5
 			var normal_xform:=n.global_transform.basis.inverse().transposed()
 			for face in range(0,count,3):
 				var i0:=face if ii.is_empty() else ii[face];var i1:=face+1 if ii.is_empty() else ii[face+1];var i2:=face+2 if ii.is_empty() else ii[face+2]
@@ -363,13 +399,15 @@ func _snapshot(selected:Array[MeshInstance3D])->void:
 				if not x.is_finite() or not y.is_finite() or not z.is_finite() or normal.is_zero_approx():continue
 				_vertices.append_array(PackedFloat32Array([x.x,x.y,x.z,y.x,y.y,y.z,z.x,z.y,z.z]))
 				_colors.append_array(PackedFloat32Array([alb.r,alb.g,alb.b,1.0 if mir else 0.0]))
-				_normals.append_array(PackedFloat32Array([normal.x,normal.y,normal.z,0]))
+				_normals.append_array(PackedFloat32Array([normal.x,normal.y,normal.z,layers]))
+				var corner:=0
 				for vi in [i0,i1,i2]:
 					var per:Vector3=(normal_xform*vn[vi]).normalized() if vn.size()==vv.size() else normal
 					if not per.is_finite() or per.is_zero_approx():per=normal
-					_normals.append_array(PackedFloat32Array([per.x,per.y,per.z,0]))
+					_normals.append_array(PackedFloat32Array([per.x,per.y,per.z,float(shadow_mode) if corner==0 else (spec if corner==1 else style)]))
+					corner+=1
 
 				var u0:Vector2=uv[i0]*uv_scale+uv_off if idx>=0 else Vector2.ZERO
 				var u1:Vector2=uv[i1]*uv_scale+uv_off if idx>=0 else Vector2.ZERO
 				var u2:Vector2=uv[i2]*uv_scale+uv_off if idx>=0 else Vector2.ZERO
-				_normals.append_array(PackedFloat32Array([u0.x,u0.y,u1.x,u1.y,u2.x,u2.y,idx,1 if not mat or mat.texture_repeat else 0,emit.r,emit.g,emit.b,0,mat.roughness if mat else 1.,mat.metallic if mat else 0.,0,0]))
+				_normals.append_array(PackedFloat32Array([u0.x,u0.y,u1.x,u1.y,u2.x,u2.y,idx,1 if not mat or mat.texture_repeat else 0,emit.r,emit.g,emit.b,0,mat.roughness if mat else 1.,mat.metallic if mat else 0.,surface_tag,0]))

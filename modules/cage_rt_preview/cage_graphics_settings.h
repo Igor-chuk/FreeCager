@@ -16,7 +16,7 @@ public:
  enum Quality { PERFORMANCE=0, BALANCED=1, HIGH=2, CINEMATIC=3 };
  void set_reflections_policy(int p_value);void set_path_policy(int p_value);void set_quality(int p_value);
  int get_reflections_policy() const;int get_path_policy() const;int get_quality() const;
- int effective_mode() const;int trace_side() const;bool mirrors_requested() const;bool is_hardware_capable() const;
+ int effective_mode() const;int trace_side() const;bool uses_project_quality() const { return quality < 0; } bool mirrors_requested() const;bool is_hardware_capable() const;
  bool use_probe_fallback() const { return get_reflections_policy()==AUTO && !auto_rt; }
  bool save_user_settings();bool load_user_settings();void use_project_defaults();Dictionary get_status() const;
  void show_menu();void tick();

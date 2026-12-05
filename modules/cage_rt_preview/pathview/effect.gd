@@ -9,7 +9,26 @@ var _global:Dictionary={}
 var _scene:Dictionary={}
 var _dead:=false
 var _generation:=-1
-var _acc:=RID()
+const HISTORY_BYTES_PER_SAMPLE := 48
+const EDGE_BYTES_PER_PIXEL := 16
+const MASK_BYTES_PER_PIXEL := 8
+const EDGE_MAX_PIXELS := 4194304
+const EDGE_QUALITY_SAMPLES := [2,4,4,8]
+const MAX_TRACE_SAMPLES := 2097152
+const WORLD_UBO_BYTES := 1408
+const TRACE_SCALE := [.50, 2.0/3.0, 1.0, 1.0]
+const TRACE_EDGE_CAP := [1280, 1920, 2560, 4096]
+const HISTORY_CAP := [12, 18, 24, 40]
+var _edge:=RID()
+var _edge_mask:=RID()
+var _edge_size:=Vector2i.ZERO
+var _images:Array[RID]=[RID(),RID()]
+var _ping:=0
+var _seed:=0
+var _last_projection:=Projection()
+var _last_view_projection:=Projection()
+var _last_camera:=Transform3D.IDENTITY
+var _last_water:=PackedFloat32Array()
 var _dims:=Vector2i.ZERO
 var _sequence:=0
 var _last_key: Array=[]
@@ -17,6 +36,7 @@ func _init()->void:
 	effect_callback_type=EFFECT_CALLBACK_TYPE_POST_SKY
 	access_resolved_color=true
 	access_resolved_depth=true
+	needs_normal_roughness=true
 func commit(state:Dictionary)->void:
 	_lock.lock()
 	_state=state
@@ -53,9 +73,52 @@ func _dispose_gpu()->void:
 	_dead=true
 	if _rd:
 		_free(_scene)
-		if _acc.is_valid():_rd.free_rid(_acc)
-		_acc=RID()
+		_release_history()
+		_release_edge()
 		_free(_global)
+func _release_history()->void:
+	for r in _images:
+		if r.is_valid():_rd.free_rid(r)
+	_images=[RID(),RID()]
+	_dims=Vector2i.ZERO
+	_last_key=[]
+	_ping=0
+
+func _release_edge()->void:
+	if _edge.is_valid():_rd.free_rid(_edge)
+	if _edge_mask.is_valid():_rd.free_rid(_edge_mask)
+	_edge=RID()
+	_edge_mask=RID()
+	_edge_size=Vector2i.ZERO
+
+func _prepare_edge(size:Vector2i,requested:bool)->String:
+	if not requested:
+		_release_edge()
+		return "project_off"
+	if size.x*size.y>EDGE_MAX_PIXELS:
+		_release_edge()
+		return "resolution_over_edge_budget"
+	if not _global.has("mask_pipe") and not _compute(S.MASK,"mask").is_valid():return "edge_classification_unavailable"
+	if _edge_size==size and _edge.is_valid() and _edge_mask.is_valid():return "current_frame_subpixels"
+	_release_edge()
+	_edge=_rd.storage_buffer_create(size.x*size.y*EDGE_BYTES_PER_PIXEL)
+	_edge_mask=_rd.storage_buffer_create(size.x*size.y*MASK_BYTES_PER_PIXEL)
+	if not _edge.is_valid() or not _edge_mask.is_valid():
+		_release_edge()
+		return "edge_buffer_unavailable"
+	_edge_size=size
+	return "current_frame_subpixels"
+
+func _trace_size(size:Vector2i,quality:int,custom_limit:int)->Vector2i:
+	# Override is an existing project limit, not a second scaler on top of a preset.
+	var edge:=maxi(size.x,size.y)
+	var scale:=minf(float(custom_limit)/edge,1.0) if custom_limit>0 else minf(TRACE_SCALE[quality],float(TRACE_EDGE_CAP[quality])/edge)
+	scale=minf(scale,sqrt(float(MAX_TRACE_SAMPLES)/float(size.x*size.y)))
+	var scaled:=Vector2(size)*scale
+	var dims:=Vector2i(scaled.round())
+	if dims.x*dims.y>MAX_TRACE_SAMPLES:dims=Vector2i(scaled.floor())
+	return Vector2i(maxi(1,dims.x),maxi(1,dims.y))
+
 func _uniform(kind:int,slot:int,items:Array)->RDUniform:
 	var u:=RDUniform.new()
 	u.uniform_type=kind;u.binding=slot
@@ -76,15 +139,15 @@ func _rt_pipeline()->bool:
 	if _global.has("rt_pipe"):return true
 	if _global.has("rt_shader"):return false
 	var sh:=RDShaderSource.new()
-	sh.source_raygen=S.RAYGEN;sh.source_miss=S.MISS;sh.source_closest_hit=S.HIT
+	sh.source_raygen=S.RAYGEN;sh.source_miss=S.MISS;sh.source_closest_hit=S.HIT;sh.source_any_hit=S.ANY_HIT
 	var c:=_rd.shader_compile_spirv_from_source(sh)
-	for stage in [RenderingDevice.SHADER_STAGE_RAYGEN,RenderingDevice.SHADER_STAGE_MISS,RenderingDevice.SHADER_STAGE_CLOSEST_HIT]:
+	for stage in [RenderingDevice.SHADER_STAGE_RAYGEN,RenderingDevice.SHADER_STAGE_MISS,RenderingDevice.SHADER_STAGE_CLOSEST_HIT,RenderingDevice.SHADER_STAGE_ANY_HIT]:
 		if not c.get_stage_compile_error(stage).is_empty():
 			push_error("CAGE path view RT: "+c.get_stage_compile_error(stage));return false
 	var shader:=_keep(_global,"rt_shader",_rd.shader_create_from_spirv(c))
 	if not shader.is_valid():return false
 	var st:=RDPipelineShader.new();st.shader=shader
-	var group:=RDHitGroup.new();group.closest_hit_shader=st
+	var group:=RDHitGroup.new();group.closest_hit_shader=st;group.any_hit_shader=st
 	var pipe:=_keep(_global,"rt_pipe",_rd.raytracing_pipeline_create([st],[st],[group],1))
 	return pipe.is_valid()
 
@@ -120,12 +183,24 @@ func _matrix(dst:PackedFloat32Array,p:Projection)->void:
 	for col in [p.x,p.y,p.z,p.w]:
 		dst.append_array(PackedFloat32Array([col.x,col.y,col.z,col.w]))
 
+func _same_lens(a:Projection,b:Projection,size:Vector2i)->bool:
+	# RenderSceneData includes the raster projection's TAA/FSR jitter. Preserve
+	# that exact matrix per frame for ray alignment, but ignore subpixel shifts
+	# when deciding whether there was a physical lens change.
+	for col in 4:
+		for row in 4:
+			var tolerance:=4.0/float(size[row]) if col>=2 and row<2 else .00001
+			if absf(a[col][row]-b[col][row])>tolerance:return false
+	return true
+
 func _render_callback(_kind:int,data:RenderData)->void:
 	if _dead:return
 	_lock.lock()
 	var state:=_state
 	_lock.unlock()
-	if state.is_empty() or not state.get("on",false):return
+	if state.is_empty() or not state.get("on",false):
+		_last_key=[]
+		return
 	_rd=RenderingServer.get_rendering_device()
 	var b:=data.get_render_scene_buffers() as RenderSceneBuffersRD
 	if not _rd or not b or b.get_view_count()!=1:
@@ -142,48 +217,137 @@ func _render_callback(_kind:int,data:RenderData)->void:
 		_note({"backend":"raster","reason":"unsupported_color_format_or_storage"});return
 	if not _global.has("compose_pipe"):
 		if not _compute(S.COMPOSE,"compose").is_valid():_note({"backend":"raster","reason":"composition_unavailable"});return
-		_keep(_global,"ubo",_rd.uniform_buffer_create(992))
+		_keep(_global,"ubo",_rd.uniform_buffer_create(WORLD_UBO_BYTES))
 		_keep(_global,"sampler",_rd.sampler_create(RDSamplerState.new()))
-	if not _global.has_all(["ubo","sampler"]) or not _rt_pipeline() or not _geometry(state):
+		_keep(_global,"edge_dummy",_rd.storage_buffer_create(EDGE_BYTES_PER_PIXEL))
+		_keep(_global,"mask_dummy",_rd.storage_buffer_create(MASK_BYTES_PER_PIXEL))
+		_keep(_global,"base_dispatch",_rd.uniform_buffer_create(32))
+		_keep(_global,"edge_dispatch",_rd.uniform_buffer_create(32))
+	if not _global.has_all(["ubo","sampler","edge_dummy","mask_dummy","base_dispatch","edge_dispatch"]) or not _rt_pipeline() or not _geometry(state):
 		_note({"backend":"raster","reason":"path_geometry_or_pipeline_unavailable"});return
-	var scale:=minf(1.0,float(state.max_side)/maxi(size.x,size.y))
-	var dims:=(Vector2(size)*scale).round()
-	var small:=Vector2i(maxi(1,int(dims.x)),maxi(1,int(dims.y)))
+	var quality:=clampi(int(state.get("quality",1)),0,3)
+	var cap:int=HISTORY_CAP[quality]
+	var small:=_trace_size(size,quality,int(state.max_side))
 	if small!=_dims:
-		if _acc.is_valid():_rd.free_rid(_acc)
-		_acc=_rd.storage_buffer_create(small.x*small.y*32);_dims=small;_last_key=[]
-	if not _acc.is_valid():_note({"backend":"raster","reason":"sample_buffer_unavailable"});return
+		_release_history()
+		_dims=small
+		for i in 2:
+			_images[i]=_rd.storage_buffer_create(small.x*small.y*HISTORY_BYTES_PER_SAMPLE)
+		if not _images[0].is_valid() or not _images[1].is_valid():
+			_release_history()
+			_note({"backend":"raster","reason":"sample_buffer_unavailable"})
+			return
+	var current:=_images[_ping]
+	var before:=_images[1-_ping]
 	var sd:=data.get_render_scene_data()
-	var proj:=sd.get_cam_projection()*Projection(sd.get_cam_transform().affine_inverse())
-	var key: Array=[proj,size,small,state.gen,state.sun,state.sun_color,state.sun_energy,state.far_z,state.mirrors_only,state.mirror_on,state.local_lights,state.sky,state.ground,state.ambient]
-	if key!=_last_key:_last_key=key;_sequence=0
-	var args:=PackedFloat32Array();_matrix(args,proj.inverse());_matrix(args,proj)
+	var base:=sd.get_cam_projection()
+	var camera:=sd.get_cam_transform()
+	var view:=Projection(camera.affine_inverse())
+	var proj:=base*view
+	var key:Array=[size,small,state.gen,state.sun,state.sun_color,state.sun_energy,state.sun_params,state.emission_exposure,state.far_z,state.mirrors_only,state.mirror_on,state.local_lights,state.sky,state.ground,state.ambient,quality]
+	var why:="none"
+	if key!=_last_key:
+		why="resolution_scene_or_lighting_changed"
+	elif not _same_lens(base,_last_projection,size):
+		why="camera_projection_changed"
+	elif camera.origin.distance_squared_to(_last_camera.origin)>.16 or camera.basis.get_rotation_quaternion().angle_to(_last_camera.basis.get_rotation_quaternion())>.20:
+		why="camera_cut"
+	var valid:=why=="none"
+	if not valid:_sequence=0
+	var water_same:bool=state.water==_last_water
+	var args:=PackedFloat32Array()
+	_matrix(args,proj.inverse())
+	_matrix(args,proj)
+	_matrix(args,_last_view_projection if valid else proj)
+	_matrix(args,view)
 	var sun:Vector3=state.sun;var sc:Color=state.sun_color
-	args.append_array(PackedFloat32Array([_sequence,state.far_z,1 if state.mirrors_only else 0,float(state.local_lights.size()/12),sun.x,sun.y,sun.z,state.sun_energy,sc.r,sc.g,sc.b,0]))
+	args.append_array(PackedFloat32Array([0,state.far_z,1 if state.mirrors_only else 0,float(state.local_lights.size()/20),sun.x,sun.y,sun.z,state.sun_energy,sc.r,sc.g,sc.b,state.emission_exposure]))
 	var sky:Color=state.sky;var ground:Color=state.ground;var ambient:Color=state.ambient
-	args.append_array(PackedFloat32Array([sky.r,sky.g,sky.b,float(state.water.size()/24),ground.r,ground.g,ground.b,1 if state.mirror_on else 0,ambient.r,ambient.g,ambient.b,0]))
-	var ls:PackedFloat32Array=state.local_lights.duplicate();ls.resize(96);args.append_array(ls)
+	args.append_array(PackedFloat32Array([sky.r,sky.g,sky.b,float(state.water.size()/24),ground.r,ground.g,ground.b,1 if state.mirror_on else 0,ambient.r,ambient.g,ambient.b,float(state.special_geometry),1.0 if valid else 0.0,float(_seed),float(cap),1.0 if water_same else 0.0]))
+	args.append_array(state.sun_params)
+	var ls:PackedFloat32Array=state.local_lights.duplicate();ls.resize(160);args.append_array(ls)
 	var water:PackedFloat32Array=state.water.duplicate();water.resize(96);args.append_array(water)
+	var normal_texture:=RID()
+	if b.has_texture("forward_clustered","normal_roughness"):
+		normal_texture=b.get_texture_slice("forward_clustered","normal_roughness",0,0,1,1)
+	var has_normal:=normal_texture.is_valid()
+	var edge_reason:=_prepare_edge(size,bool(state.get("edge_aa",true)))
+	var edge_on:=edge_reason=="current_frame_subpixels"
+	var edge_store:RID=_edge if edge_on else _global.edge_dummy
+	var mask_store:RID=_edge_mask if edge_on else _global.mask_dummy
+	var n_tex:=normal_texture if has_normal else depth
 	var ru:Array[RDUniform]=[
 		_uniform(RenderingDevice.UNIFORM_TYPE_ACCELERATION_STRUCTURE,0,[_scene.tlas]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,1,[_scene.colors]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,2,[_scene.normals]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER,3,[_global.ubo]),
-		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,4,[_acc]),_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,5,[_scene.texels])]
+		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,4,[current]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,5,[_scene.texels]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,6,[before]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER,7,[_global.base_dispatch]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,8,[mask_store]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,9,[edge_store])]
 	var cu:Array[RDUniform]=[
-		_uniform(RenderingDevice.UNIFORM_TYPE_IMAGE,0,[color]),_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,1,[_acc]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_IMAGE,0,[color]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,1,[current]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE,2,[_global.sampler,depth]),
-		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,3,[_scene.colors]),_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,4,[_scene.normals])]
+		_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE,3,[_global.sampler,n_tex]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER,4,[_global.ubo]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,5,[edge_store])]
 	var r:=UniformSetCacheRD.get_cache(_global.rt_shader,0,ru)
 	var c:=UniformSetCacheRD.get_cache(_global.compose,0,cu)
 	if not r.is_valid() or not c.is_valid():_note({"backend":"raster","reason":"invalid_bindings"});return
-	_rd.buffer_update(_global.ubo,0,992,args.to_byte_array())
+	_rd.buffer_update(_global.ubo,0,WORLD_UBO_BYTES,args.to_byte_array())
+	var push:=PackedInt32Array([small.x,small.y,size.x,size.y,int(has_normal),0,0,0]).to_byte_array()
+	_rd.buffer_update(_global.base_dispatch,0,32,push)
+	if edge_on:
+		_rd.buffer_update(_global.edge_dispatch,0,32,PackedInt32Array([small.x,small.y,size.x,size.y,int(has_normal),1,EDGE_QUALITY_SAMPLES[quality],0]).to_byte_array())
 	var l:=_rd.raytracing_list_begin()
 	if l<0:_note({"backend":"raster","reason":"vulkan_dispatch_unavailable"});return
 	_rd.raytracing_list_bind_raytracing_pipeline(l,_global.rt_pipe);_rd.raytracing_list_bind_uniform_set(l,r,0)
+	# Dispatch uniforms are uploaded outside their ray lists. They remain
+	# immutable for each phase, independent of backend push constant support.
 	_rd.raytracing_list_trace_rays(l,0,_scene.sbt,small.x,small.y,1);_rd.raytracing_list_end()
+	var edge_samples:int=EDGE_QUALITY_SAMPLES[quality] if edge_on else 0
+	if edge_on:
+		var mu:Array[RDUniform]=[
+			_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,0,[current]),
+			_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE,1,[_global.sampler,depth]),
+			_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE,2,[_global.sampler,n_tex]),
+			_uniform(RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER,3,[_global.ubo]),
+			_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,4,[mask_store])]
+		var q:=UniformSetCacheRD.get_cache(_global.mask,0,mu)
+		var eu:Array[RDUniform]=ru.duplicate()
+		eu[7]=_uniform(RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER,7,[_global.edge_dispatch])
+		var er:=UniformSetCacheRD.get_cache(_global.rt_shader,0,eu)
+		if q.is_valid() and er.is_valid():
+			var cl_mask:=_rd.compute_list_begin()
+			_rd.compute_list_bind_compute_pipeline(cl_mask,_global.mask_pipe);_rd.compute_list_bind_uniform_set(cl_mask,q,0)
+			_rd.compute_list_set_push_constant(cl_mask,push,32)
+			_rd.compute_list_dispatch(cl_mask,ceili(size.x/8.0),ceili(size.y/8.0),1);_rd.compute_list_end()
+			var e:=_rd.raytracing_list_begin()
+			if e>=0:
+				_rd.raytracing_list_bind_raytracing_pipeline(e,_global.rt_pipe);_rd.raytracing_list_bind_uniform_set(e,er,0)
+				_rd.raytracing_list_trace_rays(e,0,_scene.sbt,size.x,size.y,1);_rd.raytracing_list_end()
+			else:edge_on=false;edge_samples=0;edge_reason="edge_dispatch_unavailable"
+		else:edge_on=false;edge_samples=0;edge_reason="edge_bindings_unavailable"
 	var cl:=_rd.compute_list_begin();_rd.compute_list_bind_compute_pipeline(cl,_global.compose_pipe);_rd.compute_list_bind_uniform_set(cl,c,0)
-	var push:=PackedInt32Array([small.x,small.y,size.x,size.y,_sequence,0,0,0]).to_byte_array();_rd.compute_list_set_push_constant(cl,push,32)
+	push=PackedInt32Array([small.x,small.y,size.x,size.y,int(has_normal),int(edge_on),edge_samples,0]).to_byte_array()
+	_rd.compute_list_set_push_constant(cl,push,32)
 	_rd.compute_list_dispatch(cl,ceili(size.x/8.0),ceili(size.y/8.0),1);_rd.compute_list_end()
+	_ping=1-_ping
+	_seed=(_seed+1)%65536
 	_sequence+=1
-	_note({"backend":"software_vulkan_path_view" if state.software else "gpu_vulkan_path_view","reason":"progressive_camera_composition","frames_since_reset":_sequence,"samples_weight":mini(_sequence,1024),"max_bounces":3,"trace_size":small,"triangles":int(state.vertices.size()/9.0),"camera_color_composed":true})
+	_last_projection=base
+	_last_view_projection=proj
+	_last_camera=camera
+	_last_water=state.water
+	_last_key=key
+	_note({"backend":"software_vulkan_path_view" if state.software else "gpu_vulkan_path_view",
+		"reason":"progressive_camera_composition","reconstruction":"depth_normal_guided_indirect",
+		"frames_since_reset":_sequence,"history_reset":why,"history_reprojected":valid,
+		"water_history_allowed":water_same and valid,"samples_per_dispatch":1,
+		"samples_weight":mini(_sequence,cap),"history_cap":cap,"history_bytes":small.x*small.y*HISTORY_BYTES_PER_SAMPLE*2,
+		"edge_aa":edge_reason,"edge_subsamples":edge_samples,"edge_buffer_bytes":_edge_size.x*_edge_size.y*(EDGE_BYTES_PER_PIXEL+MASK_BYTES_PER_PIXEL),
+		"max_bounces":3,"trace_size":small,"compose_size":size,"output_size":b.get_target_size(),
+		"triangles":int(state.vertices.size()/9.0),"camera_color_composed":true,"raster_normal_guide":has_normal})

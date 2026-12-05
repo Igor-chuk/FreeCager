@@ -28,6 +28,7 @@
 /* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
 /**************************************************************************/
 
+#include "modules/modules_enabled.gen.h"
 #include "code_editor.h"
 
 #include "core/input/input.h"
@@ -1442,6 +1443,11 @@ Variant CodeTextEditor::get_edit_state() {
 
 	Ref<EditorSyntaxHighlighter> syntax_highlighter = text_editor->get_syntax_highlighter();
 	state["syntax_highlighter"] = syntax_highlighter->_get_name();
+#ifdef MODULE_CAGE_NATIVE_ENABLED
+	// Old releases persisted an implicit Plain Text choice even for Rust/C++.
+	// Mark new saves so a user's deliberate choice of Plain Text still survives a restart.
+	state["cage_native_syntax_epoch"]=1;
+#endif
 
 	return state;
 }

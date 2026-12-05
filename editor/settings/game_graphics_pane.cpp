@@ -244,8 +244,9 @@ GameGraphicsPane::GameGraphicsPane(ProjectSettingsEditor *p_host) {
 	studio_mark=action_button(studio,"CageStudioMark",studio_text("Mark selected mesh as Mirror", "Сделать выбранный меш зеркалом"),0);
 	studio_badge=memnew(CheckButton);studio_badge->set_name("CageStudioBadge");studio_badge->set_text(studio_text("Show actual mode during editor play","Показывать фактический режим при запуске из редактора"));studio_badge->set_text_overrun_behavior(TextServer::OVERRUN_TRIM_ELLIPSIS);studio_badge->set_tooltip_text(studio_badge->get_text());studio->add_child(studio_badge);studio_badge->connect("toggled",callable_mp(this,&GameGraphicsPane::_studio_badge_changed));
 	studio_resolution=memnew(OptionButton);studio_resolution->set_name("CageStudioResolution");studio_resolution->set_fit_to_longest_item(false);
-	for (int v:{360,720,1080,1440,1920,2048}){studio_resolution->add_item(itos(v)+" px",v);}
-	_add_field(studio,studio_text("Tracing resolution (long edge)","Разрешение трассировки (длинная сторона)"),studio_resolution);
+	studio_resolution->add_item(studio_text("Follow viewport (Balanced)","По размеру кадра (Баланс)"),0);
+	for (int v:{360,720,1080,1440,1920,2048,2560,3840,4096}){studio_resolution->add_item(itos(v)+" px",v);}
+	_add_field(studio,studio_text("Trace size or manual cap","Разрешение лучей или ручной предел"),studio_resolution);
 	studio_resolution->connect("item_selected",callable_mp(this,&GameGraphicsPane::_studio_resolution_changed));
 	studio_message=add_note(studio,"");studio_message->hide();
 	VBoxContainer *toolbox=add_graphics_card(quick,studio_text("02   Build your scene","02   Инструменты сцены"));
@@ -266,8 +267,9 @@ GameGraphicsPane::GameGraphicsPane(ProjectSettingsEditor *p_host) {
 	studio_player_pt=option("CagePlayerPT",studio_text("Scene path tracing","Трассировка путей сцены"),1);
 	for(auto *op:{studio_player_rt,studio_player_pt}){op->add_item(studio_text("Use scene mode above","Как в режиме сцены"));op->add_item(studio_text("Off","Выкл."));op->add_item(studio_text("Auto: GPU and frame budget","Авто: GPU и время кадра"));op->add_item(studio_text("On when supported","Вкл. при поддержке"));}
 	studio_tier=option("CagePlayerQuality",studio_text("Starting quality","Качество по умолчанию"),2);
-	studio_tier->add_item(studio_text("Use scene limit","Как в настройке разрешения сцены"));
-	for(auto label:{studio_text("Performance · 360 px","Скорость · 360 px"),studio_text("Balanced · 720 px","Баланс · 720 px"),studio_text("High · 1080 px","Высокое · 1080 px"),studio_text("Cinematic · 1920 px","Кино · 1920 px")}){studio_tier->add_item(label);}
+	studio_tier->add_item(studio_text("Use setting above","Как в настройке выше"));
+	for(auto label:{studio_text("Performance · 50%","Скорость · 50%"),studio_text("Balanced · 67%","Баланс · 67%"),studio_text("High · 100%*","Высокое · 100%*"),studio_text("Cinematic · 100%*","Кино · 100%*")}){studio_tier->add_item(label);}
+	studio_tier->set_tooltip_text(studio_text("Percent of the 3D rendering size per axis. *Up to ≈2 million rays/frame. Cinematic uses a longer lighting history.", "Доля от разрешения 3D по каждой оси. *До ≈2 млн лучей за кадр. Кино накапливает освещение дольше."));
 	studio_budget=option("CagePlayerBudget",studio_text("Auto: frame target","Авто: цель кадра"),3);
 	for(auto label:{"120 FPS · 8.3 ms","60 FPS · 16.7 ms","30 FPS · 33.3 ms"}){studio_budget->add_item(label);}
 	add_note(player,studio_text("Independent switches. Unsupported hardware uses raster and available reflection probes, never an automatic CPU tracer. Players save choices locally.","Переключатели независимы. Без подходящего GPU останутся растр и доступные пробы. На CPU игра трассировку сама не включит. Игрок может сохранить свой выбор."));
@@ -648,7 +650,7 @@ void GameGraphicsPane::_studio_resolution_changed(int i) {
 void GameGraphicsPane::_studio_menu_changed(bool on){_change_project("rendering/cage/player/enable_menu",on);}
 void GameGraphicsPane::_studio_player_value(int index,int which){
 	if(which==0||which==1){_change_project(which==0?"rendering/cage/player/reflections_policy":"rendering/cage/player/path_policy",CLAMP(index-1,-1,2));}
-	if(which==2){const int sizes[]={360,720,1080,1920};_change_project("rendering/cage/player/quality",CLAMP(index-1,-1,3));if(index>0){_change_project(STUDIO_SIDE,sizes[CLAMP(index-1,0,3)]);}}
+	if(which==2){_change_project("rendering/cage/player/quality",CLAMP(index-1,-1,3));}
 	if(which==3){const double budgets[]={8.3,16.7,33.3};_change_project("rendering/cage/player/frame_budget_ms",budgets[CLAMP(index,0,2)]);}
 }
 void GameGraphicsPane::_studio_badge_changed(bool on) { _change_project(STUDIO_BADGE,on); }
@@ -664,7 +666,7 @@ void GameGraphicsPane::_studio_sync() {
 	double ms=ps->get_setting("rendering/cage/player/frame_budget_ms",16.7);studio_budget->select(ms<12?0:(ms<25?1:2));
 	if(rtp>=0||ptp>=0){int r=rtp<0?(requested>0?2:0):rtp,p=ptp<0?(requested==2?2:0):ptp;requested=p>0?2:(r>0?1:0);}
 	studio_badge->set_pressed_no_signal(bool(ps->get_setting(STUDIO_BADGE,true)));
-	const int side=int(ps->get_setting(STUDIO_SIDE,720));
+	const int side=int(ps->get_setting(STUDIO_SIDE,0));
 	int ix=studio_resolution->get_item_index(side);studio_resolution->select(ix);
 	Ref<RefCounted> service; if (ClassDB::class_exists("CageTraceService")) { service=Object::cast_to<RefCounted>(ClassDB::instantiate(SNAME("CageTraceService"))); }
 	Dictionary caps=service.is_valid()?Dictionary(service->call("capabilities")):Dictionary();

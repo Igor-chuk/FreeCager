@@ -1,6 +1,10 @@
 #include "cage_path_tracer_3d.h"
 #include "cage_path_view_source.gen.h"
 #include "core/config/engine.h"
+#include "core/config/project_settings.h"
+#include "scene/3d/camera_3d.h"
+#include "scene/resources/3d/world_3d.h"
+#include "scene/resources/camera_attributes.h"
 #include "core/object/class_db.h"
 #include "core/object/script_language.h"
 
@@ -10,8 +14,9 @@ void CagePathTracer3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_max_trace_side", "pixels"), &CagePathTracer3D::set_max_trace_side);
 	ClassDB::bind_method(D_METHOD("get_max_trace_side"), &CagePathTracer3D::get_max_trace_side);
 	ClassDB::bind_method(D_METHOD("get_status"), &CagePathTracer3D::get_status);
+	ClassDB::bind_method(D_METHOD("_trace_exposure", "camera"), &CagePathTracer3D::trace_exposure);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Project,Disabled,Vulkan Path"), "set_mode", "get_mode");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_trace_side", PROPERTY_HINT_RANGE, "64,2048,1"), "set_max_trace_side", "get_max_trace_side");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_trace_side", PROPERTY_HINT_RANGE, "0,4096,1"), "set_max_trace_side", "get_max_trace_side");
 }
 void CagePathTracer3D::set_surface_reflections(bool active,bool fallback){
 	if(surface_reflections==active&&auto_use_probes==fallback){return;}surface_reflections=active;auto_use_probes=fallback;
@@ -27,13 +32,28 @@ void CagePathTracer3D::set_mode(int p_mode) {
 	if (driver) { driver->set("mode", mode); }
 }
 void CagePathTracer3D::set_max_trace_side(int p_side) {
-	int value=CLAMP(p_side, 64, 2048);
+	int value = p_side > 0 ? CLAMP(p_side, 64, 4096) : 0;
 	if (value==max_trace_side) {return;} max_trace_side=value;
 	if (driver) { driver->set("max_side", max_trace_side); }
+}
+void CagePathTracer3D::set_reconstruction_quality(int p_quality) {
+	int value = CLAMP(p_quality, 0, 3);
+	if (value == reconstruction_quality) { return; }
+	reconstruction_quality = value;
+	if (driver) { driver->set("quality", reconstruction_quality); }
 }
 Dictionary CagePathTracer3D::get_status() const {
 	if (driver) { return driver->call("get_status"); }
 	Dictionary d; d["backend"] = "raster"; d["reason"] = "not_running"; d["camera_color_composed"] = false; return d;
+}
+float CagePathTracer3D::trace_exposure(Camera3D *p_camera) const {
+	if (!p_camera) { return 1.0f; }
+	Ref<CameraAttributes> attributes = p_camera->get_attributes();
+	if (attributes.is_null() && p_camera->get_world_3d().is_valid()) {
+		attributes = p_camera->get_world_3d()->get_camera_attributes();
+	}
+	if (attributes.is_null()) { return 1.0f; }
+	return attributes->get_exposure_multiplier() * (GLOBAL_GET("rendering/lights_and_shadows/use_physical_light_units") ? attributes->calculate_exposure_normalization() : 1.0f);
 }
 void CagePathTracer3D::_notification(int p_what) {
 	if (p_what == NOTIFICATION_READY && !Engine::get_singleton()->is_editor_hint() && !driver) {
@@ -43,7 +63,7 @@ void CagePathTracer3D::_notification(int p_what) {
 		if (script->reload() != OK || !script->can_instantiate()) { return; }
 		driver = memnew(Node);
 		driver->set_script(script);
-		driver->set("surface_reflections",surface_reflections);driver->set("auto_use_probes",auto_use_probes);driver->set("global_scope",global_scope); driver->set("mode", mode); driver->set("max_side", max_trace_side);
+		driver->set("surface_reflections",surface_reflections);driver->set("auto_use_probes",auto_use_probes);driver->set("global_scope",global_scope); driver->set("mode", mode); driver->set("max_side", max_trace_side); driver->set("quality", reconstruction_quality);
 		add_child(driver, false, Node::INTERNAL_MODE_BACK);
 	}
 }

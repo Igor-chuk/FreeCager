@@ -9,6 +9,6 @@ window/size/viewport_height=720
 [rendering]
 renderer/rendering_method="forward_plus"
 cage/studio/mode=1
-cage/studio/trace_side=960
+cage/studio/trace_side=0
 cage/studio/play_status=false
 cage/player/enable_menu=true

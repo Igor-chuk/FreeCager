@@ -11,7 +11,7 @@ func tr2(ru:String,en:String)->String:return ru if TranslationServer.get_locale(
 func open()->void:
 	if visible and panel and panel.visible:return
 	visible=true;panel.visible=true;old_mouse=Input.mouse_mode;Input.mouse_mode=Input.MOUSE_MODE_VISIBLE
-	rt.select(CageGraphicsSettings.get_reflections_policy());pt.select(CageGraphicsSettings.get_path_policy());quality.select(CageGraphicsSettings.get_quality());rt.grab_focus();state.text=""
+	rt.select(CageGraphicsSettings.get_reflections_policy());pt.select(CageGraphicsSettings.get_path_policy());quality.select(0 if CageGraphicsSettings.uses_project_quality() else CageGraphicsSettings.get_quality()+1);rt.grab_focus();state.text=""
 func close()->void:
 	visible=false;panel.visible=false;Input.mouse_mode=old_mouse
 func _input(e:InputEvent)->void:
@@ -25,8 +25,9 @@ func _ready()->void:
 	var title:=Label.new();title.text=tr2("Графика игры","Game graphics");title.add_theme_font_size_override("font_size",19);v.add_child(title)
 	rt=_choice(v,tr2("Отражения зеркал и воды","Mirror and water reflections"),[tr2("Выкл.","Off"),tr2("Авто","Auto"),tr2("Вкл.","On")])
 	pt=_choice(v,tr2("Трассировка путей сцены","Scene path tracing"),[tr2("Выкл.","Off"),tr2("Авто","Auto"),tr2("Вкл.","On")])
-	quality=_choice(v,tr2("Качество трассировки","Tracing quality"),[tr2("Скорость","Performance"),tr2("Баланс","Balanced"),tr2("Высокое","High"),tr2("Кинематографично","Cinematic")])
-	rt.item_selected.connect(CageGraphicsSettings.set_reflections_policy);pt.item_selected.connect(CageGraphicsSettings.set_path_policy);quality.item_selected.connect(CageGraphicsSettings.set_quality)
+	quality=_choice(v,tr2("Качество трассировки","Tracing quality"),[tr2("Как в проекте","Project default"),tr2("Скорость · 50%","Performance · 50%"),tr2("Баланс · 67%","Balanced · 67%"),tr2("Высокое · 100%*","High · 100%*"),tr2("Кино · 100%*","Cinematic · 100%*")])
+	rt.item_selected.connect(CageGraphicsSettings.set_reflections_policy);pt.item_selected.connect(CageGraphicsSettings.set_path_policy);quality.item_selected.connect(func(i:int):CageGraphicsSettings.set_quality(i-1))
+	quality.tooltip_text=tr2("*До ≈2 млн лучей на кадр. Кино дольше накапливает свет. Фактическое разрешение ниже.", "*Up to ≈2 million rays per frame. Cinematic accumulates light longer. See actual resolution below.")
 	status=Label.new();status.add_theme_font_size_override("font_size",14);v.add_child(status)
 	state=Label.new();state.add_theme_font_size_override("font_size",14);v.add_child(state)
 	var row:=HBoxContainer.new();v.add_child(row);var save:=Button.new();save.text=tr2("Сохранить","Save");row.add_child(save);save.pressed.connect(func():state.text=tr2("Сохранено","Saved") if CageGraphicsSettings.save_user_settings() else tr2("Не удалось сохранить","Save failed"))
@@ -45,7 +46,10 @@ func _process(_dt:float)->void:
 	if actual.ends_with("_path_view"):
 		explanation=tr2("лучи Vulkan","Vulkan rays")
 		if actual.begins_with("software"):explanation+=tr2(" (программный тест)"," (software lab)")
-		explanation+=" · %d × %d"%[b.trace_size.x,b.trace_size.y]
+		var out:Vector2i=b.get("output_size",b.trace_size)
+		explanation+=" · %d×%d → %d×%d"%[b.trace_size.x,b.trace_size.y,out.x,out.y]
+		var render:Vector2i=b.get("compose_size",out)
+		if render!=out:explanation+=tr2(" (3D %d×%d)"," (3D %d×%d)")%[render.x,render.y]
 	elif actual=="raster_probe_reflections":explanation=tr2("растр + пробы (не RT)","raster + probes (not RT)")
 	else:explanation=tr2("обычный рендер","standard raster")
 	var why:String=b.get("reason","")

@@ -24,6 +24,46 @@
 #include "servers/display/display_server.h"
 #include "editor/gui/cage_dialog_bounds.h"
 #include "embedded_sdk.inc"
+#include "native_authoring.h"
+#include "editor/native_highlighter.h"
+#include "editor/file_system/editor_file_system.h"
+namespace CageNativeAuthoring {
+String display(const char *en, const char *ru) {
+    return TranslationServer::get_singleton()->get_tool_locale().begins_with("ru") ? String::utf8(ru) : String(en);
+}
+String binding_path(const String &source) {
+    return "res://native/bindings/cb_" + source.sha256_text().left(20) + "/" + source.get_file() + ".gd";
+}
+bool is_binding(const String &source) {
+    Ref<FileAccess> f = FileAccess::open(binding_path(source), FileAccess::READ);
+    return f.is_valid() && f->get_line() == "# CAGE Native Binding v1 | " + source;
+}
+Error create(const String &source, String &error,const String &header) {
+    // Only the engine's immutable embedded scaffolder runs here, not the project and not a compiler.
+    Error e=OK; Ref<FileAccess> sdk=FileAccess::create_temp(FileAccess::READ_WRITE,"cage-native-sdk","pyz",false,&e);
+    Ref<FileAccess> log=FileAccess::create_temp(FileAccess::READ_WRITE,"cage-native-log","txt",false,&e);
+    if(sdk.is_null() || log.is_null() || !sdk->store_buffer(cage_sdk,sizeof(cage_sdk))) {
+        error=display("Cannot prepare the embedded source creator.","Не удалось подготовить мастер исходников.");return FAILED;
+    }
+    const String sp=sdk->get_path_absolute(), lp=log->get_path_absolute(); sdk->close();log->close();
+#ifndef WINDOWS_ENABLED
+    FileAccess::set_unix_permissions(sp,0600);FileAccess::set_unix_permissions(lp,0600);
+#endif
+    String python=OS::get_singleton()->get_environment("CAGE_NATIVE_PYTHON");
+    if(!python.is_empty() && !python.is_absolute_path()){error="CAGE_NATIVE_PYTHON must be an absolute path.";return ERR_INVALID_PARAMETER;}
+    if(python.is_empty()){python=OS::get_singleton()->get_name()=="Windows"?"python":"python3";}
+    List<String> args;for(const String &arg:{String("-I"),sp,source.has_extension("rs")?String("attach-rust"):String("attach-cpp"),String("--editor-log"),lp,String("--project"),ProjectSettings::get_singleton()->get_resource_path(),String("--path"),source}){args.push_back(arg);}
+    if(header=="h"||header=="hpp"){args.push_back("--header");args.push_back(header);}
+    int rc=-1; e=OS::get_singleton()->execute(python,args,nullptr,&rc);
+    if(e!=OK || rc!=0) {
+        error=FileAccess::get_file_as_string(lp).strip_edges();
+        if(error.is_empty()){error=display("Python 3 could not start. Install Python 3 or configure CAGE_NATIVE_PYTHON.","Не удалось запустить Python 3. Установите Python 3 или задайте CAGE_NATIVE_PYTHON.");}
+        return FAILED;
+    }
+    if(!FileAccess::exists(source) || !is_binding(source)){error=display("The authoring files could not be verified.","Не удалось проверить созданные файлы.");return FAILED;}
+    return OK;
+}
+}
 class CageNativeEditorPlugin : public EditorPlugin {
 	GDCLASS(CageNativeEditorPlugin,EditorPlugin);
 	ConfirmationDialog *panel=nullptr, *trust=nullptr;
@@ -59,14 +99,14 @@ class CageNativeEditorPlugin : public EditorPlugin {
 		if(named){log->set_text(trn("Enter your own class name. This creates editable source files and adds the module to this project, without compiling anything.","Введите собственное имя класса. Мастер создаст исходник и добавит модуль в проект без компиляции. После сборки класс доступен из Cager и GDScript."));module->grab_focus();}
 	}
 	void open_sources() {
-		if(!DirAccess::dir_exists_absolute("res://native/src")) {
+		if(!DirAccess::dir_exists_absolute("res://native")) {
 			log->set_text(trn("Create starter sources first, or place an existing module in native/src.","Сначала создайте шаблоны или поместите исходники в native/src."));return;
 		}
-		source_picker->set_current_dir("res://native/src");CageDialogBounds::show(source_picker,Size2i(920,580));
+		source_picker->set_current_dir(DirAccess::dir_exists_absolute("res://scripts") ? "res://scripts" : "res://");CageDialogBounds::show(source_picker,Size2i(920,580));
 	}
 	void open_source(const String &path) {
 		const String ext=path.get_extension().to_lower();
-		if(!path.begins_with("res://native/src/") || !(ext=="cpp"||ext=="rs"||ext=="h"||ext=="cxx"||ext=="cc"||ext=="hpp")) {return;}
+		if(!path.begins_with("res://") || path.simplify_path()!=path || !FileAccess::exists(path) || !(ext=="cpp"||ext=="rs"||ext=="h"||ext=="cxx"||ext=="cc"||ext=="hpp")) {return;}
 		panel->hide();EditorInterface::get_singleton()->set_main_screen_editor("Script");ScriptEditor::get_singleton()->open_file(path);
 	}
 	void open() {
@@ -75,6 +115,7 @@ class CageNativeEditorPlugin : public EditorPlugin {
 			log->set_text(manifests ? trn("Check what is already built. Build is always explicit; reopen after registration.","Проверьте состояние модулей. Сборка выполняется только по вашему запросу; после регистрации переоткройте проект.") : trn("Start here: create sample Rust and C++ source files in this project. Then select Build and register. Nothing is compiled now.","Начните здесь: создайте исходники Rust и C++ в проекте. Затем выберите «Собрать и зарегистрировать». Сейчас ничего не компилируется."));}
 		form_changed(action->get_selected());popup_visible(panel,Size2i(640,475));
 	}
+	void open_build() { open(); if(!thread.is_started()) {action->select(2);form_changed(2);module->set_text("");log->set_text(trn("Build the saved Rust and C++ source for this project. A successful build also updates the normal Inspector. Reopen after registration to use your changes.", "Соберите сохранённые исходники Rust и C++ этого проекта. При успешной сборке обновятся свойства обычного Инспектора. После регистрации переоткройте проект."));} }
 	void submit() {
 		if(thread.is_started()) return;
 		if((op()=="new-cpp"||op()=="new-rust") && (module->get_text().strip_edges().is_empty()||ClassDB::class_exists(module->get_text().strip_edges()))) {log->set_text(trn("Enter a new class name that is not already registered.","Введите новое имя класса; оно не должно совпадать с уже зарегистрированным."));module->grab_focus();return;}
@@ -83,6 +124,9 @@ class CageNativeEditorPlugin : public EditorPlugin {
 	}
 	void start() {
 		if(thread.is_started()) return;
+		if(op()=="build"){String file;if(ScriptEditor::get_singleton()->save_native_sources_for_build(file)!=OK) {
+			log->set_text(trn("Build not started. A source could not be saved or was changed on disk; resolve the conflict first: ","Сборка не началась. Не удалось сохранить файл либо он был изменён на диске. Сначала разрешите конфликт: ")+file);return;}}
+
 		String python=OS::get_singleton()->get_environment("CAGE_NATIVE_PYTHON");
 		if(!python.is_empty() && !python.is_absolute_path()) {log->set_text(trn("CAGE_NATIVE_PYTHON must be an absolute path.","CAGE_NATIVE_PYTHON должен быть абсолютным путём."));return;}
 		if(python.is_empty()) python=OS::get_singleton()->get_name()=="Windows" ? "python" : "python3";
@@ -111,7 +155,7 @@ protected:
 	static void _bind_methods() {}
 	void _notification(int what) {
 		if(what==NOTIFICATION_ENTER_TREE) {
-			add_to_group("_cage_native_tool"); add_user_signal(MethodInfo("cage_open")); connect("cage_open", callable_mp(this, &CageNativeEditorPlugin::open));
+			add_to_group("_cage_native_tool"); add_user_signal(MethodInfo("cage_build"));connect("cage_build", callable_mp(this,&CageNativeEditorPlugin::open_build)); add_user_signal(MethodInfo("cage_open")); connect("cage_open", callable_mp(this, &CageNativeEditorPlugin::open));
 			menu=trn("CAGE Native Sources…","CAGE: исходники Rust и C++…");
 			panel=memnew(ConfirmationDialog); panel->set_title(menu); panel->set_hide_on_ok(false); add_child(panel);
 			ScrollContainer *scroll=memnew(ScrollContainer);
@@ -133,7 +177,7 @@ protected:
 			module=memnew(LineEdit);module->set_name("CageNativeModuleName"); module->set_placeholder(trn("Optional module ID (blank = all)","ID модуля (пусто = все)")); box->add_child(module);
 			log=memnew(TextEdit); log->set_custom_minimum_size(Size2(0,75)); log->set_editable(false); log->set_v_size_flags(Control::SIZE_EXPAND_FILL); box->add_child(log);
 			panel->set_ok_button_text(trn("Run selected action","Выполнить")); panel->connect(SNAME("confirmed"),callable_mp(this,&CageNativeEditorPlugin::submit));
-			trust=memnew(ConfirmationDialog); trust->set_title(trn("Build trusted native code?","Собрать доверенный нативный код?")); trust->set_text(trn("Native code can access your computer.\nOnly build sources you trust.\nRegister libraries for project and export?","Нативный код получает доступ к ПК.\nСобирайте только доверенный код.\nВключить библиотеки в проект и экспорт?")); panel->add_child(trust);
+			trust=memnew(ConfirmationDialog); trust->set_title(trn("Build trusted native code?","Собрать доверенный нативный код?")); trust->set_text(trn("Native code can access your computer.\nSave edits to native sources and compile?\nRegister libraries for project and export?","Нативный код получает доступ к ПК.\nСохранить правки и собрать доверенные исходники?\nВключить библиотеки в проект и экспорт?")); panel->add_child(trust);
 			trust->connect(SNAME("confirmed"),callable_mp(this,&CageNativeEditorPlugin::start)); add_tool_menu_item(menu,callable_mp(this,&CageNativeEditorPlugin::open));
 		} else if(what==NOTIFICATION_INTERNAL_PROCESS && done.is_set()) {
 			thread.wait_to_finish(); done.clear(); set_process_internal(false); sdk.unref(); output_file.unref();
@@ -147,7 +191,7 @@ protected:
 #endif
 void initialize_cage_native_module(ModuleInitializationLevel p_level) {
 #ifdef TOOLS_ENABLED
-	if(p_level==MODULE_INITIALIZATION_LEVEL_EDITOR) EditorPlugins::add_by_type<CageNativeEditorPlugin>();
+	if(p_level==MODULE_INITIALIZATION_LEVEL_EDITOR) { GDREGISTER_INTERNAL_CLASS(CageNativeSyntaxHighlighter); EditorPlugins::add_by_type<CageNativeEditorPlugin>(); }
 #endif
 }
 void uninitialize_cage_native_module(ModuleInitializationLevel) {}
