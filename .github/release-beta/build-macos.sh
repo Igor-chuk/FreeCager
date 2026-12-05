@@ -26,7 +26,7 @@ common=(platform=macos arch="$arch" production=yes dev_build=no optimize=speed d
 python3 -m SCons "${common[@]}" target=editor -j"${CAGE_MACOS_JOBS:-3}"
 editor="bin/godot.macos.editor.$arch"
 test -x "$editor"
-lipo -verify_arch "$arch" "$editor"
+lipo "$editor" -verify_arch "$arch"
 file "$editor"
 
 app="$scratch/release/FreeCager.app"
@@ -89,7 +89,7 @@ ditto -x -k "$out/$asset" "$scratch/extracted"
 unpacked="$scratch/extracted/FreeCager.app"
 exe="$unpacked/Contents/MacOS/FreeCager"
 test -x "$exe"
-lipo -verify_arch "$arch" "$exe"
+lipo "$exe" -verify_arch "$arch"
 codesign --verify --deep --strict --verbose=2 "$unpacked"
 mkdir -p "$scratch/smoke" "$scratch/home/Library/Application Support" "$scratch/home/Library/Caches"
 export HOME="$scratch/home"
@@ -125,7 +125,7 @@ if [[ ${CAGE_MACOS_TEMPLATES:-0} == 1 ]]; then
     for variant in release debug; do
         template="$scratch/macos_template.app/Contents/MacOS/godot_macos_$variant.$arch"
         install -m 755 "bin/godot.macos.template_$variant.$arch" "$template"
-        lipo -verify_arch "$arch" "$template"
+        lipo "$template" -verify_arch "$arch"
         "$template" --headless --version
     done
     (

@@ -9,6 +9,7 @@ jobs:
   # Merge the job below under "jobs:" in the isolated beta build workflow.
   # The workflow may live on a build branch; engine checkout is always commit below.
   windows-x86_64:
+    if: ${{ false }}
     name: Windows x86_64 (portable editor + release template)
     runs-on: windows-2022
     timeout-minutes: 180
@@ -190,8 +191,7 @@ jobs:
           if-no-files-found: error
           compression-level: 0
   macos:
-    if: github.event.before == '0000000000000000000000000000000000000000'
-    name: macOS ${{ matrix.arch }} (native Metal editor)
+    name: macOS ${{ matrix.arch }} (native editor)
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
