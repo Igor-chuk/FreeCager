@@ -300,7 +300,7 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	var camera:=sd.get_cam_transform()
 	var view:=Projection(camera.affine_inverse())
 	var proj:=base*view
-	var key:Array=[tracer,size,small,state.gen,state.sun,state.sun_color,state.sun_energy,state.sun_params,state.emission_exposure,state.far_z,state.mirrors_only,state.scene_rt,state.mirror_on,state.local_lights,state.sky,state.ground,state.ambient,quality]
+	var key:Array=[tracer,size,small,state.gen,state.sun,state.sun_color,state.sun_energy,state.sun_params,state.raster_shadow_end,state.emission_exposure,state.far_z,state.mirrors_only,state.scene_rt,state.mirror_on,state.local_lights,state.sky,state.ground,state.ambient,quality]
 	var why:="none"
 	if key!=_last_key:
 		why="resolution_scene_or_lighting_changed"
@@ -317,7 +317,7 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	_matrix(args,_last_view_projection if valid else proj)
 	_matrix(args,view)
 	var sun:Vector3=state.sun;var sc:Color=state.sun_color
-	args.append_array(PackedFloat32Array([0,state.far_z,1 if state.mirrors_only else (2 if state.scene_rt else 0),float(state.local_lights.size()/20),sun.x,sun.y,sun.z,state.sun_energy,sc.r,sc.g,sc.b,state.emission_exposure]))
+	args.append_array(PackedFloat32Array([state.raster_shadow_end if state.raster_primary else -1.,state.far_z,1 if state.mirrors_only else (2 if state.scene_rt else 0),float(state.local_lights.size()/20),sun.x,sun.y,sun.z,state.sun_energy,sc.r,sc.g,sc.b,state.emission_exposure]))
 	var sky:Color=state.sky;var ground:Color=state.ground;var ambient:Color=state.ambient
 	args.append_array(PackedFloat32Array([sky.r,sky.g,sky.b,float(state.water.size()/24),ground.r,ground.g,ground.b,1 if state.mirror_on else 0,ambient.r,ambient.g,ambient.b,float(state.special_geometry),1.0 if valid else 0.0,float(_seed),float(cap),1.0 if water_same else 0.0]))
 	args.append_array(state.sun_params)
@@ -359,7 +359,8 @@ func _render_callback(_kind:int,data:RenderData)->void:
 		_last_key=[]
 		_note({"backend":"raster","reason":"invalid_bindings"});return
 	_rd.buffer_update(_global.ubo,0,WORLD_UBO_BYTES,args.to_byte_array())
-	var push:=PackedInt32Array([small.x,small.y,size.x,size.y,int(has_normal),0,0,0]).to_byte_array()
+	var path_samples:int=[2,4,8,12][quality]
+	var push:=PackedInt32Array([small.x,small.y,size.x,size.y,int(has_normal),0,0,path_samples]).to_byte_array()
 	_rd.buffer_update(_global.base_dispatch,0,32,push)
 	if edge_on:
 		_rd.buffer_update(_global.edge_dispatch,0,32,PackedInt32Array([small.x,small.y,size.x,size.y,int(has_normal),1,EDGE_QUALITY_SAMPLES[quality],0]).to_byte_array())
@@ -406,7 +407,7 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	_note({"backend":backend,"native_failure":_native_failed_reason,
 		"reason":"progressive_camera_composition","reconstruction":"depth_normal_guided_indirect",
 		"frames_since_reset":_sequence,"history_reset":why,"history_reprojected":valid,
-		"water_history_allowed":water_same and valid,"samples_per_dispatch":1,
+		"water_history_allowed":water_same and valid,"samples_per_dispatch":1,"max_secondary_strata_per_texel":path_samples,"primary_direct":"authored_forward_plus" if state.raster_primary else "trace","sample_policy":"shared_primary_stratified_secondary","primary_shadows":"native_cascades_and_local_with_traced_directional_extension" if state.raster_primary else "trace","lighting_model":("raster_primary_plus_traced_specular" if state.scene_rt else "raster_primary_plus_path_traced_indirect") if state.raster_primary else "traced_reference_or_mirror",
 		"samples_weight":mini(_sequence,cap),"history_cap":cap,"history_bytes":small.x*small.y*HISTORY_BYTES_PER_SAMPLE*2,
 		"edge_aa":edge_reason,"edge_subsamples":edge_samples,"edge_buffer_bytes":_edge_size.x*_edge_size.y*(EDGE_BYTES_PER_PIXEL+MASK_BYTES_PER_PIXEL),
 		"max_bounces":3,"trace_size":small,"compose_size":size,"output_size":b.get_target_size(),

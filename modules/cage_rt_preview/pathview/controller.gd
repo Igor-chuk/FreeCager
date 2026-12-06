@@ -315,6 +315,7 @@ func _process(_delta:float)->void:
 			ambient=env.background_color.srgb_to_linear()*env.background_energy_multiplier
 	var sun:=Vector3.UP;var sc:=Color.WHITE;var power:=0.;var locals:=PackedFloat32Array()
 	var sun_params:=PackedFloat32Array([0.,0.,0.,0.])
+	var raster_shadow_end:float=0.
 	var picked_sun:=false
 	var scene_lights:Array=_objects(_lights) if global_scope else get_tree().get_nodes_in_group("cage_path_sun")
 	for l in scene_lights:
@@ -327,6 +328,7 @@ func _process(_delta:float)->void:
 		var receivers:=int(l.light_cull_mask)&0xfffff
 		var casters:=int(l.shadow_caster_mask)&0xfffff
 		if l is DirectionalLight3D and not picked_sun:
+			raster_shadow_end=l.directional_shadow_max_distance
 			picked_sun=true;sun=l.global_transform.basis.z.normalized();sc=linear
 			power=strength*(l.light_intensity_lux/PI if physical else 1.0)
 			sun_params=PackedFloat32Array([shadow,receivers,casters,l.light_specular])
@@ -341,7 +343,7 @@ func _process(_delta:float)->void:
 			var cone_exp:float=1./maxf(.0001,l.spot_angle_attenuation) if l is SpotLight3D else 1.
 			locals.append_array(PackedFloat32Array([lp.x,lp.y,lp.z,radius,lc.r,lc.g,lc.b,att,dir.x,dir.y,dir.z,cone,
 				cone_exp,shadow,receivers,casters,l.light_specular*2.0,l.distance_fade_begin,l.distance_fade_shadow,l.distance_fade_length if l.distance_fade_enabled else 0.]))
-	_effect.commit({"on":true,"prefer_vulkan_rt":prefer_vulkan_rt,"mirrors_only":global_scope==2,"scene_rt":global_scope==3,"mirror_on":surface_reflections and not auto_use_probes,"gen":_generation,"vertices":_vertices,"colors":_colors,"normals":_normals,"texels":_texels,"local_lights":locals,"water":water,"sun":sun,"sun_color":sc,"sun_energy":power,"sun_params":sun_params,"emission_exposure":exposure,"sky":sky,"ground":ground,"ambient":ambient,"max_side":max_side,"quality":quality,"far_z":camera.far,"software":soft,"special_geometry":_special_geometry,
+	_effect.commit({"on":true,"prefer_vulkan_rt":prefer_vulkan_rt,"mirrors_only":global_scope==2,"scene_rt":global_scope==3,"mirror_on":surface_reflections and not auto_use_probes,"gen":_generation,"vertices":_vertices,"colors":_colors,"normals":_normals,"texels":_texels,"local_lights":locals,"water":water,"sun":sun,"sun_color":sc,"sun_energy":power,"sun_params":sun_params,"raster_shadow_end":raster_shadow_end,"raster_primary":global_scope==1 or global_scope==3,"emission_exposure":exposure,"sky":sky,"ground":ground,"ambient":ambient,"max_side":max_side,"quality":quality,"far_z":camera.far,"software":soft,"special_geometry":_special_geometry,
 		"edge_aa":ProjectSettings.get_setting("rendering/cage/studio/trace_edge_aa",true)})
 
 # Bounded atlas: never read a runtime ViewportTexture or GPU-only procedural texture;

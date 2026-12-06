@@ -160,9 +160,43 @@ vec3 pigment(int id,vec2 bary){vec3 rgb=face.albedo[id].rgb;vec4 a=geom.normal[i
 
 uint uhash(uint v){v^=v>>16;v*=0x7feb352du;v^=v>>15;v*=0x846ca68bu;return v^(v>>16);}
 float draw(inout uint state){state=uhash(state+0x9e3779b9u);return float(state>>8)*(1./16777216.);}
-vec3 cosine_dir(vec3 n,inout uint rng){float a=draw(rng);float b=draw(rng)*6.28318530718;
+// A stratified cosine lobe, not one unrelated RNG direction per pixel. The
+// glossy Scene RT quadrature is surface-coherent, so a resting image does not
+// sparkle. Diffuse PT changes its scrambled strata across frames for convergence.
+vec3 cosine_lobe(vec3 n,vec2 xi){float a=xi.x;float b=xi.y*6.28318530718;
  vec3 t=normalize(cross(abs(n.z)<.9?vec3(0,0,1):vec3(1,0,0),n));
  return sqrt(a)*(t*cos(b)+cross(n,t)*sin(b))+n*sqrt(1.-a);}
+vec2 path_stratum(uint j,uint count,uint scramble,int bounce){
+ uint st=uhash(scramble+uint(bounce)*0x9e3779b9u);vec2 shift=vec2(draw(st),draw(st));
+ return fract(vec2((float(j)+.5)/float(count),float(bitfieldReverse(j))*2.3283064365386963e-10)+shift);
+}
+// Stratify across both one pixel and neighboring pixels. A fixed sequence in
+// screen space avoids static-camera sparkle; front-surface-aware composition
+// gathers adjacent complementary strata only on the same rough receiver.
+vec2 glossy_stratum(ivec2 px,uint j,uint count){
+ uint k=uint((px.x&1)+2*(px.y&1));uint index=j+count*k;
+ return vec2((float(j)+(.5+float(k))*.25)/float(count),
+             fract(float(bitfieldReverse(index))*2.3283064365386963e-10+.25*float(k)+.1027));
+}
+// Isotropic GGX visible-normal sampling. The old linear blend with a cosine
+// direction made even broad dielectrics reproduce crisp copies of the scene.
+// Return the bounded Smith G2/G1 throughput for a sampled visible normal.
+vec3 glossy_direction(vec3 n,vec3 v,float rough,vec2 xi,out float vh,out float visibility) {
+ vec3 t=normalize(cross(abs(n.z)<.9?vec3(0,0,1):vec3(1,0,0),n));
+ vec3 b=cross(n,t);mat3 basis=mat3(t,b,n);vec3 ve=transpose(basis)*v;
+ float alpha=max(.001,rough*rough);
+ vec3 h=normalize(vec3(ve.xy*alpha,max(ve.z,.0001)));
+ vec3 t1=h.z<.99999?normalize(vec3(-h.y,h.x,0)):vec3(1,0,0),t2=cross(h,t1);
+ vec2 p=sqrt(xi.x)*vec2(cos(6.28318530718*xi.y),sin(6.28318530718*xi.y));
+ p.y=mix(sqrt(max(0.,1.-p.x*p.x)),p.y,.5+.5*h.z);
+ h=p.x*t1+p.y*t2+sqrt(max(0.,1.-dot(p,p)))*h;
+ vec3 m=basis*normalize(vec3(alpha*h.xy,max(h.z,0.)));
+ vec3 l=reflect(-v,m);vh=clamp(dot(v,m),0.,1.);
+ float nv=max(dot(n,v),.0001),nl=max(dot(n,l),0.),a2=alpha*alpha;
+ float v1=sqrt(a2+(1.-a2)*nv*nv)/nv;
+ visibility=nl<=0.?0.:(1.+v1)/(v1+sqrt(a2+(1.-a2)*nl*nl)/max(nl,.00001));
+ return l;
+}
 vec3 world(vec2 uv,float z){vec4 p=cam.inv*vec4(uv*2.-1.,z,1.);return p.xyz/p.w;}
 // Separate analytic water intersections: ripples do not rebuild TLAS or reset the whole scene's accumulation.
 float wave(vec2 p,vec4 config,float phase,out vec2 grad){
@@ -271,18 +305,25 @@ struct Traced {
  uvec4 target;
  vec3 direct;
  vec3 indirect;
+ bool sampled;
 };
-Traced trace_sample(vec2 uv,vec2 dims,uint rng,bool direct_only){
+vec4 cached_primary_hit; // per invocation, shared by every secondary stratum
+Traced trace_sample(vec2 uv,vec2 dims,uint seed,uint j,uint spp,bool direct_only){
+ uint rng=uhash(seed+j);bool sampled=false;
  vec3 o=world(uv,1.0),farP=world(uv,.00001),d=normalize(farP-o);
  float depth=-1.,eps=.0005,far_t=distance(farP,o);
  vec2 slope=vec2(0);
  uint primary=0u;
  vec3 first_point=vec3(0),first_normal=vec3(0,0,1);
  uvec4 target=uvec4(0);
- bool first_reflect=false,deterministic=true;
+ bool first_reflect=false,deterministic=true,delta_primary=false,rough_target=false;
  vec3 direct=vec3(0),indirect=vec3(0),wt=vec3(1);
  for(int b=0;b<3;b++){
-  scene_query(o,d,eps,far_t,false,(int(cam.ambient.w)&2)!=0,0u);
+  if(b==0 && j>0u)info=cached_primary_hit;
+  else {
+   scene_query(o,d,eps,far_t,false,(int(cam.ambient.w)&2)!=0,0u);
+   if(b==0)cached_primary_hit=info;
+  }
   int id=int(info.x);
   if(b==0 && cam.ground.w>.5){
    float t=id<0?far_t:info.y;int best=-1;vec3 wn=vec3(0,1,0);
@@ -297,9 +338,15 @@ Traced trace_sample(vec2 uv,vec2 dims,uint rng,bool direct_only){
     d=reflect(d,wn);o=hit+wn*eps;far_t=cam.limits.y;first_reflect=true;continue;
    }
   }
-  if(b==1 && first_reflect)target=uvec4(id<0?0u:surface_key(id),floatBitsToUint(max(info.y,0.)),1u,0u);
+  if(b==1 && first_reflect){
+   // A changing sampled rough-reflection target is not a disocclusion of the
+   // receiver. Temporal/spatial reuse belongs to its integrated lobe.
+   target=rough_target?uvec4(0u,0u,2u,uint(delta_primary)):uvec4(id<0?0u:surface_key(id),floatBitsToUint(max(info.y,0.)),1u,uint(delta_primary));
+  }
   if(id<0){
-   if(b>0)accumulate_flux(wt*mix(cam.ground.rgb,cam.sky.rgb,clamp(.5+d.y*.5,0.,1.)),deterministic,direct,indirect);
+   if(b>0 && !delta_primary)accumulate_flux(wt*mix(cam.ground.rgb,cam.sky.rgb,clamp(.5+d.y*.5,0.,1.)),deterministic,direct,indirect);
+   // Ordinary primary pixels already contain raster environment/IBL. A miss
+   // must preserve that existing lighting, not add the sky a second time.
    break;
   }
   bool mirror=face.albedo[id].a>.5;
@@ -312,9 +359,11 @@ Traced trace_sample(vec2 uv,vec2 dims,uint rng,bool direct_only){
   if(b==0){
    vec4 p=cam.pv*vec4(hit,1.);depth=p.z/p.w;primary=surface_key(id);
    slope=depth_gradient(gn,hit,vec2(dims));first_point=hit;first_normal=n;
+   delta_primary=cam.limits.x>=0. && !mirror;
+   target.w=uint(delta_primary);
   }
   o=hit+gn*eps;far_t=cam.limits.y;
-  accumulate_flux(wt*geom.normal[id*8+6].rgb*cam.sunColor.w,deterministic,direct,indirect);
+  if(b!=0 || !delta_primary)accumulate_flux(wt*geom.normal[id*8+6].rgb*cam.sunColor.w,deterministic,direct,indirect);
   if(mirror){if(b==0)first_reflect=true;if(cam.limits.z==2. && b>0){direct+=wt*cam.sky.rgb;break;}d=reflect(d,n);continue;}
   vec3 base=pigment(id,info.zw);
   vec2 material=clamp(geom.normal[id*8+7].rg,vec2(0),vec2(1));
@@ -325,12 +374,24 @@ Traced trace_sample(vec2 uv,vec2 dims,uint rng,bool direct_only){
   uint receiver=uint(geom.normal[id*8].w);
   float specular=geom.normal[id*8+2].w;
   int styles=int(geom.normal[id*8+3].w);
-  if(b==0 || (b==1 && first_reflect))lit+=base*diffuse*cam.ambient.rgb;
+  bool primary_raster=b==0 && delta_primary;
+  if((b==0 && !primary_raster) || (b==1 && first_reflect))lit+=base*diffuse*cam.ambient.rgb;
   if(dot(n,cam.sun.xyz)>.00001 && cam.sun.w!=0. && (receiver&uint(cam.sun_policy.y))!=0u){
-   float shadow=shadow_visibility(o,cam.sun.xyz,far_t,cam.sun_policy.x,uint(cam.sun_policy.z));
-   lit+=shadow*cam.sun.w*cam.sunColor.rgb*direct_brdf(base,material,specular,styles,n,-d,cam.sun.xyz,cam.sun_policy.w);
+   // Do not apply a second shadow on top of a raster shadow. Inside its
+   // cascades keep the authored Forward+ directional light, including contact
+   // filtering and penumbra; outside apply only the missing visibility delta.
+   float eye_z=-(cam.view*vec4(hit,1.)).z;
+   if(!primary_raster || (cam.limits.x>0. && eye_z>cam.limits.x)){
+    float shadow=shadow_visibility(o,cam.sun.xyz,far_t,cam.sun_policy.x,uint(cam.sun_policy.z));
+    float extension=smoothstep(cam.limits.x,cam.limits.x+max(.5,cam.limits.x*.05),eye_z);
+    float change=primary_raster?(shadow-1.)*extension:shadow;
+    lit+=change*cam.sun.w*cam.sunColor.rgb*direct_brdf(base,material,specular,styles,n,-d,cam.sun.xyz,cam.sun_policy.w);
+   }
   }
-  for(int li=0;li<int(cam.limits.w);li++){
+  // The native material, lightmap, probes, local lights, and local shadow
+  // maps are already in the primary camera color (not in this truncated
+  // secondary-hit light list). Never rebuild primary light from this table.
+  for(int li=0;!primary_raster && li<int(cam.limits.w);li++){
    vec4 lp=cam.lamps[li*5],lc=cam.lamps[li*5+1],axis=cam.lamps[li*5+2],rules=cam.lamps[li*5+3],lod=cam.lamps[li*5+4];
    if((receiver&uint(rules.z))==0u)continue;
    vec3 to=lp.xyz-hit;float r=length(to);if(r>=lp.w||r<.0001)continue;
@@ -357,24 +418,32 @@ Traced trace_sample(vec2 uv,vec2 dims,uint rng,bool direct_only){
   // reflection from authored PBR surfaces. Do not silently run the diffuse path tracer.
   if(cam.limits.z==2.) {
    if(b>0 || cam.ground.w<.5)break;
+   if(((styles>>2)&3)==2)break; // BaseMaterial3D.SPECULAR_DISABLED
    vec3 f0=mix(vec3(.16*specular*specular),base,material.y);
-   vec3 F=f0+(vec3(1.)-f0)*fifth(1.-clamp(dot(n,-d),0.,1.));
-   float weight=1.-material.x*material.x;
-   wt*=F*weight*weight;
-   if(max(wt.x,max(wt.y,wt.z))<.003)break;
-   first_reflect=true;d=reflect(d,n);
-   if(material.x>.04){d=normalize(mix(d,cosine_dir(n,rng),material.x*material.x));deterministic=false;}
+   vec3 view_dir=-d;
+   float vh=clamp(dot(view_dir,n),0.,1.),visibility=1.;
+   first_reflect=true;
+   if(material.x>.04){
+    rough_target=true;target=uvec4(0u,0u,2u,uint(delta_primary));
+    if(direct_only)break;
+    sampled=true;deterministic=false;
+    d=glossy_direction(n,view_dir,material.x,glossy_stratum(ivec2(uv*dims),j,spp),vh,visibility);
+   } else d=reflect(d,n);
+   float f90=clamp(dot(f0,vec3(16.5)),material.y,1.);
+   wt*=visibility*(f0+(vec3(f90)-f0)*fifth(1.-vh));
+   if(max(wt.x,max(wt.y,wt.z))<.0005)break;
    continue;
   }
   if(b>=2 || direct_only)break;
   wt*=base;
+  if(material.y>.001 && material.y<.9999)sampled=true;
   if(material.y>=.9999 || (material.y>.001 && draw(rng)<material.y)){
    vec3 spec=reflect(d,n);
    if(material.x<=.002){d=spec;deterministic=deterministic&&(material.y>=.9999);}
-   else{d=normalize(mix(spec,cosine_dir(n,rng),material.x*material.x));deterministic=false;}
-  }else{d=cosine_dir(n,rng);deterministic=false;}
+   else{sampled=true;d=normalize(mix(spec,cosine_lobe(n,path_stratum(j,spp,seed,b)),material.x*material.x));deterministic=false;}
+  }else{sampled=true;d=cosine_lobe(n,path_stratum(j,spp,seed,b));deterministic=false;}
  }
- return Traced(depth,slope,primary,first_point,first_normal,target,direct,indirect);
+ return Traced(depth,slope,primary,first_point,first_normal,target,direct,indirect,sampled);
 }
 // Fixed, symmetric rotated-grid strata. All samples belong to the current
 // output pixel and frame, including when a reflection target is moving.
@@ -444,7 +513,8 @@ void refine_pixel(ivec2 px) {
  int kept=0,center_indirect=0;
  for(int j=0;j<count;j++){
   vec2 offset=EDGE_TAPS[j],uv=(vec2(px)+.5+offset)/vec2(sz.dst);
-  Traced t=trace_sample(uv,vec2(sz.dst),0u,true);
+  Traced t=trace_sample(uv,vec2(sz.dst),0u,0u,1u,true);
+  if(t.target.w!=ref.target.w)continue;
   if(!subpixel_visibly_supported(t,px,offset,ref,mask))continue;
   kept++;
   direct+=t.direct;
@@ -466,7 +536,18 @@ void main() {
  if(sz.flags.y!=0){refine_pixel(ivec2(px));return;}
  uint i=px.y*dims.x+px.x;
  uint rng=uhash(i+2593u+uint(cam.temporal.y)*8581u);
- Traced t=trace_sample((vec2(px)+.5)/vec2(dims),vec2(dims),rng,false);
+ vec2 uv=(vec2(px)+.5)/vec2(dims);
+ uint spp=uint(clamp(sz.flags.w,1,16));
+ Traced t=trace_sample(uv,vec2(dims),rng,0u,spp,false);
+ if(t.sampled && spp>1u){
+  vec3 dsum=t.direct,isum=t.indirect;
+  for(uint j=1u;j<spp;j++){
+   Traced tap=trace_sample(uv,vec2(dims),rng,j,spp,false);
+   dsum+=tap.direct;isum+=tap.indirect;
+  }
+  t.direct=dsum/float(spp);t.indirect=isum/float(spp);
+ }
+
  float count=1.;
  if(t.primary>0u)reuse_indirect(t.first_point,t.first_normal,t.primary,t.target,t.direct,t.indirect,count);
  t.direct=clamp(t.direct,vec3(-60000),vec3(60000));
@@ -608,9 +689,12 @@ void main() {
   vec2 w=unpackHalf2x16(aa.w);
   if(w.y>0.){
    vec2 d=unpackHalf2x16(aa.y);
-   result=vec3(unpackHalf2x16(aa.x),d.x)+vec3(unpackHalf2x16(aa.z),w.x)+d.y*bounce+(1.-w.y)*old.rgb;
+   result=vec3(unpackHalf2x16(aa.x),d.x)+vec3(unpackHalf2x16(aa.z),w.x)+d.y*bounce+(1.-w.y)*(ref.target.w==0u?old.rgb:vec3(0));
   }
  }
+ // Preserve native primary direct lighting at the original pixel resolution.
+ // For regular surfaces the ray pass stores only measured lighting corrections.
+ if(ref.target.w!=0u)result+=old.rgb;
  imageStore(hdr,px,vec4(clamp(result,vec3(0),vec3(65000)),old.a));
 }
 """
