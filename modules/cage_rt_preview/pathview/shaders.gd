@@ -28,6 +28,14 @@ bool same_target(uvec4 a,uvec4 b,float ratio) {
  float ta=uintBitsToFloat(a.y),tb=uintBitsToFloat(b.y);
  return abs(ta-tb)<.08+ratio*max(ta,tb);
 }
+// For ordinary diffuse path receivers target.w additionally stores gamma-encoded
+// albedo RGB. This lets the spatial passes average irradiance, not wood grain.
+vec3 bounce_albedo(PixelSample p){
+ if((p.target.w>>24)==0u)return vec3(1);
+ vec3 a=unpackUnorm4x8(p.target.w).rgb;
+ return max(a*a,vec3(.001));
+}
+vec3 unpack_bounce(uvec2 a){return vec3(unpackHalf2x16(a.x),unpackHalf2x16(a.y).x);}
 """
 const CAMERA_BLOCK := """
 mat4 inv; mat4 pv; mat4 previous; mat4 view;
@@ -309,7 +317,7 @@ struct Traced {
 };
 vec4 cached_primary_hit; // per invocation, shared by every secondary stratum
 Traced trace_sample(vec2 uv,vec2 dims,uint seed,uint j,uint spp,bool direct_only){
- uint rng=uhash(seed+j);bool sampled=false;
+ uint rng=uhash(seed+j);bool sampled=false;uint demodulator=0u;
  vec3 o=world(uv,1.0),farP=world(uv,.00001),d=normalize(farP-o);
  float depth=-1.,eps=.0005,far_t=distance(farP,o);
  vec2 slope=vec2(0);
@@ -368,6 +376,14 @@ Traced trace_sample(vec2 uv,vec2 dims,uint seed,uint j,uint spp,bool direct_only
   vec3 base=pigment(id,info.zw);
   vec2 material=clamp(geom.normal[id*8+7].rg,vec2(0),vec2(1));
   float diffuse=1.-material.y;
+  if(b==0 && delta_primary && cam.limits.z<.5 && (material.y<.001 || material.x>=.18)){
+   // Both secondary lobes of this integrator are tinted by the primary base.
+   // Rough conductors keep a narrower footprint than diffuse receivers so thin
+   // glossy reflected features are not blurred into a diffuse patch. Sharp
+   // conductors retain the conservative native resolver.
+   float tag=material.y<.001?1.:(material.x<.42?253./255.:254./255.);
+   demodulator=packUnorm4x8(vec4(sqrt(clamp(base,vec3(0),vec3(1))),tag));
+  }
   // Direct light is deterministic. Use the authored light's shape, spectrum,
   // shadow opacity and layer masks; do not make an unshadowed fill cast shadows.
   vec3 lit=vec3(0);
@@ -443,6 +459,7 @@ Traced trace_sample(vec2 uv,vec2 dims,uint seed,uint j,uint spp,bool direct_only
    else{sampled=true;d=normalize(mix(spec,cosine_lobe(n,path_stratum(j,spp,seed,b)),material.x*material.x));deterministic=false;}
   }else{sampled=true;d=cosine_lobe(n,path_stratum(j,spp,seed,b));deterministic=false;}
  }
+ if(demodulator!=0u)target.w=demodulator;
  return Traced(depth,slope,primary,first_point,first_normal,target,direct,indirect,sampled);
 }
 // Fixed, symmetric rotated-grid strata. All samples belong to the current
@@ -514,7 +531,7 @@ void refine_pixel(ivec2 px) {
  for(int j=0;j<count;j++){
   vec2 offset=EDGE_TAPS[j],uv=(vec2(px)+.5+offset)/vec2(sz.dst);
   Traced t=trace_sample(uv,vec2(sz.dst),0u,0u,1u,true);
-  if(t.target.w!=ref.target.w)continue;
+  if((t.target.w==0u)!=(ref.target.w==0u))continue;
   if(!subpixel_visibly_supported(t,px,offset,ref,mask))continue;
   kept++;
   direct+=t.direct;
@@ -613,6 +630,77 @@ void main(){
  coverage_mask.data[i]=uvec2(anchor,floatBitsToUint(z));
 }
 """
+# 4 edge-aware à-trous passes in the trace domain. The unfiltered irradiance
+# history remains unbiased by the reconstruction and never feeds back the blur.
+const DIFFUSE := "#version 450\n"+SURFACE_HISTORY+"""
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0,std430) readonly buffer Current {PixelSample sample_data[];} buf;
+layout(set=0,binding=1,std430) readonly buffer Source {uvec2 flux[];} src;
+layout(set=0,binding=2,std430) writeonly buffer Dest {uvec2 flux[];} dst;
+layout(push_constant,std430) uniform K {ivec2 dims;int step_size;int first;} k;
+bool eligible(PixelSample p){
+ return p.position.z!=0u && ((p.target.w>>24)!=0u || p.target.z==1u);
+}
+vec3 signal_at(int idx,PixelSample p){
+ return k.first!=0?indirect_color(p)/bounce_albedo(p):unpack_bounce(src.flux[idx]);
+}
+void save_flux(int idx,vec3 c,float variance){
+ c=clamp(c,vec3(-60000),vec3(60000));
+ dst.flux[idx]=uvec2(packHalf2x16(c.rg),packHalf2x16(vec2(c.b,clamp(variance,0.,60000.))));
+}
+void main(){
+ ivec2 xy=ivec2(gl_GlobalInvocationID.xy);if(any(greaterThanEqual(xy,k.dims)))return;
+ int idx=xy.y*k.dims.x+xy.x;PixelSample p=buf.sample_data[idx];
+ vec3 center=signal_at(idx,p);
+ uint type=p.target.w>>24;
+ bool beyond_lobe=(type==253u && k.step_size>2) || (type==254u && k.step_size>4);
+ if(!eligible(p) || beyond_lobe){save_flux(idx,center,k.first==0?unpackHalf2x16(src.flux[idx].y).y:0.);return;}
+ vec3 sum=vec3(0),n=decode_normal(p.position.w),peak=vec3(0);
+ float total=0.,second=0.,propagated=0.,z=uintBitsToFloat(p.position.x),py=luma(center),peak_y=0.,peak_w=0.;
+ float pv=k.first==0?unpackHalf2x16(src.flux[idx].y).y:0.;
+ int count=0;
+ for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){
+  ivec2 offset=k.step_size*ivec2(x,y),q=xy+offset;
+  if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,k.dims)))continue;
+  int i=q.y*k.dims.x+q.x;PixelSample a=buf.sample_data[i];
+  if(a.position.z!=p.position.z || !same_target(p.target,a.target,.04) || (p.target.w>>24)!=(a.target.w>>24))continue;
+  float n_dot=dot(n,decode_normal(a.position.w));if(n_dot<.91)continue;
+  float err=abs(plane_depth(a,-vec2(offset))-z);
+  if(err>max(2e-6,.003*z))continue;
+  if(k.step_size>=4){
+   ivec2 middle=xy+offset/2;PixelSample m=buf.sample_data[middle.y*k.dims.x+middle.x];
+   if(m.position.z!=p.position.z || !same_target(p.target,m.target,.05))continue;
+  }
+  vec3 c=signal_at(i,a);float cy=luma(c);
+  float w=(x==0?2.:1.)*(y==0?2.:1.)*pow(max(0.,n_dot),16.);
+  float av=k.first==0?unpackHalf2x16(src.flux[i].y).y:0.;
+  // The initial neighborhood estimates variance BEFORE applying a radiometric
+  // gate. A lone cold sample cannot declare itself an edge and freeze the noise.
+  if(k.first==0){
+   float sigma=.006+.12*max(py,cy)+2.5*sqrt(max(pv,av));
+   w*=exp(-abs(cy-py)/sigma);
+  }
+  // Direct light is an edge guide on a traced mirror, never a filtered signal.
+  if(p.target.z==1u){
+   float da=luma(direct_color(a)),dp=luma(direct_color(p));
+   w*=exp(-abs(da-dp)/(.015+.15*max(da,dp)));
+  }
+  sum+=w*c;total+=w;second+=w*cy*cy;propagated+=w*w*av;count++;
+  if(cy>peak_y){peak_y=cy;peak_w=w;peak=c;}
+ }
+ if(total<.001){save_flux(idx,center,pv);return;}
+ if(k.first!=0 && count>=6 && total-peak_w>1.){
+  float other=luma((sum-peak*peak_w)/(total-peak_w));
+  float bound=.04+5.*other;
+  if(peak_y>bound)sum-=peak*peak_w*(1.-max(.25,bound/peak_y));
+ }
+ vec3 avg=sum/total;float v=max(0.,second/total-luma(avg)*luma(avg));
+ // Retain genuine illumination boundaries at coarser strides; do not broaden
+ // a converged, stable (low variance) indirect shadow edge indiscriminately.
+ float mix_in=k.first!=0?1.:clamp(.65+3.5*sqrt(max(pv,0.))/(.04+py),.65,1.);
+ save_flux(idx,mix(center,avg,mix_in),max(propagated/(total*total),v*.32));
+}
+"""
 const COMPOSE := "#version 450\n"+SURFACE_HISTORY+"""
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0,rgba16f) uniform image2D hdr;
@@ -621,6 +709,7 @@ layout(set=0,binding=2) uniform sampler2D depth;
 layout(set=0,binding=3) uniform sampler2D raster_normal;
 layout(set=0,binding=4,std140) uniform Camera {"""+CAMERA_BLOCK+"""} cam;
 layout(set=0,binding=5,std430) readonly buffer EdgeCoverage {uvec4 data[];} edge;
+layout(set=0,binding=6,std430) readonly buffer ReconstructedBounce {uvec2 flux[];} reconstructed;
 layout(push_constant,std430) uniform Dims{ivec2 src;ivec2 dst;ivec4 flags;} sz;
 """+EDGE_GUIDE+"""
 void main() {
@@ -663,7 +752,8 @@ void main() {
   if(!target_match)continue; // never reuse indirect light across reflected objects
   float pen=abs(luma(lit)-lum)/(.025+.24*max(luma(lit),lum));
   float w=exp(-d2*mix(.31,.77,clamp(confidence/14.,0.,1.))-pen);
-  vec3 gi=indirect_color(p);
+  vec3 gi=(sz.flags.w!=0 && ((p.target.w>>24)!=0u || p.target.z==1u))
+   ?unpack_bounce(reconstructed.flux[sz.flags.w!=0?q.y*sz.src.x+q.x:0])*bounce_albedo(p):indirect_color(p);
   indirect+=w*gi;iw+=w;
   float lum_i=luma(gi);
   if(w>.075){

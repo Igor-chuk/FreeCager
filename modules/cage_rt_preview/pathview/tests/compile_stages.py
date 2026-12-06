@@ -49,7 +49,7 @@ def main():
         fn("compile_options_set_target_env",None,p,integer,ctypes.c_uint32)(options,0,(1<<22)|(2<<12))
         compile_stage = fn("compile_into_spv",p,p,text,size,integer,text,text,p)
         shaders = shader_constants()
-        for name,kind in [("COMPUTE_TRACE",2),("MASK",2),("COMPOSE",2),("RAYGEN",14),("ANY_HIT",15),("HIT",16),("MISS",17)]:
+        for name,kind in [("COMPUTE_TRACE",2),("DIFFUSE",2),("MASK",2),("COMPOSE",2),("RAYGEN",14),("ANY_HIT",15),("HIT",16),("MISS",17)]:
             src = shaders[name].encode()
             result = compile_stage(compiler,src,len(src),kind,name.encode(),b"main",options)
             if not result: raise RuntimeError(f"No result: {name}")
