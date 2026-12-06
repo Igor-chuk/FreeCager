@@ -127,6 +127,17 @@ bool cage_box(vec3 lo,vec3 hi,vec3 o,vec3 d,float tmin,float tmax) {
  }
  return true;
 }
+// Compute finite reciprocal direction once per ray, not once per bound.
+// Keep the original scalar path for parallel/subnormal directions. The pad
+// remains conservative (including reciprocal rounding) before triangle tests.
+bool cage_box_finite(vec3 lo,vec3 hi,vec3 o,vec3 inv_d,float tmin,float tmax) {
+ vec3 ta=(lo-o)*inv_d,tb=(hi-o)*inv_d;
+ if(any(isnan(ta))||any(isnan(tb)))return true;
+ vec3 a=min(ta,tb),b=max(ta,tb);
+ a-=abs(clamp(a,vec3(-1e30),vec3(1e30)))*5e-7;
+ b+=abs(clamp(b,vec3(-1e30),vec3(1e30)))*5e-7;
+ return max(tmin,max(a.x,max(a.y,a.z)))<=min(tmax,min(b.x,min(b.y,b.z)));
+}
 bool cage_triangle(vec3 a,vec3 b,vec3 c,vec3 d,float tmin,float tmax,out vec3 hit) {
  int z=0;if(abs(d.y)>abs(d.x))z=1;if(abs(d.z)>abs(d[z]))z=2;
  int x=(z+1)%3,y=(x+1)%3;if(d[z]<0.){int tmp=x;x=y;y=tmp;}
@@ -142,9 +153,12 @@ bool cage_triangle(vec3 a,vec3 b,vec3 c,vec3 d,float tmin,float tmax,out vec3 hi
 void scene_query(vec3 o,vec3 d,float tmin,float tmax,bool is_shadow,bool filtered,uint mask) {
  info=vec4(-1.);
  uvec4 header=tree.data[0];uint i=0u,best_id=0xffffffffu;
+ vec3 inv_d=1./d;
+ bool finite_inv=!any(isinf(inv_d))&&!any(isnan(inv_d));
  while(i<header.x){
   uvec4 lo=tree.data[1u+2u*i],hi=tree.data[2u+2u*i];
-  if(!cage_box(uintBitsToFloat(lo.xyz),uintBitsToFloat(hi.xyz),o,d,tmin,tmax)){i=lo.w;continue;}
+  vec3 bmin=uintBitsToFloat(lo.xyz),bmax=uintBitsToFloat(hi.xyz);
+  if(!(finite_inv ? cage_box_finite(bmin,bmax,o,inv_d,tmin,tmax) : cage_box(bmin,bmax,o,d,tmin,tmax))){i=lo.w;continue;}
   uint count=hi.w>>29u,first=hi.w&0x1fffffffu;
   for(uint j=0u;j<count;j++){
    uint k=header.y+3u*(first+j);uvec4 a=tree.data[k];uint id=a.w;
