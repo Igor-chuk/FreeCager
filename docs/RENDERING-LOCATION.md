@@ -7,7 +7,7 @@ Select the **root of the edited 3D scene → Scene rendering · Ray tracing**. N
 | Root override | What the main viewport requests |
 |---|---|
 | Use project mode | Existing project/player configuration. A legacy authored path node keeps ownership; a second compositor is not added. |
-| Auto | With **three or more actual instanced scenes** in this 3D world, request RT shadows and reflections on a physical Vulkan RT GPU with Forward+. Zero through two do not qualify. Plain nodes, the root itself and other SubViewport worlds do not count. Removing the third instance reverses the decision. |
+| Auto | With **three or more actual instanced scenes** in this 3D world, request RT shadows and reflections on a compatible physical GPU with Forward+. Vulkan RT takes precedence; CAGE GPU Compute is the fallback where the active RenderingDevice supports it. Zero through two do not qualify. Plain nodes, the root itself and other SubViewport worlds do not count. Removing the third instance reverses the decision. |
 | Off | Disable the global pass and suspend local legacy path controllers for this scene. |
 | Scene ray tracing | Request RT for this world even below the threshold. Includes direct meshes on the root and meshes in instanced children. Uses shadow rays for authored shadow-casting lights and one specular reflection bounce. Does not enable diffuse path tracing. |
 | Full path tracing | Explicit full path mode; indirect diffuse lighting costs more. |

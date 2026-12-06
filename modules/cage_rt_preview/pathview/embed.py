@@ -2,6 +2,8 @@
 from pathlib import Path
 import sys
 p=Path(__file__).parent
+sys.path.insert(0,str(p.parent))
+from embed_source import write_embedded
 def inner(s):
  return '\n'.join(('\t'+l if l else '') for l in s.splitlines())+'\n'
 def make():
@@ -12,4 +14,4 @@ def make():
 if __name__=='__main__':
  source=make()
  if len(sys.argv)>1:Path(sys.argv[1]).write_text(source)
- else:(p.parent/'cage_path_view_source.gen.h').write_text('#pragma once\nstatic constexpr char CAGE_PATH_VIEW_SOURCE[] = R"cage('+source+')cage";\n')
+ else:write_embedded(p.parent/'cage_path_view_source.gen.h','CAGE_PATH_VIEW_SOURCE',source)

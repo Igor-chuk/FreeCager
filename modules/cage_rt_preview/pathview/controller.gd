@@ -1,7 +1,7 @@
 extends Node
 ## Opt-in experimental camera pass. Project default is OFF. Rendering never falls back to CPU path tracing.
 const Effect = preload("effect.gd")
-var mode:int=0 # 0 project, 1 disabled, 2 explicit Vulkan (guard still applies).
+var mode:int=0 # 0 project, 1 disabled, 2 explicit RT (runtime GPU selection still applies).
 var max_side:int=0
 var quality:int=1
 var surface_reflections:=true
@@ -41,10 +41,13 @@ func get_status()->Dictionary:
 	if not _effect or not _reason.is_empty():
 		return {"backend":"raster_probe_reflections" if not _fallback.is_empty() else "raster","reason":_reason,"camera_color_composed":false,"scene_meshes":_meshes.size(),"probes":_fallback.size(),"mirrors":_mirrors,"skipped_surfaces":_skipped}
 	var r:Dictionary=_effect.status()
-	if global_scope==3:
-		r["backend"]="software_vulkan_scene_rt" if str(r.get("backend","")).begins_with("software") else "vulkan_scene_rt"
-		r["max_bounces"]=1;r["diffuse_bounces"]=0;r["reason"]="scene_shadow_and_specular_rays"
-	r["skipped_surfaces"]=_skipped;r["skipped_instances"]=_skipped_instances;r["scene_meshes"]=_seen;r["mirrors"]=_mirrors;r["scope"]=global_scope;r["scene_rt_shadows"]=global_scope==3;r["scene_rt_reflections"]=global_scope==3;r["local_lights_budget"]=8;r["water_surfaces"]=_water_count;r["surface_reflections"]="traced" if surface_reflections and not auto_use_probes else ("raster_probe" if not _fallback.is_empty() else "raster")
+	if global_scope==3 and r.get("camera_color_composed",false):
+		var raw_backend:=str(r.get("backend",""))
+		var prefix:="software_" if raw_backend.begins_with("software") else ""
+		r["backend"]=prefix+("cage_compute_scene_rt" if "compute" in raw_backend else "vulkan_scene_rt")
+		r["max_bounces"]=1;r["diffuse_bounces"]=0
+		if str(r.get("reason","")).is_empty():r["reason"]="scene_shadow_and_specular_rays"
+	r["skipped_surfaces"]=_skipped;r["skipped_instances"]=_skipped_instances;r["scene_meshes"]=_seen;r["mirrors"]=_mirrors;r["scope"]=global_scope;r["scene_rt_shadows"]=global_scope==3 and r.get("camera_color_composed",false);r["scene_rt_reflections"]=global_scope==3 and r.get("camera_color_composed",false);r["local_lights_budget"]=8;r["water_surfaces"]=_water_count;r["surface_reflections"]="traced" if surface_reflections and not auto_use_probes else ("raster_probe" if not _fallback.is_empty() else "raster")
 	return r
 func _detach()->void:
 	if is_instance_valid(_pending_camera) and _pending_camera.get_meta("_cage_requested_path",0)==get_instance_id():
@@ -178,7 +181,7 @@ func _update_badge(dt:float)->void:
 	var b:=""
 	if s.get("camera_color_composed",false):
 		b=("Зеркала" if ru else "Mirrors") if global_scope==2 else (("RT-тени и отражения" if ru else "Scene RT shadows and reflections") if global_scope==3 else ("Трассировка путей" if ru else "Scene path tracing"))
-		b+="  ·  Vulkan RT";b+=(" (программный)" if ru else " (software)") if backend.begins_with("software") else ""
+		b+="  ·  "+("CAGE GPU Compute" if "compute" in backend else "Vulkan RT");b+=(" (программный)" if ru else " (software)") if backend.begins_with("software") else ""
 		var dim:Vector2i=s.get("trace_size",Vector2i.ZERO)
 		b+="  ·  %d×%d"%[dim.x,dim.y]
 	else:
@@ -186,7 +189,7 @@ func _update_badge(dt:float)->void:
 		match why:
 			"physical_gpu_not_reported":b+=("  ·  программный/неопознанный адаптер" if ru else "  ·  software or unrecognized adapter")
 			"no_vulkan_rt_pipeline":b+=("  ·  драйвер не предоставляет Vulkan RT" if ru else "  ·  driver has no Vulkan RT")
-			"forward_plus_vulkan_required":b+=("  ·  нужен Forward+ / Vulkan" if ru else "  ·  requires Forward+ / Vulkan")
+			"forward_plus_required":b+=("  ·  нужен Forward+" if ru else "  ·  requires Forward+")
 			"no_geometry_selected","no_supported_triangles":b+=("  ·  нет подходящих поверхностей" if ru else "  ·  no supported surfaces")
 			"waiting_for_camera":b+=("  ·  добавь Camera3D" if ru else "  ·  add a Camera3D")
 			"disabled":b+=("  ·  трассировка выключена" if ru else "  ·  tracing switched off")
@@ -210,15 +213,20 @@ func _process(_delta:float)->void:
 	if (_effect and _camera!=camera) or (is_instance_valid(_pending_camera) and _pending_camera!=camera):_detach()
 	if global_scope:_start_tracking()
 	var rd:=RenderingServer.get_rendering_device()
-	if not rd or RenderingServer.get_current_rendering_method()!="forward_plus" or RenderingServer.get_current_rendering_driver_name()!="vulkan":
-		_probe_fallback(camera,_delta);_reason="forward_plus_vulkan_required";return
+	if not rd or RenderingServer.get_current_rendering_method()!="forward_plus":
+		if _effect:_detach()
+		_probe_fallback(camera,_delta);_reason="forward_plus_required";return
+	var driver:=RenderingServer.get_current_rendering_driver_name()
+	if driver not in ["vulkan","metal","d3d12"]:
+		if _effect:_detach()
+		_probe_fallback(camera,_delta);_reason="unsupported_rendering_driver";return
 	var adapter:=RenderingServer.get_video_adapter_type()
 	var soft:=adapter==RenderingDevice.DEVICE_TYPE_CPU
 	var gpu:=adapter in [RenderingDevice.DEVICE_TYPE_DISCRETE_GPU,RenderingDevice.DEVICE_TYPE_INTEGRATED_GPU]
 	if not gpu and not (soft and "--allow-software-lab" in OS.get_cmdline_user_args()):
 		_probe_fallback(camera,_delta);_reason="physical_gpu_not_reported";return
-	if not rd.has_feature(RenderingDevice.SUPPORTS_RAYTRACING_PIPELINE) or not rd.has_feature(RenderingDevice.SUPPORTS_BUFFER_DEVICE_ADDRESS):
-		_probe_fallback(camera,_delta);_reason="no_vulkan_rt_pipeline";return
+	var prefer_vulkan_rt:=driver=="vulkan" and rd.has_feature(RenderingDevice.SUPPORTS_RAYTRACING_PIPELINE) and rd.has_feature(RenderingDevice.SUPPORTS_BUFFER_DEVICE_ADDRESS)
+	if "--cage-force-compute-rt" in OS.get_cmdline_user_args():prefer_vulkan_rt=false
 	if auto_use_probes and global_scope==2:
 		if _effect:_detach()
 		_probe_fallback(camera,_delta);_reason="auto_frame_budget";return
@@ -333,7 +341,7 @@ func _process(_delta:float)->void:
 			var cone_exp:float=1./maxf(.0001,l.spot_angle_attenuation) if l is SpotLight3D else 1.
 			locals.append_array(PackedFloat32Array([lp.x,lp.y,lp.z,radius,lc.r,lc.g,lc.b,att,dir.x,dir.y,dir.z,cone,
 				cone_exp,shadow,receivers,casters,l.light_specular*2.0,l.distance_fade_begin,l.distance_fade_shadow,l.distance_fade_length if l.distance_fade_enabled else 0.]))
-	_effect.commit({"on":true,"mirrors_only":global_scope==2,"scene_rt":global_scope==3,"mirror_on":surface_reflections and not auto_use_probes,"gen":_generation,"vertices":_vertices,"colors":_colors,"normals":_normals,"texels":_texels,"local_lights":locals,"water":water,"sun":sun,"sun_color":sc,"sun_energy":power,"sun_params":sun_params,"emission_exposure":exposure,"sky":sky,"ground":ground,"ambient":ambient,"max_side":max_side,"quality":quality,"far_z":camera.far,"software":soft,"special_geometry":_special_geometry,
+	_effect.commit({"on":true,"prefer_vulkan_rt":prefer_vulkan_rt,"mirrors_only":global_scope==2,"scene_rt":global_scope==3,"mirror_on":surface_reflections and not auto_use_probes,"gen":_generation,"vertices":_vertices,"colors":_colors,"normals":_normals,"texels":_texels,"local_lights":locals,"water":water,"sun":sun,"sun_color":sc,"sun_energy":power,"sun_params":sun_params,"emission_exposure":exposure,"sky":sky,"ground":ground,"ambient":ambient,"max_side":max_side,"quality":quality,"far_z":camera.far,"software":soft,"special_geometry":_special_geometry,
 		"edge_aa":ProjectSettings.get_setting("rendering/cage/studio/trace_edge_aa",true)})
 
 # Bounded atlas: never read a runtime ViewportTexture or GPU-only procedural texture;

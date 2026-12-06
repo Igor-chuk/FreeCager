@@ -24,6 +24,7 @@ public:
  int effective_mode() const;int trace_side() const;bool uses_project_quality() const { return quality < 0; } bool mirrors_requested() const;bool is_hardware_capable() const;
  bool use_probe_fallback() const { return get_reflections_policy()==AUTO && !auto_rt; }
  bool save_user_settings();bool load_user_settings();void use_project_defaults();Dictionary get_status() const;
+ PackedByteArray build_compute_bvh(const PackedFloat32Array &p_vertices) const;
  void show_menu();void tick();
 };
 VARIANT_ENUM_CAST(CageGraphicsSettings::Policy);

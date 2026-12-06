@@ -1,523 +1,1042 @@
 #pragma once
-static constexpr char CAGE_PLANAR_SOURCE[] = R"cage(extends Node
-## Opt-in bounded Forward+ effect for one camera, one unshaded XY QuadMesh.
-class Effect extends CompositorEffect:
-	# Explicitly opt-in, single-view opaque planar mirror on the main RenderingDevice.
-	# No viewport color/depth readback, local RD, submit() or sync() in the frame path.
-	class S extends RefCounted:
-
-		const COMMON := """
-		layout(set=0,binding=3,std140) uniform Scene {
-		 mat4 clipToWorld;
-		 mat4 worldToClip;
-		 mat4 worldToMirror;
-		 vec4 mirrorNormal;  // xyz
-		 vec4 coverage;      // half width, half height, reflectance, max distance
-		 vec4 options;       // queue capacity, RT enabled, plane error, ray budget
-		 vec4 rect;          // conservative inclusive min, exclusive max pixel
-		} sc;
-		// Only the pixel index is needed. Each pixel is admitted at most once and
-		// world position and direction are reconstructed from the same immutable depth.
-		layout(set=0,binding=4,std430) buffer Queue { uint pixel[]; } q;
-		layout(set=0,binding=5,std430) buffer Counters { uint receiver,ssr,miss,traced,hit,overflow,unused0,unused1; } c;
-		layout(set=0,binding=6,std430) buffer Result { vec4 shade[]; } result;
-		vec3 unproject(vec2 uv, float d){
-		 vec4 v=sc.clipToWorld*vec4(uv*2.-1.,d,1.); return v.xyz/v.w;
-		}
-		vec3 reflected_direction(vec2 uv){
-		 vec3 inc=normalize(unproject(uv,.10)-unproject(uv,.99));
-		 return reflect(inc,sc.mirrorNormal.xyz);
-		}
-		"""
-		const CLASSIFY := """#version 450
-		layout(local_size_x=8,local_size_y=8) in;
-		layout(set=0,binding=0) uniform sampler2D hdr;
-		layout(set=0,binding=1) uniform sampler2D depth;
-		""" + COMMON + """
-		bool plane(vec3 w){
-		 vec3 v=(sc.worldToMirror*vec4(w,1.)).xyz;
-		 return abs(v.z)<sc.options.z && all(lessThanEqual(abs(v.xy),sc.coverage.xy+0.001));
-		}
-		bool project_uv(vec3 w,out vec2 uv,out float z){
-		 vec4 v=sc.worldToClip*vec4(w,1.); if(v.w<=0.)return false;
-		 uv=v.xy/v.w*.5+.5;z=v.z/v.w;return z>0. && z<=1.;
-		}
-		bool screen_hit(vec3 w,vec3 dir,vec2 origin_uv,ivec2 dims,out vec3 color){
-		 vec2 guess;float gz;
-		 if(!project_uv(w+.10*dir,guess,gz))return false;
-		 float dp=length((guess-origin_uv)*vec2(dims))/.10;
-		 if(dp<.02)return false;
-		 float stride=clamp(.85/dp,.008,.45), prev=-1e6;
-		 ivec2 last=ivec2(-999);
-		 for(int j=2;j<144;j++){
-		   float t=float(j)*stride;if(t>sc.coverage.w)break;
-		   vec3 pred=w+t*dir;vec2 uv;float z;
-		   if(!project_uv(pred,uv,z))return false;
-		   ivec2 px=ivec2(floor(uv*vec2(dims)));
-		   if(any(lessThan(px,ivec2(2)))||any(greaterThanEqual(px,dims-2)))return false;
-		   if(all(equal(last,px)))continue;last=px;
-		   float dz=texelFetch(depth,px,0).x;if(dz<=.000001){prev=-1e6;continue;}
-		   vec2 center=(vec2(px)+.5)/vec2(dims);
-		   vec3 vis=unproject(center,dz);if(plane(vis)){prev=-1e6;continue;}
-		   vec3 near_w=unproject(center,.99), far_w=unproject(center,.1);
-		   vec3 camera_ray=normalize(far_w-near_w);
-		   float gap=dot(pred-vis,camera_ray);
-		   if(prev<=0. && prev> -max(.10,3.*stride) && gap>=0. && gap<max(.045,1.7*stride)){
-		      bool safe=true;
-		      for(int k=0;k<4;k++){
-		        ivec2 p=px+ivec2(k==0?1:(k==1?-1:0),k==2?1:(k==3?-1:0));
-		        float n=texelFetch(depth,p,0).x;
-		        vec3 nw=unproject((vec2(p)+.5)/vec2(dims),max(n,.000001));
-		        if(n<=.000001||abs(dot(nw-vis,camera_ray))>max(.070,2.0*stride)){safe=false;break;}
-		      }
-		      if(safe){color=texelFetch(hdr,px,0).rgb;return true;}
-		   }
-		   prev=gap;
-		 }
-		 return false;
-		}
-		void main(){
-		 ivec2 px=ivec2(gl_GlobalInvocationID.xy)+ivec2(sc.rect.xy), size=textureSize(depth,0);
-		 if(any(greaterThanEqual(px,ivec2(sc.rect.zw))))return;
-		 uint id=uint(px.y*size.x+px.x);
-		 result.shade[id]=vec4(0);
-		 float dz=texelFetch(depth,px,0).r;if(dz<=0.)return;
-		 vec2 uv=(vec2(px)+.5)/vec2(size);
-		 vec3 w=unproject(uv,dz);if(!plane(w))return;
-		 atomicAdd(c.receiver,1);
-		 vec3 dir=reflected_direction(uv);
-		 vec3 val;if(screen_hit(w,dir,uv,size,val)){
-		   result.shade[id]=vec4(val,sc.coverage.z);
-		   atomicAdd(c.ssr,1);return;
-		 }
-		 uint k=atomicAdd(c.miss,1); if(sc.options.y<.5)return;
-		 if(k>=uint(sc.options.x)){atomicAdd(c.overflow,1);return;}
-		 q.pixel[k]=id;
-		}
-		"""
-		const RT_HEADER := "#version 460\n#extension GL_EXT_ray_tracing : require\n"
-		const RAYGEN := RT_HEADER + """
-		layout(set=0,binding=0) uniform accelerationStructureEXT scene;
-		layout(set=0,binding=1,std430) readonly buffer Colors { vec4 material[]; } colors;
-		layout(set=0,binding=2) uniform sampler2D depth;
-		""" + COMMON + """
-		layout(location=0) rayPayloadEXT int prim;
-		void main(){
-		 uvec2 size=uvec2(textureSize(depth,0));
-		 uint count=min(c.miss,uint(sc.options.x));
-		 // The queue can contain a whole viewport; the dispatch stays bounded.
-		 for(uint k=gl_LaunchIDEXT.x;k<count;k+=gl_LaunchSizeEXT.x){
-		   uint id=q.pixel[k];
-		   uvec2 px=uvec2(id%size.x,id/size.x);
-		   float dz=texelFetch(depth,ivec2(px),0).r;
-		   vec2 uv=(vec2(px)+.5)/vec2(size);
-		   vec3 w=unproject(uv,dz), dir=reflected_direction(uv);
-		   atomicAdd(c.traced,1);
-		   prim=-1;
-		   traceRayEXT(scene,gl_RayFlagsOpaqueEXT,255,0,0,0,w+.003*dir,.003,dir,sc.coverage.w,0);
-		   if(prim>=0){result.shade[id]=vec4(colors.material[prim].rgb,sc.coverage.z);atomicAdd(c.hit,1);}
-		 }
-		}
-		"""
-		const MISS := RT_HEADER+"layout(location=0) rayPayloadInEXT int prim; void main(){prim=-1;}"
-		const HIT := RT_HEADER+"layout(location=0) rayPayloadInEXT int prim; void main(){prim=gl_PrimitiveID;}"
-		const COMPOSE := """#version 450
-		layout(local_size_x=8,local_size_y=8) in;
-		layout(set=0,binding=0,rgba16f) uniform image2D hdr;
-		layout(set=0,binding=1,std430) readonly buffer Result { vec4 shade[]; } result;
-		layout(push_constant,std430) uniform Bounds { ivec4 rect; } crop;
-		void main(){
-		 ivec2 p=ivec2(gl_GlobalInvocationID.xy)+crop.rect.xy,s=imageSize(hdr);
-		 if(any(greaterThanEqual(p,crop.rect.zw)))return;
-		 vec4 a=result.shade[p.y*s.x+p.x];if(a.a<=0.)return;
-		 vec4 orig=imageLoad(hdr,p);imageStore(hdr,p,vec4(mix(orig.rgb,a.rgb,a.a),orig.a));
-		}
-		"""
-
-	const MAX_WALKERS := 16384
-	const MAX_PIXELS := 2100000
-	var _lock := Mutex.new()
-	var _state := {}
-	var _status := {"backend":"off","reason":"not_configured","receiver":0,"ssr":0,"miss":0,"traced":0,"hit":0,"overflow":0}
-	var _rd: RenderingDevice
-	var _global: Dictionary = {}
-	var _scene: Dictionary = {}
-	var _result := RID()
-	var _queue := RID()
-	var _dims := Vector2i.ZERO
-	var _generation := -1
-	var _counter := 0
-	var _dead := false
-
-	func _init()->void:
-		effect_callback_type=EFFECT_CALLBACK_TYPE_POST_SKY
-		access_resolved_color=true
-		access_resolved_depth=true
-
-	func commit(state:Dictionary)->void:
-		_lock.lock()
-		_state=state
-		_lock.unlock()
-
-	func status()->Dictionary:
-		_lock.lock()
-		var v:=_status.duplicate()
-		_lock.unlock()
-		return v
-
-	func _note(v:Dictionary)->void:
-		_lock.lock()
-		_status=v
-		_lock.unlock()
-
-	func _keep(d:Dictionary,key:String,rid:RID)->RID:
-		if rid.is_valid(): d[key]=rid
-		return rid
-
-	func _free(d:Dictionary)->void:
-		var ks:=d.keys()
-		ks.reverse()
-		for k in ks:
-			var rid:RID=d[k]
-			if rid.is_valid():_rd.free_rid(rid)
-		d.clear()
-
-	func dispose()->void:
-		enabled=false
-		RenderingServer.call_on_render_thread(_dispose_gpu)
-
-	func _dispose_gpu()->void:
-		_dead=true
-		if _rd:
-			_free(_scene)
-			if _result.is_valid(): _rd.free_rid(_result)
-			_result=RID()
-			if _queue.is_valid(): _rd.free_rid(_queue)
-			_queue=RID()
-			_free(_global)
-
-	func _uniform(kind:int,slot:int,items:Array)->RDUniform:
-		var u:=RDUniform.new()
-		u.uniform_type=kind;u.binding=slot
-		for item in items:u.add_id(item)
-		return u
-
-	func _compute(source:String,name:String)->RID:
-		var sh:=RDShaderSource.new();sh.source_compute=source
-		var c:=_rd.shader_compile_spirv_from_source(sh)
-		var err:=c.get_stage_compile_error(RenderingDevice.SHADER_STAGE_COMPUTE)
-		if not err.is_empty():
-			push_error("Live mirror "+name+": "+err);return RID()
-		var shader:=_keep(_global,name,_rd.shader_create_from_spirv(c))
-		if not shader.is_valid():return RID()
-		return _keep(_global,name+"_pipe",_rd.compute_pipeline_create(shader))
-
-	func _prepare()->bool:
-		if _global.has("compose_pipe"):return true
-		if not _global.is_empty():return false
-		if not _compute(S.CLASSIFY,"classify").is_valid() or not _compute(S.COMPOSE,"compose").is_valid():return false
-		_keep(_global,"sampler",_rd.sampler_create(RDSamplerState.new()))
-		_keep(_global,"ubo",_rd.uniform_buffer_create(256))
-		_keep(_global,"counts",_rd.storage_buffer_create(32))
-		return _global.has_all(["sampler","ubo","counts"])
-
-	func _rt_pipeline()->bool:
-		if _global.has("rt_pipe"):return true
-		if _global.has("rt_shader"):return false
-		var sh:=RDShaderSource.new()
-		sh.source_raygen=S.RAYGEN;sh.source_miss=S.MISS;sh.source_closest_hit=S.HIT
-		var c:=_rd.shader_compile_spirv_from_source(sh)
-		for stage in [RenderingDevice.SHADER_STAGE_RAYGEN,RenderingDevice.SHADER_STAGE_MISS,RenderingDevice.SHADER_STAGE_CLOSEST_HIT]:
-			if not c.get_stage_compile_error(stage).is_empty():
-				push_error("Live mirror RT: "+c.get_stage_compile_error(stage));return false
-		var shader:=_keep(_global,"rt_shader",_rd.shader_create_from_spirv(c))
-		if not shader.is_valid():return false
-		var st:=RDPipelineShader.new();st.shader=shader
-		var group:=RDHitGroup.new();group.closest_hit_shader=st
-		var pipe:=_keep(_global,"rt_pipe",_rd.raytracing_pipeline_create([st],[st],[group],1))
-		return pipe.is_valid()
-
-	func _geometry(data:Dictionary)->bool:
-		if _generation==int(data.gen):return _scene.has("tlas") and _scene.has("colors")
-		_generation=data.gen
-		_free(_scene)
-		var v:PackedFloat32Array=data.vertices
-		var color:PackedFloat32Array=data.colors
-		if v.is_empty() or v.size()%9!=0 or color.size()!=int(v.size()/9.0)*4:return false
-		var vb:=_keep(_scene,"vb",_rd.vertex_buffer_create(v.size()*4,v.to_byte_array(),RenderingDevice.BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT))
-		if not vb.is_valid():return false
-		var geom:=RDAccelerationStructureGeometry.new();geom.vertex_count=int(v.size()/3.0);geom.vertex_stride=12
-		geom.vertex_format=RenderingDevice.DATA_FORMAT_R32G32B32_SFLOAT;geom.vertex_buffer=vb;geom.flags=RenderingDevice.ACCELERATION_STRUCTURE_GEOMETRY_OPAQUE_BIT
-		var blas:=_keep(_scene,"blas",_rd.blas_create([geom],0))
-		if not blas.is_valid() or _rd.blas_build(blas)!=OK:return false
-		var sbt:=_keep(_scene,"sbt",_rd.hit_sbt_create(_global.rt_pipe,1))
-		if not sbt.is_valid():return false
-		var slot:=_rd.hit_sbt_range_alloc(sbt,1)
-		if slot==0 or _rd.hit_sbt_range_update(sbt,slot,0,[0])!=OK:return false
-		var tlas:=_keep(_scene,"tlas",_rd.tlas_create(1,0))
-		if not tlas.is_valid():return false
-		var ins:=RDAccelerationStructureInstance.new();ins.blas=blas;ins.hit_sbt_range=slot
-		if _rd.tlas_build(tlas,[ins])!=OK:return false
-		return _keep(_scene,"colors",_rd.storage_buffer_create(color.size()*4,color.to_byte_array())).is_valid()
-
-	func _matrix(dst:PackedFloat32Array,p:Projection)->void:
-		for col in [p.x,p.y,p.z,p.w]:
-			dst.append_array(PackedFloat32Array([col.x,col.y,col.z,col.w]))
-
-	# Bound the tolerant XY receiver in the same projection as the shader. Project
-	# all corners of the entire accepted prism, not merely the nominal flat quad;
-	# if any corner crosses the camera plane, fall back to the full viewport.
-	# For a linear transform and w>0, the extrema of x/w and y/w are at corners.
-	# Expand by two pixels to cover CPU/GPU roundoff and unclipped boundary pixels.
-	func _matrix_inf_max(p:Projection)->float:
-		var m:=0.0
-		for col:Vector4 in [p.x,p.y,p.z,p.w]:
-			m=maxf(m,maxf(maxf(absf(col.x),absf(col.y)),maxf(absf(col.z),absf(col.w))))
-		return m
-
-	func _receiver_rect(proj:Projection,proj_inv:Projection,mv:Transform3D,extent:Vector2,size:Vector2i)->Rect2i:
-		var full:=Rect2i(Vector2i.ZERO,size)
-		var axes:=Vector3(mv.basis.x.length(),mv.basis.y.length(),mv.basis.z.length())
-		if not mv.is_finite() or mv.origin.length_squared()>1000.0*1000.0 or axes[axes.min_axis_index()]<.05 or axes[axes.max_axis_index()]>20.0:
-			return full
-		if absf(mv.basis.determinant())<.7*axes.x*axes.y*axes.z:
-			return full
-		var conditioning:=_matrix_inf_max(proj)*_matrix_inf_max(proj_inv)
-		if not is_finite(conditioning) or conditioning>2000.0:
-			return full
-		var minimum:=Vector2(INF,INF)
-		var maximum:=Vector2(-INF,-INF)
-		for i in 8:
-			var p:=Vector3((extent.x+.001)*(-1 if i&1 else 1),(extent.y+.001)*(-1 if i&2 else 1),.005*(-1 if i&4 else 1))
-			var world:=mv*p
-			var clip:=proj*Vector4(world.x,world.y,world.z,1.0)
-			if not clip.is_finite() or clip.w<.05:return full
-			var screen:=(Vector2(clip.x,clip.y)/clip.w*.5+Vector2(.5,.5))*Vector2(size)
-			minimum=minimum.min(screen)
-			maximum=maximum.max(screen)
-		minimum=minimum.clamp(Vector2(-2,-2),Vector2(size)+Vector2(2,2))
-		maximum=maximum.clamp(Vector2(-2,-2),Vector2(size)+Vector2(2,2))
-		var low:=(Vector2i(minimum.floor())-Vector2i(2,2)).clamp(Vector2i.ZERO,size)
-		var high:=(Vector2i(maximum.ceil())+Vector2i(2,2)).clamp(Vector2i.ZERO,size)
-		return Rect2i(low,high-low)
-
-	func _compute_run(pipe:RID,bind:RID,size:Vector2i,push:=PackedByteArray())->void:
-		var l:=_rd.compute_list_begin()
-		_rd.compute_list_bind_compute_pipeline(l,pipe);_rd.compute_list_bind_uniform_set(l,bind,0)
-		if not push.is_empty():_rd.compute_list_set_push_constant(l,push,push.size())
-		_rd.compute_list_dispatch(l,ceili(size.x/8.0),ceili(size.y/8.0),1);_rd.compute_list_end()
-
-	func _render_callback(_kind:int,data:RenderData)->void:
-		if _dead:return
-		_lock.lock()
-		var state:=_state
-		_lock.unlock()
-		if state.is_empty() or state.mode=="off":return
-		_rd=RenderingServer.get_rendering_device()
-		var b:=data.get_render_scene_buffers() as RenderSceneBuffersRD
-		if not _rd or not b or b.get_view_count()!=1:
-			_note({"backend":"raster","reason":"single_view_forward_plus_required"});return
-		var size:=b.get_internal_size()
-		if size.x<2 or size.y<2 or size.x*size.y>MAX_PIXELS:
-			_note({"backend":"raster","reason":"size_out_of_bounds"});return
-		var color:=b.get_color_layer(0);var depth:=b.get_depth_layer(0)
-		if not color.is_valid() or not depth.is_valid():return
-		var fmt:=_rd.texture_get_format(color)
-		if fmt.format!=RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT or not (fmt.usage_bits&RenderingDevice.TEXTURE_USAGE_STORAGE_BIT):
-			_note({"backend":"raster","reason":"unsupported_color_format_or_storage"});return
-		if not _prepare():
-			_note({"backend":"raster","reason":"compute_pipeline_unavailable"});return
-		var pixels:=size.x*size.y
-		var walkers:=mini(MAX_WALKERS,pixels)
-		if _dims!=size or not _result.is_valid() or not _queue.is_valid():
-			var buf:=_rd.storage_buffer_create(pixels*16)
-			var queue:=_rd.storage_buffer_create(pixels*4)
-			if not buf.is_valid() or not queue.is_valid():
-				if buf.is_valid():_rd.free_rid(buf)
-				if queue.is_valid():_rd.free_rid(queue)
-				_note({"backend":"raster","reason":"buffer_allocation_failed"});return
-			if _result.is_valid():_rd.free_rid(_result)
-			if _queue.is_valid():_rd.free_rid(_queue)
-			_dims=size;_result=buf;_queue=queue
-		var sd:=data.get_render_scene_data()
-		var proj:=sd.get_cam_projection()*Projection(sd.get_cam_transform().affine_inverse())
-		var mv:Transform3D=state.mirror
-		var n:=mv.basis.x.cross(mv.basis.y).normalized()
-		var proj_inv:=proj.inverse()
-		var crop:=_receiver_rect(proj,proj_inv,mv,state.extent,size)
-		if not crop.has_area():
-			_note({"backend":"raster","reason":"receiver_outside_view","receiver":0,"ssr":0,"miss":0,"traced":0,"hit":0,"overflow":0});return
-		walkers=mini(walkers,crop.get_area())
-		var rt:bool=state.mode=="hybrid" and state.rt_allowed and _rd.has_feature(RenderingDevice.SUPPORTS_RAYTRACING_PIPELINE) and _rd.has_feature(RenderingDevice.SUPPORTS_BUFFER_DEVICE_ADDRESS)
-		if rt:rt=_rt_pipeline() and _geometry(state)
-		var args:=PackedFloat32Array()
-		_matrix(args,proj_inv);_matrix(args,proj);_matrix(args,Projection(mv.affine_inverse()))
-		args.append_array(PackedFloat32Array([n.x,n.y,n.z,0, state.extent.x,state.extent.y,state.mix,48, pixels,int(rt),.005,0,crop.position.x,crop.position.y,crop.end.x,crop.end.y]))
-		var base:Array[RDUniform]=[
-			_uniform(RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER,3,[_global.ubo]),
-			_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,4,[_queue]),
-			_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,5,[_global.counts]),
-			_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,6,[_result])]
-		var u:Array[RDUniform]=base.duplicate()
-		u.append(_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE,0,[_global.sampler,color]))
-		u.append(_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE,1,[_global.sampler,depth]))
-		var a:=UniformSetCacheRD.get_cache(_global.classify,0,u)
-		var out:Array[RDUniform]=[_uniform(RenderingDevice.UNIFORM_TYPE_IMAGE,0,[color]),_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,1,[_result])]
-		var c:=UniformSetCacheRD.get_cache(_global.compose,0,out)
-		if not a.is_valid() or not c.is_valid():return
-		var r:=RID()
-		if rt:
-			var ru:Array[RDUniform]=base.duplicate()
-			ru.append(_uniform(RenderingDevice.UNIFORM_TYPE_ACCELERATION_STRUCTURE,0,[_scene.tlas]))
-			ru.append(_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,1,[_scene.colors]))
-			ru.append(_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE,2,[_global.sampler,depth]))
-			r=UniformSetCacheRD.get_cache(_global.rt_shader,0,ru)
-			if not r.is_valid():
-				rt=false;args[57]=0.0
-		_rd.buffer_update(_global.ubo,0,256,args.to_byte_array())
-		_rd.buffer_clear(_global.counts,0,32)
-		_compute_run(_global.classify_pipe,a,crop.size)
-		if rt:
-			var l:=_rd.raytracing_list_begin()
-			if l>=0:
-				_rd.raytracing_list_bind_raytracing_pipeline(l,_global.rt_pipe)
-				_rd.raytracing_list_bind_uniform_set(l,r,0)
-				_rd.raytracing_list_trace_rays(l,0,_scene.sbt,walkers,1,1)
-				_rd.raytracing_list_end()
-			else:rt=false
-		_compute_run(_global.compose_pipe,c,crop.size,PackedInt32Array([crop.position.x,crop.position.y,crop.end.x,crop.end.y]).to_byte_array())
-		_counter+=1
-		if _counter%8==1 or state.debug_every_frame:
-			var backend:String=("ssr+software_vulkan_rt" if state.software else "ssr+vulkan_rt") if rt else "ssr"
-			var reason:String="bounded_same_device_rt" if rt else ("ssr_only" if state.mode=="ssr" else "rt_unavailable_or_disallowed")
-			var result:=_rd.buffer_get_data_async(_global.counts,_on_counts.bind(_counter,backend,reason,size,state.mode,state.gen,walkers if rt else 0,crop))
-			if result!=OK:_note({"backend":backend,"reason":"telemetry_unavailable"})
-
-	func _on_counts(bytes:PackedByteArray,frame:int,backend:String,reason:String,size:Vector2i,mode:String,gen:int,walkers:int,crop:Rect2i)->void:
-		if bytes.size()!=32:return
-		_lock.lock()
-		if _state.get("mode","off")==mode and _state.get("gen",-1)==gen and frame>=int(_status.get("frame",0)):
-			_status={"backend":backend,"reason":reason,"frame":frame,"receiver":bytes.decode_u32(0),"ssr":bytes.decode_u32(4),"miss":bytes.decode_u32(8),"traced":bytes.decode_u32(12),"hit":bytes.decode_u32(16),"overflow":bytes.decode_u32(20),"size":size,"capacity":size.x*size.y,"pixels_scanned":crop.get_area(),"compute_threads_per_pass":ceili(crop.size.x/8.0)*ceili(crop.size.y/8.0)*64,"raygen_invocations":walkers,"queue_bytes":size.x*size.y*4,"single_view":true,"live_viewport":true}
-		_lock.unlock()
-
-var reflectance := 0.88
-var debug_every_frame := false
-var _camera:Camera3D
-var _mirror:MeshInstance3D
-var _targets:Array=[]
-var _mode := "off"
-var _effect:CompositorEffect
-var _prior:Compositor
-var _composite:Compositor
-var _version:=0
-var _signature := []
-var _vertices:=PackedFloat32Array()
-var _colors:=PackedFloat32Array()
-var _unavailable := ""
-
-func configure(camera: Camera3D, mirror: MeshInstance3D, static_opaque_targets: Array, mode:String="hybrid")->bool:
-	detach()
-	_unavailable=""
-	if not is_instance_valid(camera) or not is_instance_valid(mirror) or not (mirror.mesh is QuadMesh):
-		_unavailable="explicit_camera_and_xy_quad_required";return false
-	if RenderingServer.get_rendering_device()==null or RenderingServer.get_current_rendering_method()!="forward_plus":
-		_unavailable="forward_plus_required";return false
-	if absf(mirror.global_transform.basis.determinant())<.000001:
-		_unavailable="singular_mirror";return false
-	_camera=camera;_mirror=mirror
-	for target in static_opaque_targets:
-		if target!=mirror and is_instance_valid(target) and target is MeshInstance3D and _targets.size()<256:
-			_targets.append(weakref(target))
-	_prior=camera.compositor
-	_composite=Compositor.new()
-	var fx:Array[CompositorEffect]=[]
-	if _prior:
-		fx.assign(_prior.compositor_effects)
-	else:
-		for node in get_tree().root.find_children("*","WorldEnvironment",true,false):
-			if node is WorldEnvironment and node.get_viewport().find_world_3d()==camera.get_world_3d() and node.compositor:
-				fx.assign(node.compositor.compositor_effects);break
-	_effect=Effect.new()
-	fx.append(_effect)
-	_composite.compositor_effects=fx
-	_camera.compositor=_composite
-	return set_mode(mode)
-
-func set_mode(mode:String)->bool:
-	if mode not in ["off","ssr","hybrid"]:return false
-	_mode=mode
-	if _effect:
-		_effect.enabled=mode!="off"
-		_publish()
-	return true
-
-func get_status()->Dictionary:
-	if not _unavailable.is_empty():return {"backend":"raster","reason":_unavailable,"traced":0}
-	if _mode=="off" or not _effect:return {"backend":"off","reason":"disabled","traced":0}
-	return _effect.status()
-
-func detach()->void:
-	if is_instance_valid(_camera) and _camera.compositor==_composite:_camera.compositor=_prior
-	if _effect:_effect.dispose()
-	_effect=null;_composite=null;_prior=null;_camera=null;_mirror=null;_targets.clear();_signature.clear()
-	_mode="off"
-
-func _exit_tree()->void:
-	detach()
-
-func _process(_delta:float)->void:
-	if not _effect or _mode=="off":return
-	if not is_instance_valid(_camera) or not is_instance_valid(_mirror) or not _mirror.is_inside_tree() or not (_mirror.mesh is QuadMesh):
-		detach();_unavailable="receiver_removed";return
-	_publish()
-
-func _publish()->void:
-	if not _effect:return
-	if _mode=="off":
-		_effect.commit({"mode":"off"});return
-	var valid:Array[MeshInstance3D]=[]
-	var sig: Array=[]
-	for weak in _targets:
-		var t:MeshInstance3D=weak.get_ref()
-		if not t or not t.is_inside_tree() or not t.is_visible_in_tree() or (t.layers&_camera.cull_mask)==0 or not t.mesh or t.skin:continue
-		if not (t.mesh is ArrayMesh or t.mesh is BoxMesh):continue
-		if t.mesh is ArrayMesh and (t.mesh as ArrayMesh).get_blend_shape_count()>0:continue
-		sig.append(t.get_instance_id());sig.append(t.global_transform);sig.append(t.mesh.get_rid())
-		for j in range(t.mesh.get_surface_count()):
-			var mat:=t.get_active_material(j) as StandardMaterial3D
-			sig.append(mat.get_instance_id() if mat else 0)
-			if mat:sig.append(mat.albedo_color);sig.append(mat.transparency);sig.append(mat.albedo_texture);sig.append(mat.shading_mode)
-		valid.append(t)
-	if sig!=_signature:
-		_signature=sig
-		_snapshot(valid)
-		_version+=1
-	var type:=RenderingServer.get_video_adapter_type()
-	var software:=type==RenderingDevice.DEVICE_TYPE_CPU
-	var gpu:=type in [RenderingDevice.DEVICE_TYPE_DISCRETE_GPU,RenderingDevice.DEVICE_TYPE_INTEGRATED_GPU]
-	var allowed:bool=RenderingServer.get_current_rendering_driver_name()=="vulkan" and (gpu or (software and "--allow-software-lab" in OS.get_cmdline_user_args()))
-	var mode:=_mode if _mirror.is_visible_in_tree() and (_mirror.layers&_camera.cull_mask)!=0 and absf(_mirror.global_transform.basis.determinant())>.000001 else "off"
-	_effect.commit({"mode":mode,"gen":_version,"vertices":_vertices,"colors":_colors,"rt_allowed":allowed,"software":software,"mirror":_mirror.global_transform,"extent":(_mirror.mesh as QuadMesh).size*.5,"mix":clampf(reflectance,0.0,1.0),"debug_every_frame":debug_every_frame})
-
-func _snapshot(surfaces:Array[MeshInstance3D])->void:
-	_vertices=PackedFloat32Array();_colors=PackedFloat32Array()
-	for node in surfaces:
-		for s in range(node.mesh.get_surface_count()):
-			var mat:=node.get_active_material(s) as StandardMaterial3D
-			if not mat or mat.transparency!=BaseMaterial3D.TRANSPARENCY_DISABLED or mat.albedo_texture:continue
-			if node.mesh is ArrayMesh and (node.mesh as ArrayMesh).surface_get_primitive_type(s)!=Mesh.PRIMITIVE_TRIANGLES:continue
-			var a:=node.mesh.surface_get_arrays(s)
-			if a.size()!=Mesh.ARRAY_MAX:continue
-			var vv:PackedVector3Array=a[Mesh.ARRAY_VERTEX];var ii:PackedInt32Array=a[Mesh.ARRAY_INDEX]
-			var count:=ii.size() if not ii.is_empty() else vv.size()
-			if count%3!=0 or count+_vertices.size()/3.0>3*32768:
-				_vertices.clear();_colors.clear();return
-			var value:=mat.albedo_color.srgb_to_linear()
-			for i in range(count):
-				var index:=i if ii.is_empty() else ii[i]
-				if index<0 or index>=vv.size():
-					_vertices.clear();_colors.clear();return
-				var v:=node.global_transform*vv[index]
-				_vertices.append_array(PackedFloat32Array([v.x,v.y,v.z]))
-				if i%3==0:_colors.append_array(PackedFloat32Array([value.r,value.g,value.b,1]))
-)cage";
+static constexpr char CAGE_PLANAR_SOURCE[] = {
+    101, 120, 116, 101, 110, 100, 115, 32, 78, 111, 100, 101, 10, 35, 35, 32, 79, 112, 116, 45, 105, 110, 32, 98,
+    111, 117, 110, 100, 101, 100, 32, 70, 111, 114, 119, 97, 114, 100, 43, 32, 101, 102, 102, 101, 99, 116, 32, 102,
+    111, 114, 32, 111, 110, 101, 32, 99, 97, 109, 101, 114, 97, 44, 32, 111, 110, 101, 32, 117, 110, 115, 104, 97,
+    100, 101, 100, 32, 88, 89, 32, 81, 117, 97, 100, 77, 101, 115, 104, 46, 10, 99, 108, 97, 115, 115, 32, 69,
+    102, 102, 101, 99, 116, 32, 101, 120, 116, 101, 110, 100, 115, 32, 67, 111, 109, 112, 111, 115, 105, 116, 111, 114,
+    69, 102, 102, 101, 99, 116, 58, 10, 9, 35, 32, 69, 120, 112, 108, 105, 99, 105, 116, 108, 121, 32, 111, 112,
+    116, 45, 105, 110, 44, 32, 115, 105, 110, 103, 108, 101, 45, 118, 105, 101, 119, 32, 111, 112, 97, 113, 117, 101,
+    32, 112, 108, 97, 110, 97, 114, 32, 109, 105, 114, 114, 111, 114, 32, 111, 110, 32, 116, 104, 101, 32, 109, 97,
+    105, 110, 32, 82, 101, 110, 100, 101, 114, 105, 110, 103, 68, 101, 118, 105, 99, 101, 46, 10, 9, 35, 32, 78,
+    111, 32, 118, 105, 101, 119, 112, 111, 114, 116, 32, 99, 111, 108, 111, 114, 47, 100, 101, 112, 116, 104, 32, 114,
+    101, 97, 100, 98, 97, 99, 107, 44, 32, 108, 111, 99, 97, 108, 32, 82, 68, 44, 32, 115, 117, 98, 109, 105,
+    116, 40, 41, 32, 111, 114, 32, 115, 121, 110, 99, 40, 41, 32, 105, 110, 32, 116, 104, 101, 32, 102, 114, 97,
+    109, 101, 32, 112, 97, 116, 104, 46, 10, 9, 99, 108, 97, 115, 115, 32, 83, 32, 101, 120, 116, 101, 110, 100,
+    115, 32, 82, 101, 102, 67, 111, 117, 110, 116, 101, 100, 58, 10, 10, 9, 9, 99, 111, 110, 115, 116, 32, 67,
+    79, 77, 77, 79, 78, 32, 58, 61, 32, 34, 34, 34, 10, 9, 9, 108, 97, 121, 111, 117, 116, 40, 115, 101,
+    116, 61, 48, 44, 98, 105, 110, 100, 105, 110, 103, 61, 51, 44, 115, 116, 100, 49, 52, 48, 41, 32, 117, 110,
+    105, 102, 111, 114, 109, 32, 83, 99, 101, 110, 101, 32, 123, 10, 9, 9, 32, 109, 97, 116, 52, 32, 99, 108,
+    105, 112, 84, 111, 87, 111, 114, 108, 100, 59, 10, 9, 9, 32, 109, 97, 116, 52, 32, 119, 111, 114, 108, 100,
+    84, 111, 67, 108, 105, 112, 59, 10, 9, 9, 32, 109, 97, 116, 52, 32, 119, 111, 114, 108, 100, 84, 111, 77,
+    105, 114, 114, 111, 114, 59, 10, 9, 9, 32, 118, 101, 99, 52, 32, 109, 105, 114, 114, 111, 114, 78, 111, 114,
+    109, 97, 108, 59, 32, 32, 47, 47, 32, 120, 121, 122, 10, 9, 9, 32, 118, 101, 99, 52, 32, 99, 111, 118,
+    101, 114, 97, 103, 101, 59, 32, 32, 32, 32, 32, 32, 47, 47, 32, 104, 97, 108, 102, 32, 119, 105, 100, 116,
+    104, 44, 32, 104, 97, 108, 102, 32, 104, 101, 105, 103, 104, 116, 44, 32, 114, 101, 102, 108, 101, 99, 116, 97,
+    110, 99, 101, 44, 32, 109, 97, 120, 32, 100, 105, 115, 116, 97, 110, 99, 101, 10, 9, 9, 32, 118, 101, 99,
+    52, 32, 111, 112, 116, 105, 111, 110, 115, 59, 32, 32, 32, 32, 32, 32, 32, 47, 47, 32, 113, 117, 101, 117,
+    101, 32, 99, 97, 112, 97, 99, 105, 116, 121, 44, 32, 82, 84, 32, 101, 110, 97, 98, 108, 101, 100, 44, 32,
+    112, 108, 97, 110, 101, 32, 101, 114, 114, 111, 114, 44, 32, 114, 97, 121, 32, 98, 117, 100, 103, 101, 116, 10,
+    9, 9, 32, 118, 101, 99, 52, 32, 114, 101, 99, 116, 59, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, 47,
+    47, 32, 99, 111, 110, 115, 101, 114, 118, 97, 116, 105, 118, 101, 32, 105, 110, 99, 108, 117, 115, 105, 118, 101,
+    32, 109, 105, 110, 44, 32, 101, 120, 99, 108, 117, 115, 105, 118, 101, 32, 109, 97, 120, 32, 112, 105, 120, 101,
+    108, 10, 9, 9, 125, 32, 115, 99, 59, 10, 9, 9, 47, 47, 32, 79, 110, 108, 121, 32, 116, 104, 101, 32,
+    112, 105, 120, 101, 108, 32, 105, 110, 100, 101, 120, 32, 105, 115, 32, 110, 101, 101, 100, 101, 100, 46, 32, 69,
+    97, 99, 104, 32, 112, 105, 120, 101, 108, 32, 105, 115, 32, 97, 100, 109, 105, 116, 116, 101, 100, 32, 97, 116,
+    32, 109, 111, 115, 116, 32, 111, 110, 99, 101, 32, 97, 110, 100, 10, 9, 9, 47, 47, 32, 119, 111, 114, 108,
+    100, 32, 112, 111, 115, 105, 116, 105, 111, 110, 32, 97, 110, 100, 32, 100, 105, 114, 101, 99, 116, 105, 111, 110,
+    32, 97, 114, 101, 32, 114, 101, 99, 111, 110, 115, 116, 114, 117, 99, 116, 101, 100, 32, 102, 114, 111, 109, 32,
+    116, 104, 101, 32, 115, 97, 109, 101, 32, 105, 109, 109, 117, 116, 97, 98, 108, 101, 32, 100, 101, 112, 116, 104,
+    46, 10, 9, 9, 108, 97, 121, 111, 117, 116, 40, 115, 101, 116, 61, 48, 44, 98, 105, 110, 100, 105, 110, 103,
+    61, 52, 44, 115, 116, 100, 52, 51, 48, 41, 32, 98, 117, 102, 102, 101, 114, 32, 81, 117, 101, 117, 101, 32,
+    123, 32, 117, 105, 110, 116, 32, 112, 105, 120, 101, 108, 91, 93, 59, 32, 125, 32, 113, 59, 10, 9, 9, 108,
+    97, 121, 111, 117, 116, 40, 115, 101, 116, 61, 48, 44, 98, 105, 110, 100, 105, 110, 103, 61, 53, 44, 115, 116,
+    100, 52, 51, 48, 41, 32, 98, 117, 102, 102, 101, 114, 32, 67, 111, 117, 110, 116, 101, 114, 115, 32, 123, 32,
+    117, 105, 110, 116, 32, 114, 101, 99, 101, 105, 118, 101, 114, 44, 115, 115, 114, 44, 109, 105, 115, 115, 44, 116,
+    114, 97, 99, 101, 100, 44, 104, 105, 116, 44, 111, 118, 101, 114, 102, 108, 111, 119, 44, 117, 110, 117, 115, 101,
+    100, 48, 44, 117, 110, 117, 115, 101, 100, 49, 59, 32, 125, 32, 99, 59, 10, 9, 9, 108, 97, 121, 111, 117,
+    116, 40, 115, 101, 116, 61, 48, 44, 98, 105, 110, 100, 105, 110, 103, 61, 54, 44, 115, 116, 100, 52, 51, 48,
+    41, 32, 98, 117, 102, 102, 101, 114, 32, 82, 101, 115, 117, 108, 116, 32, 123, 32, 118, 101, 99, 52, 32, 115,
+    104, 97, 100, 101, 91, 93, 59, 32, 125, 32, 114, 101, 115, 117, 108, 116, 59, 10, 9, 9, 118, 101, 99, 51,
+    32, 117, 110, 112, 114, 111, 106, 101, 99, 116, 40, 118, 101, 99, 50, 32, 117, 118, 44, 32, 102, 108, 111, 97,
+    116, 32, 100, 41, 123, 10, 9, 9, 32, 118, 101, 99, 52, 32, 118, 61, 115, 99, 46, 99, 108, 105, 112, 84,
+    111, 87, 111, 114, 108, 100, 42, 118, 101, 99, 52, 40, 117, 118, 42, 50, 46, 45, 49, 46, 44, 100, 44, 49,
+    46, 41, 59, 32, 114, 101, 116, 117, 114, 110, 32, 118, 46, 120, 121, 122, 47, 118, 46, 119, 59, 10, 9, 9,
+    125, 10, 9, 9, 118, 101, 99, 51, 32, 114, 101, 102, 108, 101, 99, 116, 101, 100, 95, 100, 105, 114, 101, 99,
+    116, 105, 111, 110, 40, 118, 101, 99, 50, 32, 117, 118, 41, 123, 10, 9, 9, 32, 118, 101, 99, 51, 32, 105,
+    110, 99, 61, 110, 111, 114, 109, 97, 108, 105, 122, 101, 40, 117, 110, 112, 114, 111, 106, 101, 99, 116, 40, 117,
+    118, 44, 46, 49, 48, 41, 45, 117, 110, 112, 114, 111, 106, 101, 99, 116, 40, 117, 118, 44, 46, 57, 57, 41,
+    41, 59, 10, 9, 9, 32, 114, 101, 116, 117, 114, 110, 32, 114, 101, 102, 108, 101, 99, 116, 40, 105, 110, 99,
+    44, 115, 99, 46, 109, 105, 114, 114, 111, 114, 78, 111, 114, 109, 97, 108, 46, 120, 121, 122, 41, 59, 10, 9,
+    9, 125, 10, 9, 9, 34, 34, 34, 10, 9, 9, 99, 111, 110, 115, 116, 32, 67, 76, 65, 83, 83, 73, 70,
+    89, 32, 58, 61, 32, 34, 34, 34, 35, 118, 101, 114, 115, 105, 111, 110, 32, 52, 53, 48, 10, 9, 9, 108,
+    97, 121, 111, 117, 116, 40, 108, 111, 99, 97, 108, 95, 115, 105, 122, 101, 95, 120, 61, 56, 44, 108, 111, 99,
+    97, 108, 95, 115, 105, 122, 101, 95, 121, 61, 56, 41, 32, 105, 110, 59, 10, 9, 9, 108, 97, 121, 111, 117,
+    116, 40, 115, 101, 116, 61, 48, 44, 98, 105, 110, 100, 105, 110, 103, 61, 48, 41, 32, 117, 110, 105, 102, 111,
+    114, 109, 32, 115, 97, 109, 112, 108, 101, 114, 50, 68, 32, 104, 100, 114, 59, 10, 9, 9, 108, 97, 121, 111,
+    117, 116, 40, 115, 101, 116, 61, 48, 44, 98, 105, 110, 100, 105, 110, 103, 61, 49, 41, 32, 117, 110, 105, 102,
+    111, 114, 109, 32, 115, 97, 109, 112, 108, 101, 114, 50, 68, 32, 100, 101, 112, 116, 104, 59, 10, 9, 9, 34,
+    34, 34, 32, 43, 32, 67, 79, 77, 77, 79, 78, 32, 43, 32, 34, 34, 34, 10, 9, 9, 98, 111, 111, 108,
+    32, 112, 108, 97, 110, 101, 40, 118, 101, 99, 51, 32, 119, 41, 123, 10, 9, 9, 32, 118, 101, 99, 51, 32,
+    118, 61, 40, 115, 99, 46, 119, 111, 114, 108, 100, 84, 111, 77, 105, 114, 114, 111, 114, 42, 118, 101, 99, 52,
+    40, 119, 44, 49, 46, 41, 41, 46, 120, 121, 122, 59, 10, 9, 9, 32, 114, 101, 116, 117, 114, 110, 32, 97,
+    98, 115, 40, 118, 46, 122, 41, 60, 115, 99, 46, 111, 112, 116, 105, 111, 110, 115, 46, 122, 32, 38, 38, 32,
+    97, 108, 108, 40, 108, 101, 115, 115, 84, 104, 97, 110, 69, 113, 117, 97, 108, 40, 97, 98, 115, 40, 118, 46,
+    120, 121, 41, 44, 115, 99, 46, 99, 111, 118, 101, 114, 97, 103, 101, 46, 120, 121, 43, 48, 46, 48, 48, 49,
+    41, 41, 59, 10, 9, 9, 125, 10, 9, 9, 98, 111, 111, 108, 32, 112, 114, 111, 106, 101, 99, 116, 95, 117,
+    118, 40, 118, 101, 99, 51, 32, 119, 44, 111, 117, 116, 32, 118, 101, 99, 50, 32, 117, 118, 44, 111, 117, 116,
+    32, 102, 108, 111, 97, 116, 32, 122, 41, 123, 10, 9, 9, 32, 118, 101, 99, 52, 32, 118, 61, 115, 99, 46,
+    119, 111, 114, 108, 100, 84, 111, 67, 108, 105, 112, 42, 118, 101, 99, 52, 40, 119, 44, 49, 46, 41, 59, 32,
+    105, 102, 40, 118, 46, 119, 60, 61, 48, 46, 41, 114, 101, 116, 117, 114, 110, 32, 102, 97, 108, 115, 101, 59,
+    10, 9, 9, 32, 117, 118, 61, 118, 46, 120, 121, 47, 118, 46, 119, 42, 46, 53, 43, 46, 53, 59, 122, 61,
+    118, 46, 122, 47, 118, 46, 119, 59, 114, 101, 116, 117, 114, 110, 32, 122, 62, 48, 46, 32, 38, 38, 32, 122,
+    60, 61, 49, 46, 59, 10, 9, 9, 125, 10, 9, 9, 98, 111, 111, 108, 32, 115, 99, 114, 101, 101, 110, 95,
+    104, 105, 116, 40, 118, 101, 99, 51, 32, 119, 44, 118, 101, 99, 51, 32, 100, 105, 114, 44, 118, 101, 99, 50,
+    32, 111, 114, 105, 103, 105, 110, 95, 117, 118, 44, 105, 118, 101, 99, 50, 32, 100, 105, 109, 115, 44, 111, 117,
+    116, 32, 118, 101, 99, 51, 32, 99, 111, 108, 111, 114, 41, 123, 10, 9, 9, 32, 118, 101, 99, 50, 32, 103,
+    117, 101, 115, 115, 59, 102, 108, 111, 97, 116, 32, 103, 122, 59, 10, 9, 9, 32, 105, 102, 40, 33, 112, 114,
+    111, 106, 101, 99, 116, 95, 117, 118, 40, 119, 43, 46, 49, 48, 42, 100, 105, 114, 44, 103, 117, 101, 115, 115,
+    44, 103, 122, 41, 41, 114, 101, 116, 117, 114, 110, 32, 102, 97, 108, 115, 101, 59, 10, 9, 9, 32, 102, 108,
+    111, 97, 116, 32, 100, 112, 61, 108, 101, 110, 103, 116, 104, 40, 40, 103, 117, 101, 115, 115, 45, 111, 114, 105,
+    103, 105, 110, 95, 117, 118, 41, 42, 118, 101, 99, 50, 40, 100, 105, 109, 115, 41, 41, 47, 46, 49, 48, 59,
+    10, 9, 9, 32, 105, 102, 40, 100, 112, 60, 46, 48, 50, 41, 114, 101, 116, 117, 114, 110, 32, 102, 97, 108,
+    115, 101, 59, 10, 9, 9, 32, 102, 108, 111, 97, 116, 32, 115, 116, 114, 105, 100, 101, 61, 99, 108, 97, 109,
+    112, 40, 46, 56, 53, 47, 100, 112, 44, 46, 48, 48, 56, 44, 46, 52, 53, 41, 44, 32, 112, 114, 101, 118,
+    61, 45, 49, 101, 54, 59, 10, 9, 9, 32, 105, 118, 101, 99, 50, 32, 108, 97, 115, 116, 61, 105, 118, 101,
+    99, 50, 40, 45, 57, 57, 57, 41, 59, 10, 9, 9, 32, 102, 111, 114, 40, 105, 110, 116, 32, 106, 61, 50,
+    59, 106, 60, 49, 52, 52, 59, 106, 43, 43, 41, 123, 10, 9, 9, 32, 32, 32, 102, 108, 111, 97, 116, 32,
+    116, 61, 102, 108, 111, 97, 116, 40, 106, 41, 42, 115, 116, 114, 105, 100, 101, 59, 105, 102, 40, 116, 62, 115,
+    99, 46, 99, 111, 118, 101, 114, 97, 103, 101, 46, 119, 41, 98, 114, 101, 97, 107, 59, 10, 9, 9, 32, 32,
+    32, 118, 101, 99, 51, 32, 112, 114, 101, 100, 61, 119, 43, 116, 42, 100, 105, 114, 59, 118, 101, 99, 50, 32,
+    117, 118, 59, 102, 108, 111, 97, 116, 32, 122, 59, 10, 9, 9, 32, 32, 32, 105, 102, 40, 33, 112, 114, 111,
+    106, 101, 99, 116, 95, 117, 118, 40, 112, 114, 101, 100, 44, 117, 118, 44, 122, 41, 41, 114, 101, 116, 117, 114,
+    110, 32, 102, 97, 108, 115, 101, 59, 10, 9, 9, 32, 32, 32, 105, 118, 101, 99, 50, 32, 112, 120, 61, 105,
+    118, 101, 99, 50, 40, 102, 108, 111, 111, 114, 40, 117, 118, 42, 118, 101, 99, 50, 40, 100, 105, 109, 115, 41,
+    41, 41, 59, 10, 9, 9, 32, 32, 32, 105, 102, 40, 97, 110, 121, 40, 108, 101, 115, 115, 84, 104, 97, 110,
+    40, 112, 120, 44, 105, 118, 101, 99, 50, 40, 50, 41, 41, 41, 124, 124, 97, 110, 121, 40, 103, 114, 101, 97,
+    116, 101, 114, 84, 104, 97, 110, 69, 113, 117, 97, 108, 40, 112, 120, 44, 100, 105, 109, 115, 45, 50, 41, 41,
+    41, 114, 101, 116, 117, 114, 110, 32, 102, 97, 108, 115, 101, 59, 10, 9, 9, 32, 32, 32, 105, 102, 40, 97,
+    108, 108, 40, 101, 113, 117, 97, 108, 40, 108, 97, 115, 116, 44, 112, 120, 41, 41, 41, 99, 111, 110, 116, 105,
+    110, 117, 101, 59, 108, 97, 115, 116, 61, 112, 120, 59, 10, 9, 9, 32, 32, 32, 102, 108, 111, 97, 116, 32,
+    100, 122, 61, 116, 101, 120, 101, 108, 70, 101, 116, 99, 104, 40, 100, 101, 112, 116, 104, 44, 112, 120, 44, 48,
+    41, 46, 120, 59, 105, 102, 40, 100, 122, 60, 61, 46, 48, 48, 48, 48, 48, 49, 41, 123, 112, 114, 101, 118,
+    61, 45, 49, 101, 54, 59, 99, 111, 110, 116, 105, 110, 117, 101, 59, 125, 10, 9, 9, 32, 32, 32, 118, 101,
+    99, 50, 32, 99, 101, 110, 116, 101, 114, 61, 40, 118, 101, 99, 50, 40, 112, 120, 41, 43, 46, 53, 41, 47,
+    118, 101, 99, 50, 40, 100, 105, 109, 115, 41, 59, 10, 9, 9, 32, 32, 32, 118, 101, 99, 51, 32, 118, 105,
+    115, 61, 117, 110, 112, 114, 111, 106, 101, 99, 116, 40, 99, 101, 110, 116, 101, 114, 44, 100, 122, 41, 59, 105,
+    102, 40, 112, 108, 97, 110, 101, 40, 118, 105, 115, 41, 41, 123, 112, 114, 101, 118, 61, 45, 49, 101, 54, 59,
+    99, 111, 110, 116, 105, 110, 117, 101, 59, 125, 10, 9, 9, 32, 32, 32, 118, 101, 99, 51, 32, 110, 101, 97,
+    114, 95, 119, 61, 117, 110, 112, 114, 111, 106, 101, 99, 116, 40, 99, 101, 110, 116, 101, 114, 44, 46, 57, 57,
+    41, 44, 32, 102, 97, 114, 95, 119, 61, 117, 110, 112, 114, 111, 106, 101, 99, 116, 40, 99, 101, 110, 116, 101,
+    114, 44, 46, 49, 41, 59, 10, 9, 9, 32, 32, 32, 118, 101, 99, 51, 32, 99, 97, 109, 101, 114, 97, 95,
+    114, 97, 121, 61, 110, 111, 114, 109, 97, 108, 105, 122, 101, 40, 102, 97, 114, 95, 119, 45, 110, 101, 97, 114,
+    95, 119, 41, 59, 10, 9, 9, 32, 32, 32, 102, 108, 111, 97, 116, 32, 103, 97, 112, 61, 100, 111, 116, 40,
+    112, 114, 101, 100, 45, 118, 105, 115, 44, 99, 97, 109, 101, 114, 97, 95, 114, 97, 121, 41, 59, 10, 9, 9,
+    32, 32, 32, 105, 102, 40, 112, 114, 101, 118, 60, 61, 48, 46, 32, 38, 38, 32, 112, 114, 101, 118, 62, 32,
+    45, 109, 97, 120, 40, 46, 49, 48, 44, 51, 46, 42, 115, 116, 114, 105, 100, 101, 41, 32, 38, 38, 32, 103,
+    97, 112, 62, 61, 48, 46, 32, 38, 38, 32, 103, 97, 112, 60, 109, 97, 120, 40, 46, 48, 52, 53, 44, 49,
+    46, 55, 42, 115, 116, 114, 105, 100, 101, 41, 41, 123, 10, 9, 9, 32, 32, 32, 32, 32, 32, 98, 111, 111,
+    108, 32, 115, 97, 102, 101, 61, 116, 114, 117, 101, 59, 10, 9, 9, 32, 32, 32, 32, 32, 32, 102, 111, 114,
+    40, 105, 110, 116, 32, 107, 61, 48, 59, 107, 60, 52, 59, 107, 43, 43, 41, 123, 10, 9, 9, 32, 32, 32,
+    32, 32, 32, 32, 32, 105, 118, 101, 99, 50, 32, 112, 61, 112, 120, 43, 105, 118, 101, 99, 50, 40, 107, 61,
+    61, 48, 63, 49, 58, 40, 107, 61, 61, 49, 63, 45, 49, 58, 48, 41, 44, 107, 61, 61, 50, 63, 49, 58,
+    40, 107, 61, 61, 51, 63, 45, 49, 58, 48, 41, 41, 59, 10, 9, 9, 32, 32, 32, 32, 32, 32, 32, 32,
+    102, 108, 111, 97, 116, 32, 110, 61, 116, 101, 120, 101, 108, 70, 101, 116, 99, 104, 40, 100, 101, 112, 116, 104,
+    44, 112, 44, 48, 41, 46, 120, 59, 10, 9, 9, 32, 32, 32, 32, 32, 32, 32, 32, 118, 101, 99, 51, 32,
+    110, 119, 61, 117, 110, 112, 114, 111, 106, 101, 99, 116, 40, 40, 118, 101, 99, 50, 40, 112, 41, 43, 46, 53,
+    41, 47, 118, 101, 99, 50, 40, 100, 105, 109, 115, 41, 44, 109, 97, 120, 40, 110, 44, 46, 48, 48, 48, 48,
+    48, 49, 41, 41, 59, 10, 9, 9, 32, 32, 32, 32, 32, 32, 32, 32, 105, 102, 40, 110, 60, 61, 46, 48,
+    48, 48, 48, 48, 49, 124, 124, 97, 98, 115, 40, 100, 111, 116, 40, 110, 119, 45, 118, 105, 115, 44, 99, 97,
+    109, 101, 114, 97, 95, 114, 97, 121, 41, 41, 62, 109, 97, 120, 40, 46, 48, 55, 48, 44, 50, 46, 48, 42,
+    115, 116, 114, 105, 100, 101, 41, 41, 123, 115, 97, 102, 101, 61, 102, 97, 108, 115, 101, 59, 98, 114, 101, 97,
+    107, 59, 125, 10, 9, 9, 32, 32, 32, 32, 32, 32, 125, 10, 9, 9, 32, 32, 32, 32, 32, 32, 105, 102,
+    40, 115, 97, 102, 101, 41, 123, 99, 111, 108, 111, 114, 61, 116, 101, 120, 101, 108, 70, 101, 116, 99, 104, 40,
+    104, 100, 114, 44, 112, 120, 44, 48, 41, 46, 114, 103, 98, 59, 114, 101, 116, 117, 114, 110, 32, 116, 114, 117,
+    101, 59, 125, 10, 9, 9, 32, 32, 32, 125, 10, 9, 9, 32, 32, 32, 112, 114, 101, 118, 61, 103, 97, 112,
+    59, 10, 9, 9, 32, 125, 10, 9, 9, 32, 114, 101, 116, 117, 114, 110, 32, 102, 97, 108, 115, 101, 59, 10,
+    9, 9, 125, 10, 9, 9, 118, 111, 105, 100, 32, 109, 97, 105, 110, 40, 41, 123, 10, 9, 9, 32, 105, 118,
+    101, 99, 50, 32, 112, 120, 61, 105, 118, 101, 99, 50, 40, 103, 108, 95, 71, 108, 111, 98, 97, 108, 73, 110,
+    118, 111, 99, 97, 116, 105, 111, 110, 73, 68, 46, 120, 121, 41, 43, 105, 118, 101, 99, 50, 40, 115, 99, 46,
+    114, 101, 99, 116, 46, 120, 121, 41, 44, 32, 115, 105, 122, 101, 61, 116, 101, 120, 116, 117, 114, 101, 83, 105,
+    122, 101, 40, 100, 101, 112, 116, 104, 44, 48, 41, 59, 10, 9, 9, 32, 105, 102, 40, 97, 110, 121, 40, 103,
+    114, 101, 97, 116, 101, 114, 84, 104, 97, 110, 69, 113, 117, 97, 108, 40, 112, 120, 44, 105, 118, 101, 99, 50,
+    40, 115, 99, 46, 114, 101, 99, 116, 46, 122, 119, 41, 41, 41, 41, 114, 101, 116, 117, 114, 110, 59, 10, 9,
+    9, 32, 117, 105, 110, 116, 32, 105, 100, 61, 117, 105, 110, 116, 40, 112, 120, 46, 121, 42, 115, 105, 122, 101,
+    46, 120, 43, 112, 120, 46, 120, 41, 59, 10, 9, 9, 32, 114, 101, 115, 117, 108, 116, 46, 115, 104, 97, 100,
+    101, 91, 105, 100, 93, 61, 118, 101, 99, 52, 40, 48, 41, 59, 10, 9, 9, 32, 102, 108, 111, 97, 116, 32,
+    100, 122, 61, 116, 101, 120, 101, 108, 70, 101, 116, 99, 104, 40, 100, 101, 112, 116, 104, 44, 112, 120, 44, 48,
+    41, 46, 114, 59, 105, 102, 40, 100, 122, 60, 61, 48, 46, 41, 114, 101, 116, 117, 114, 110, 59, 10, 9, 9,
+    32, 118, 101, 99, 50, 32, 117, 118, 61, 40, 118, 101, 99, 50, 40, 112, 120, 41, 43, 46, 53, 41, 47, 118,
+    101, 99, 50, 40, 115, 105, 122, 101, 41, 59, 10, 9, 9, 32, 118, 101, 99, 51, 32, 119, 61, 117, 110, 112,
+    114, 111, 106, 101, 99, 116, 40, 117, 118, 44, 100, 122, 41, 59, 105, 102, 40, 33, 112, 108, 97, 110, 101, 40,
+    119, 41, 41, 114, 101, 116, 117, 114, 110, 59, 10, 9, 9, 32, 97, 116, 111, 109, 105, 99, 65, 100, 100, 40,
+    99, 46, 114, 101, 99, 101, 105, 118, 101, 114, 44, 49, 41, 59, 10, 9, 9, 32, 118, 101, 99, 51, 32, 100,
+    105, 114, 61, 114, 101, 102, 108, 101, 99, 116, 101, 100, 95, 100, 105, 114, 101, 99, 116, 105, 111, 110, 40, 117,
+    118, 41, 59, 10, 9, 9, 32, 118, 101, 99, 51, 32, 118, 97, 108, 59, 105, 102, 40, 115, 99, 114, 101, 101,
+    110, 95, 104, 105, 116, 40, 119, 44, 100, 105, 114, 44, 117, 118, 44, 115, 105, 122, 101, 44, 118, 97, 108, 41,
+    41, 123, 10, 9, 9, 32, 32, 32, 114, 101, 115, 117, 108, 116, 46, 115, 104, 97, 100, 101, 91, 105, 100, 93,
+    61, 118, 101, 99, 52, 40, 118, 97, 108, 44, 115, 99, 46, 99, 111, 118, 101, 114, 97, 103, 101, 46, 122, 41,
+    59, 10, 9, 9, 32, 32, 32, 97, 116, 111, 109, 105, 99, 65, 100, 100, 40, 99, 46, 115, 115, 114, 44, 49,
+    41, 59, 114, 101, 116, 117, 114, 110, 59, 10, 9, 9, 32, 125, 10, 9, 9, 32, 117, 105, 110, 116, 32, 107,
+    61, 97, 116, 111, 109, 105, 99, 65, 100, 100, 40, 99, 46, 109, 105, 115, 115, 44, 49, 41, 59, 32, 105, 102,
+    40, 115, 99, 46, 111, 112, 116, 105, 111, 110, 115, 46, 121, 60, 46, 53, 41, 114, 101, 116, 117, 114, 110, 59,
+    10, 9, 9, 32, 105, 102, 40, 107, 62, 61, 117, 105, 110, 116, 40, 115, 99, 46, 111, 112, 116, 105, 111, 110,
+    115, 46, 120, 41, 41, 123, 97, 116, 111, 109, 105, 99, 65, 100, 100, 40, 99, 46, 111, 118, 101, 114, 102, 108,
+    111, 119, 44, 49, 41, 59, 114, 101, 116, 117, 114, 110, 59, 125, 10, 9, 9, 32, 113, 46, 112, 105, 120, 101,
+    108, 91, 107, 93, 61, 105, 100, 59, 10, 9, 9, 125, 10, 9, 9, 34, 34, 34, 10, 9, 9, 99, 111, 110,
+    115, 116, 32, 82, 84, 95, 72, 69, 65, 68, 69, 82, 32, 58, 61, 32, 34, 35, 118, 101, 114, 115, 105, 111,
+    110, 32, 52, 54, 48, 92, 110, 35, 101, 120, 116, 101, 110, 115, 105, 111, 110, 32, 71, 76, 95, 69, 88, 84,
+    95, 114, 97, 121, 95, 116, 114, 97, 99, 105, 110, 103, 32, 58, 32, 114, 101, 113, 117, 105, 114, 101, 92, 110,
+    34, 10, 9, 9, 99, 111, 110, 115, 116, 32, 82, 65, 89, 71, 69, 78, 32, 58, 61, 32, 82, 84, 95, 72,
+    69, 65, 68, 69, 82, 32, 43, 32, 34, 34, 34, 10, 9, 9, 108, 97, 121, 111, 117, 116, 40, 115, 101, 116,
+    61, 48, 44, 98, 105, 110, 100, 105, 110, 103, 61, 48, 41, 32, 117, 110, 105, 102, 111, 114, 109, 32, 97, 99,
+    99, 101, 108, 101, 114, 97, 116, 105, 111, 110, 83, 116, 114, 117, 99, 116, 117, 114, 101, 69, 88, 84, 32, 115,
+    99, 101, 110, 101, 59, 10, 9, 9, 108, 97, 121, 111, 117, 116, 40, 115, 101, 116, 61, 48, 44, 98, 105, 110,
+    100, 105, 110, 103, 61, 49, 44, 115, 116, 100, 52, 51, 48, 41, 32, 114, 101, 97, 100, 111, 110, 108, 121, 32,
+    98, 117, 102, 102, 101, 114, 32, 67, 111, 108, 111, 114, 115, 32, 123, 32, 118, 101, 99, 52, 32, 109, 97, 116,
+    101, 114, 105, 97, 108, 91, 93, 59, 32, 125, 32, 99, 111, 108, 111, 114, 115, 59, 10, 9, 9, 108, 97, 121,
+    111, 117, 116, 40, 115, 101, 116, 61, 48, 44, 98, 105, 110, 100, 105, 110, 103, 61, 50, 41, 32, 117, 110, 105,
+    102, 111, 114, 109, 32, 115, 97, 109, 112, 108, 101, 114, 50, 68, 32, 100, 101, 112, 116, 104, 59, 10, 9, 9,
+    34, 34, 34, 32, 43, 32, 67, 79, 77, 77, 79, 78, 32, 43, 32, 34, 34, 34, 10, 9, 9, 108, 97, 121,
+    111, 117, 116, 40, 108, 111, 99, 97, 116, 105, 111, 110, 61, 48, 41, 32, 114, 97, 121, 80, 97, 121, 108, 111,
+    97, 100, 69, 88, 84, 32, 105, 110, 116, 32, 112, 114, 105, 109, 59, 10, 9, 9, 118, 111, 105, 100, 32, 109,
+    97, 105, 110, 40, 41, 123, 10, 9, 9, 32, 117, 118, 101, 99, 50, 32, 115, 105, 122, 101, 61, 117, 118, 101,
+    99, 50, 40, 116, 101, 120, 116, 117, 114, 101, 83, 105, 122, 101, 40, 100, 101, 112, 116, 104, 44, 48, 41, 41,
+    59, 10, 9, 9, 32, 117, 105, 110, 116, 32, 99, 111, 117, 110, 116, 61, 109, 105, 110, 40, 99, 46, 109, 105,
+    115, 115, 44, 117, 105, 110, 116, 40, 115, 99, 46, 111, 112, 116, 105, 111, 110, 115, 46, 120, 41, 41, 59, 10,
+    9, 9, 32, 47, 47, 32, 84, 104, 101, 32, 113, 117, 101, 117, 101, 32, 99, 97, 110, 32, 99, 111, 110, 116,
+    97, 105, 110, 32, 97, 32, 119, 104, 111, 108, 101, 32, 118, 105, 101, 119, 112, 111, 114, 116, 59, 32, 116, 104,
+    101, 32, 100, 105, 115, 112, 97, 116, 99, 104, 32, 115, 116, 97, 121, 115, 32, 98, 111, 117, 110, 100, 101, 100,
+    46, 10, 9, 9, 32, 102, 111, 114, 40, 117, 105, 110, 116, 32, 107, 61, 103, 108, 95, 76, 97, 117, 110, 99,
+    104, 73, 68, 69, 88, 84, 46, 120, 59, 107, 60, 99, 111, 117, 110, 116, 59, 107, 43, 61, 103, 108, 95, 76,
+    97, 117, 110, 99, 104, 83, 105, 122, 101, 69, 88, 84, 46, 120, 41, 123, 10, 9, 9, 32, 32, 32, 117, 105,
+    110, 116, 32, 105, 100, 61, 113, 46, 112, 105, 120, 101, 108, 91, 107, 93, 59, 10, 9, 9, 32, 32, 32, 117,
+    118, 101, 99, 50, 32, 112, 120, 61, 117, 118, 101, 99, 50, 40, 105, 100, 37, 115, 105, 122, 101, 46, 120, 44,
+    105, 100, 47, 115, 105, 122, 101, 46, 120, 41, 59, 10, 9, 9, 32, 32, 32, 102, 108, 111, 97, 116, 32, 100,
+    122, 61, 116, 101, 120, 101, 108, 70, 101, 116, 99, 104, 40, 100, 101, 112, 116, 104, 44, 105, 118, 101, 99, 50,
+    40, 112, 120, 41, 44, 48, 41, 46, 114, 59, 10, 9, 9, 32, 32, 32, 118, 101, 99, 50, 32, 117, 118, 61,
+    40, 118, 101, 99, 50, 40, 112, 120, 41, 43, 46, 53, 41, 47, 118, 101, 99, 50, 40, 115, 105, 122, 101, 41,
+    59, 10, 9, 9, 32, 32, 32, 118, 101, 99, 51, 32, 119, 61, 117, 110, 112, 114, 111, 106, 101, 99, 116, 40,
+    117, 118, 44, 100, 122, 41, 44, 32, 100, 105, 114, 61, 114, 101, 102, 108, 101, 99, 116, 101, 100, 95, 100, 105,
+    114, 101, 99, 116, 105, 111, 110, 40, 117, 118, 41, 59, 10, 9, 9, 32, 32, 32, 97, 116, 111, 109, 105, 99,
+    65, 100, 100, 40, 99, 46, 116, 114, 97, 99, 101, 100, 44, 49, 41, 59, 10, 9, 9, 32, 32, 32, 112, 114,
+    105, 109, 61, 45, 49, 59, 10, 9, 9, 32, 32, 32, 116, 114, 97, 99, 101, 82, 97, 121, 69, 88, 84, 40,
+    115, 99, 101, 110, 101, 44, 103, 108, 95, 82, 97, 121, 70, 108, 97, 103, 115, 79, 112, 97, 113, 117, 101, 69,
+    88, 84, 44, 50, 53, 53, 44, 48, 44, 48, 44, 48, 44, 119, 43, 46, 48, 48, 51, 42, 100, 105, 114, 44,
+    46, 48, 48, 51, 44, 100, 105, 114, 44, 115, 99, 46, 99, 111, 118, 101, 114, 97, 103, 101, 46, 119, 44, 48,
+    41, 59, 10, 9, 9, 32, 32, 32, 105, 102, 40, 112, 114, 105, 109, 62, 61, 48, 41, 123, 114, 101, 115, 117,
+    108, 116, 46, 115, 104, 97, 100, 101, 91, 105, 100, 93, 61, 118, 101, 99, 52, 40, 99, 111, 108, 111, 114, 115,
+    46, 109, 97, 116, 101, 114, 105, 97, 108, 91, 112, 114, 105, 109, 93, 46, 114, 103, 98, 44, 115, 99, 46, 99,
+    111, 118, 101, 114, 97, 103, 101, 46, 122, 41, 59, 97, 116, 111, 109, 105, 99, 65, 100, 100, 40, 99, 46, 104,
+    105, 116, 44, 49, 41, 59, 125, 10, 9, 9, 32, 125, 10, 9, 9, 125, 10, 9, 9, 34, 34, 34, 10, 9,
+    9, 99, 111, 110, 115, 116, 32, 77, 73, 83, 83, 32, 58, 61, 32, 82, 84, 95, 72, 69, 65, 68, 69, 82,
+    43, 34, 108, 97, 121, 111, 117, 116, 40, 108, 111, 99, 97, 116, 105, 111, 110, 61, 48, 41, 32, 114, 97, 121,
+    80, 97, 121, 108, 111, 97, 100, 73, 110, 69, 88, 84, 32, 105, 110, 116, 32, 112, 114, 105, 109, 59, 32, 118,
+    111, 105, 100, 32, 109, 97, 105, 110, 40, 41, 123, 112, 114, 105, 109, 61, 45, 49, 59, 125, 34, 10, 9, 9,
+    99, 111, 110, 115, 116, 32, 72, 73, 84, 32, 58, 61, 32, 82, 84, 95, 72, 69, 65, 68, 69, 82, 43, 34,
+    108, 97, 121, 111, 117, 116, 40, 108, 111, 99, 97, 116, 105, 111, 110, 61, 48, 41, 32, 114, 97, 121, 80, 97,
+    121, 108, 111, 97, 100, 73, 110, 69, 88, 84, 32, 105, 110, 116, 32, 112, 114, 105, 109, 59, 32, 118, 111, 105,
+    100, 32, 109, 97, 105, 110, 40, 41, 123, 112, 114, 105, 109, 61, 103, 108, 95, 80, 114, 105, 109, 105, 116, 105,
+    118, 101, 73, 68, 59, 125, 34, 10, 9, 9, 99, 111, 110, 115, 116, 32, 67, 79, 77, 80, 79, 83, 69, 32,
+    58, 61, 32, 34, 34, 34, 35, 118, 101, 114, 115, 105, 111, 110, 32, 52, 53, 48, 10, 9, 9, 108, 97, 121,
+    111, 117, 116, 40, 108, 111, 99, 97, 108, 95, 115, 105, 122, 101, 95, 120, 61, 56, 44, 108, 111, 99, 97, 108,
+    95, 115, 105, 122, 101, 95, 121, 61, 56, 41, 32, 105, 110, 59, 10, 9, 9, 108, 97, 121, 111, 117, 116, 40,
+    115, 101, 116, 61, 48, 44, 98, 105, 110, 100, 105, 110, 103, 61, 48, 44, 114, 103, 98, 97, 49, 54, 102, 41,
+    32, 117, 110, 105, 102, 111, 114, 109, 32, 105, 109, 97, 103, 101, 50, 68, 32, 104, 100, 114, 59, 10, 9, 9,
+    108, 97, 121, 111, 117, 116, 40, 115, 101, 116, 61, 48, 44, 98, 105, 110, 100, 105, 110, 103, 61, 49, 44, 115,
+    116, 100, 52, 51, 48, 41, 32, 114, 101, 97, 100, 111, 110, 108, 121, 32, 98, 117, 102, 102, 101, 114, 32, 82,
+    101, 115, 117, 108, 116, 32, 123, 32, 118, 101, 99, 52, 32, 115, 104, 97, 100, 101, 91, 93, 59, 32, 125, 32,
+    114, 101, 115, 117, 108, 116, 59, 10, 9, 9, 108, 97, 121, 111, 117, 116, 40, 112, 117, 115, 104, 95, 99, 111,
+    110, 115, 116, 97, 110, 116, 44, 115, 116, 100, 52, 51, 48, 41, 32, 117, 110, 105, 102, 111, 114, 109, 32, 66,
+    111, 117, 110, 100, 115, 32, 123, 32, 105, 118, 101, 99, 52, 32, 114, 101, 99, 116, 59, 32, 125, 32, 99, 114,
+    111, 112, 59, 10, 9, 9, 118, 111, 105, 100, 32, 109, 97, 105, 110, 40, 41, 123, 10, 9, 9, 32, 105, 118,
+    101, 99, 50, 32, 112, 61, 105, 118, 101, 99, 50, 40, 103, 108, 95, 71, 108, 111, 98, 97, 108, 73, 110, 118,
+    111, 99, 97, 116, 105, 111, 110, 73, 68, 46, 120, 121, 41, 43, 99, 114, 111, 112, 46, 114, 101, 99, 116, 46,
+    120, 121, 44, 115, 61, 105, 109, 97, 103, 101, 83, 105, 122, 101, 40, 104, 100, 114, 41, 59, 10, 9, 9, 32,
+    105, 102, 40, 97, 110, 121, 40, 103, 114, 101, 97, 116, 101, 114, 84, 104, 97, 110, 69, 113, 117, 97, 108, 40,
+    112, 44, 99, 114, 111, 112, 46, 114, 101, 99, 116, 46, 122, 119, 41, 41, 41, 114, 101, 116, 117, 114, 110, 59,
+    10, 9, 9, 32, 118, 101, 99, 52, 32, 97, 61, 114, 101, 115, 117, 108, 116, 46, 115, 104, 97, 100, 101, 91,
+    112, 46, 121, 42, 115, 46, 120, 43, 112, 46, 120, 93, 59, 105, 102, 40, 97, 46, 97, 60, 61, 48, 46, 41,
+    114, 101, 116, 117, 114, 110, 59, 10, 9, 9, 32, 118, 101, 99, 52, 32, 111, 114, 105, 103, 61, 105, 109, 97,
+    103, 101, 76, 111, 97, 100, 40, 104, 100, 114, 44, 112, 41, 59, 105, 109, 97, 103, 101, 83, 116, 111, 114, 101,
+    40, 104, 100, 114, 44, 112, 44, 118, 101, 99, 52, 40, 109, 105, 120, 40, 111, 114, 105, 103, 46, 114, 103, 98,
+    44, 97, 46, 114, 103, 98, 44, 97, 46, 97, 41, 44, 111, 114, 105, 103, 46, 97, 41, 41, 59, 10, 9, 9,
+    125, 10, 9, 9, 34, 34, 34, 10, 10, 9, 99, 111, 110, 115, 116, 32, 77, 65, 88, 95, 87, 65, 76, 75,
+    69, 82, 83, 32, 58, 61, 32, 49, 54, 51, 56, 52, 10, 9, 99, 111, 110, 115, 116, 32, 77, 65, 88, 95,
+    80, 73, 88, 69, 76, 83, 32, 58, 61, 32, 50, 49, 48, 48, 48, 48, 48, 10, 9, 118, 97, 114, 32, 95,
+    108, 111, 99, 107, 32, 58, 61, 32, 77, 117, 116, 101, 120, 46, 110, 101, 119, 40, 41, 10, 9, 118, 97, 114,
+    32, 95, 115, 116, 97, 116, 101, 32, 58, 61, 32, 123, 125, 10, 9, 118, 97, 114, 32, 95, 115, 116, 97, 116,
+    117, 115, 32, 58, 61, 32, 123, 34, 98, 97, 99, 107, 101, 110, 100, 34, 58, 34, 111, 102, 102, 34, 44, 34,
+    114, 101, 97, 115, 111, 110, 34, 58, 34, 110, 111, 116, 95, 99, 111, 110, 102, 105, 103, 117, 114, 101, 100, 34,
+    44, 34, 114, 101, 99, 101, 105, 118, 101, 114, 34, 58, 48, 44, 34, 115, 115, 114, 34, 58, 48, 44, 34, 109,
+    105, 115, 115, 34, 58, 48, 44, 34, 116, 114, 97, 99, 101, 100, 34, 58, 48, 44, 34, 104, 105, 116, 34, 58,
+    48, 44, 34, 111, 118, 101, 114, 102, 108, 111, 119, 34, 58, 48, 125, 10, 9, 118, 97, 114, 32, 95, 114, 100,
+    58, 32, 82, 101, 110, 100, 101, 114, 105, 110, 103, 68, 101, 118, 105, 99, 101, 10, 9, 118, 97, 114, 32, 95,
+    103, 108, 111, 98, 97, 108, 58, 32, 68, 105, 99, 116, 105, 111, 110, 97, 114, 121, 32, 61, 32, 123, 125, 10,
+    9, 118, 97, 114, 32, 95, 115, 99, 101, 110, 101, 58, 32, 68, 105, 99, 116, 105, 111, 110, 97, 114, 121, 32,
+    61, 32, 123, 125, 10, 9, 118, 97, 114, 32, 95, 114, 101, 115, 117, 108, 116, 32, 58, 61, 32, 82, 73, 68,
+    40, 41, 10, 9, 118, 97, 114, 32, 95, 113, 117, 101, 117, 101, 32, 58, 61, 32, 82, 73, 68, 40, 41, 10,
+    9, 118, 97, 114, 32, 95, 100, 105, 109, 115, 32, 58, 61, 32, 86, 101, 99, 116, 111, 114, 50, 105, 46, 90,
+    69, 82, 79, 10, 9, 118, 97, 114, 32, 95, 103, 101, 110, 101, 114, 97, 116, 105, 111, 110, 32, 58, 61, 32,
+    45, 49, 10, 9, 118, 97, 114, 32, 95, 99, 111, 117, 110, 116, 101, 114, 32, 58, 61, 32, 48, 10, 9, 118,
+    97, 114, 32, 95, 100, 101, 97, 100, 32, 58, 61, 32, 102, 97, 108, 115, 101, 10, 10, 9, 102, 117, 110, 99,
+    32, 95, 105, 110, 105, 116, 40, 41, 45, 62, 118, 111, 105, 100, 58, 10, 9, 9, 101, 102, 102, 101, 99, 116,
+    95, 99, 97, 108, 108, 98, 97, 99, 107, 95, 116, 121, 112, 101, 61, 69, 70, 70, 69, 67, 84, 95, 67, 65,
+    76, 76, 66, 65, 67, 75, 95, 84, 89, 80, 69, 95, 80, 79, 83, 84, 95, 83, 75, 89, 10, 9, 9, 97,
+    99, 99, 101, 115, 115, 95, 114, 101, 115, 111, 108, 118, 101, 100, 95, 99, 111, 108, 111, 114, 61, 116, 114, 117,
+    101, 10, 9, 9, 97, 99, 99, 101, 115, 115, 95, 114, 101, 115, 111, 108, 118, 101, 100, 95, 100, 101, 112, 116,
+    104, 61, 116, 114, 117, 101, 10, 10, 9, 102, 117, 110, 99, 32, 99, 111, 109, 109, 105, 116, 40, 115, 116, 97,
+    116, 101, 58, 68, 105, 99, 116, 105, 111, 110, 97, 114, 121, 41, 45, 62, 118, 111, 105, 100, 58, 10, 9, 9,
+    95, 108, 111, 99, 107, 46, 108, 111, 99, 107, 40, 41, 10, 9, 9, 95, 115, 116, 97, 116, 101, 61, 115, 116,
+    97, 116, 101, 10, 9, 9, 95, 108, 111, 99, 107, 46, 117, 110, 108, 111, 99, 107, 40, 41, 10, 10, 9, 102,
+    117, 110, 99, 32, 115, 116, 97, 116, 117, 115, 40, 41, 45, 62, 68, 105, 99, 116, 105, 111, 110, 97, 114, 121,
+    58, 10, 9, 9, 95, 108, 111, 99, 107, 46, 108, 111, 99, 107, 40, 41, 10, 9, 9, 118, 97, 114, 32, 118,
+    58, 61, 95, 115, 116, 97, 116, 117, 115, 46, 100, 117, 112, 108, 105, 99, 97, 116, 101, 40, 41, 10, 9, 9,
+    95, 108, 111, 99, 107, 46, 117, 110, 108, 111, 99, 107, 40, 41, 10, 9, 9, 114, 101, 116, 117, 114, 110, 32,
+    118, 10, 10, 9, 102, 117, 110, 99, 32, 95, 110, 111, 116, 101, 40, 118, 58, 68, 105, 99, 116, 105, 111, 110,
+    97, 114, 121, 41, 45, 62, 118, 111, 105, 100, 58, 10, 9, 9, 95, 108, 111, 99, 107, 46, 108, 111, 99, 107,
+    40, 41, 10, 9, 9, 95, 115, 116, 97, 116, 117, 115, 61, 118, 10, 9, 9, 95, 108, 111, 99, 107, 46, 117,
+    110, 108, 111, 99, 107, 40, 41, 10, 10, 9, 102, 117, 110, 99, 32, 95, 107, 101, 101, 112, 40, 100, 58, 68,
+    105, 99, 116, 105, 111, 110, 97, 114, 121, 44, 107, 101, 121, 58, 83, 116, 114, 105, 110, 103, 44, 114, 105, 100,
+    58, 82, 73, 68, 41, 45, 62, 82, 73, 68, 58, 10, 9, 9, 105, 102, 32, 114, 105, 100, 46, 105, 115, 95,
+    118, 97, 108, 105, 100, 40, 41, 58, 32, 100, 91, 107, 101, 121, 93, 61, 114, 105, 100, 10, 9, 9, 114, 101,
+    116, 117, 114, 110, 32, 114, 105, 100, 10, 10, 9, 102, 117, 110, 99, 32, 95, 102, 114, 101, 101, 40, 100, 58,
+    68, 105, 99, 116, 105, 111, 110, 97, 114, 121, 41, 45, 62, 118, 111, 105, 100, 58, 10, 9, 9, 118, 97, 114,
+    32, 107, 115, 58, 61, 100, 46, 107, 101, 121, 115, 40, 41, 10, 9, 9, 107, 115, 46, 114, 101, 118, 101, 114,
+    115, 101, 40, 41, 10, 9, 9, 102, 111, 114, 32, 107, 32, 105, 110, 32, 107, 115, 58, 10, 9, 9, 9, 118,
+    97, 114, 32, 114, 105, 100, 58, 82, 73, 68, 61, 100, 91, 107, 93, 10, 9, 9, 9, 105, 102, 32, 114, 105,
+    100, 46, 105, 115, 95, 118, 97, 108, 105, 100, 40, 41, 58, 95, 114, 100, 46, 102, 114, 101, 101, 95, 114, 105,
+    100, 40, 114, 105, 100, 41, 10, 9, 9, 100, 46, 99, 108, 101, 97, 114, 40, 41, 10, 10, 9, 102, 117, 110,
+    99, 32, 100, 105, 115, 112, 111, 115, 101, 40, 41, 45, 62, 118, 111, 105, 100, 58, 10, 9, 9, 101, 110, 97,
+    98, 108, 101, 100, 61, 102, 97, 108, 115, 101, 10, 9, 9, 82, 101, 110, 100, 101, 114, 105, 110, 103, 83, 101,
+    114, 118, 101, 114, 46, 99, 97, 108, 108, 95, 111, 110, 95, 114, 101, 110, 100, 101, 114, 95, 116, 104, 114, 101,
+    97, 100, 40, 95, 100, 105, 115, 112, 111, 115, 101, 95, 103, 112, 117, 41, 10, 10, 9, 102, 117, 110, 99, 32,
+    95, 100, 105, 115, 112, 111, 115, 101, 95, 103, 112, 117, 40, 41, 45, 62, 118, 111, 105, 100, 58, 10, 9, 9,
+    95, 100, 101, 97, 100, 61, 116, 114, 117, 101, 10, 9, 9, 105, 102, 32, 95, 114, 100, 58, 10, 9, 9, 9,
+    95, 102, 114, 101, 101, 40, 95, 115, 99, 101, 110, 101, 41, 10, 9, 9, 9, 105, 102, 32, 95, 114, 101, 115,
+    117, 108, 116, 46, 105, 115, 95, 118, 97, 108, 105, 100, 40, 41, 58, 32, 95, 114, 100, 46, 102, 114, 101, 101,
+    95, 114, 105, 100, 40, 95, 114, 101, 115, 117, 108, 116, 41, 10, 9, 9, 9, 95, 114, 101, 115, 117, 108, 116,
+    61, 82, 73, 68, 40, 41, 10, 9, 9, 9, 105, 102, 32, 95, 113, 117, 101, 117, 101, 46, 105, 115, 95, 118,
+    97, 108, 105, 100, 40, 41, 58, 32, 95, 114, 100, 46, 102, 114, 101, 101, 95, 114, 105, 100, 40, 95, 113, 117,
+    101, 117, 101, 41, 10, 9, 9, 9, 95, 113, 117, 101, 117, 101, 61, 82, 73, 68, 40, 41, 10, 9, 9, 9,
+    95, 102, 114, 101, 101, 40, 95, 103, 108, 111, 98, 97, 108, 41, 10, 10, 9, 102, 117, 110, 99, 32, 95, 117,
+    110, 105, 102, 111, 114, 109, 40, 107, 105, 110, 100, 58, 105, 110, 116, 44, 115, 108, 111, 116, 58, 105, 110, 116,
+    44, 105, 116, 101, 109, 115, 58, 65, 114, 114, 97, 121, 41, 45, 62, 82, 68, 85, 110, 105, 102, 111, 114, 109,
+    58, 10, 9, 9, 118, 97, 114, 32, 117, 58, 61, 82, 68, 85, 110, 105, 102, 111, 114, 109, 46, 110, 101, 119,
+    40, 41, 10, 9, 9, 117, 46, 117, 110, 105, 102, 111, 114, 109, 95, 116, 121, 112, 101, 61, 107, 105, 110, 100,
+    59, 117, 46, 98, 105, 110, 100, 105, 110, 103, 61, 115, 108, 111, 116, 10, 9, 9, 102, 111, 114, 32, 105, 116,
+    101, 109, 32, 105, 110, 32, 105, 116, 101, 109, 115, 58, 117, 46, 97, 100, 100, 95, 105, 100, 40, 105, 116, 101,
+    109, 41, 10, 9, 9, 114, 101, 116, 117, 114, 110, 32, 117, 10, 10, 9, 102, 117, 110, 99, 32, 95, 99, 111,
+    109, 112, 117, 116, 101, 40, 115, 111, 117, 114, 99, 101, 58, 83, 116, 114, 105, 110, 103, 44, 110, 97, 109, 101,
+    58, 83, 116, 114, 105, 110, 103, 41, 45, 62, 82, 73, 68, 58, 10, 9, 9, 118, 97, 114, 32, 115, 104, 58,
+    61, 82, 68, 83, 104, 97, 100, 101, 114, 83, 111, 117, 114, 99, 101, 46, 110, 101, 119, 40, 41, 59, 115, 104,
+    46, 115, 111, 117, 114, 99, 101, 95, 99, 111, 109, 112, 117, 116, 101, 61, 115, 111, 117, 114, 99, 101, 10, 9,
+    9, 118, 97, 114, 32, 99, 58, 61, 95, 114, 100, 46, 115, 104, 97, 100, 101, 114, 95, 99, 111, 109, 112, 105,
+    108, 101, 95, 115, 112, 105, 114, 118, 95, 102, 114, 111, 109, 95, 115, 111, 117, 114, 99, 101, 40, 115, 104, 41,
+    10, 9, 9, 118, 97, 114, 32, 101, 114, 114, 58, 61, 99, 46, 103, 101, 116, 95, 115, 116, 97, 103, 101, 95,
+    99, 111, 109, 112, 105, 108, 101, 95, 101, 114, 114, 111, 114, 40, 82, 101, 110, 100, 101, 114, 105, 110, 103, 68,
+    101, 118, 105, 99, 101, 46, 83, 72, 65, 68, 69, 82, 95, 83, 84, 65, 71, 69, 95, 67, 79, 77, 80, 85,
+    84, 69, 41, 10, 9, 9, 105, 102, 32, 110, 111, 116, 32, 101, 114, 114, 46, 105, 115, 95, 101, 109, 112, 116,
+    121, 40, 41, 58, 10, 9, 9, 9, 112, 117, 115, 104, 95, 101, 114, 114, 111, 114, 40, 34, 76, 105, 118, 101,
+    32, 109, 105, 114, 114, 111, 114, 32, 34, 43, 110, 97, 109, 101, 43, 34, 58, 32, 34, 43, 101, 114, 114, 41,
+    59, 114, 101, 116, 117, 114, 110, 32, 82, 73, 68, 40, 41, 10, 9, 9, 118, 97, 114, 32, 115, 104, 97, 100,
+    101, 114, 58, 61, 95, 107, 101, 101, 112, 40, 95, 103, 108, 111, 98, 97, 108, 44, 110, 97, 109, 101, 44, 95,
+    114, 100, 46, 115, 104, 97, 100, 101, 114, 95, 99, 114, 101, 97, 116, 101, 95, 102, 114, 111, 109, 95, 115, 112,
+    105, 114, 118, 40, 99, 41, 41, 10, 9, 9, 105, 102, 32, 110, 111, 116, 32, 115, 104, 97, 100, 101, 114, 46,
+    105, 115, 95, 118, 97, 108, 105, 100, 40, 41, 58, 114, 101, 116, 117, 114, 110, 32, 82, 73, 68, 40, 41, 10,
+    9, 9, 114, 101, 116, 117, 114, 110, 32, 95, 107, 101, 101, 112, 40, 95, 103, 108, 111, 98, 97, 108, 44, 110,
+    97, 109, 101, 43, 34, 95, 112, 105, 112, 101, 34, 44, 95, 114, 100, 46, 99, 111, 109, 112, 117, 116, 101, 95,
+    112, 105, 112, 101, 108, 105, 110, 101, 95, 99, 114, 101, 97, 116, 101, 40, 115, 104, 97, 100, 101, 114, 41, 41,
+    10, 10, 9, 102, 117, 110, 99, 32, 95, 112, 114, 101, 112, 97, 114, 101, 40, 41, 45, 62, 98, 111, 111, 108,
+    58, 10, 9, 9, 105, 102, 32, 95, 103, 108, 111, 98, 97, 108, 46, 104, 97, 115, 40, 34, 99, 111, 109, 112,
+    111, 115, 101, 95, 112, 105, 112, 101, 34, 41, 58, 114, 101, 116, 117, 114, 110, 32, 116, 114, 117, 101, 10, 9,
+    9, 105, 102, 32, 110, 111, 116, 32, 95, 103, 108, 111, 98, 97, 108, 46, 105, 115, 95, 101, 109, 112, 116, 121,
+    40, 41, 58, 114, 101, 116, 117, 114, 110, 32, 102, 97, 108, 115, 101, 10, 9, 9, 105, 102, 32, 110, 111, 116,
+    32, 95, 99, 111, 109, 112, 117, 116, 101, 40, 83, 46, 67, 76, 65, 83, 83, 73, 70, 89, 44, 34, 99, 108,
+    97, 115, 115, 105, 102, 121, 34, 41, 46, 105, 115, 95, 118, 97, 108, 105, 100, 40, 41, 32, 111, 114, 32, 110,
+    111, 116, 32, 95, 99, 111, 109, 112, 117, 116, 101, 40, 83, 46, 67, 79, 77, 80, 79, 83, 69, 44, 34, 99,
+    111, 109, 112, 111, 115, 101, 34, 41, 46, 105, 115, 95, 118, 97, 108, 105, 100, 40, 41, 58, 114, 101, 116, 117,
+    114, 110, 32, 102, 97, 108, 115, 101, 10, 9, 9, 95, 107, 101, 101, 112, 40, 95, 103, 108, 111, 98, 97, 108,
+    44, 34, 115, 97, 109, 112, 108, 101, 114, 34, 44, 95, 114, 100, 46, 115, 97, 109, 112, 108, 101, 114, 95, 99,
+    114, 101, 97, 116, 101, 40, 82, 68, 83, 97, 109, 112, 108, 101, 114, 83, 116, 97, 116, 101, 46, 110, 101, 119,
+    40, 41, 41, 41, 10, 9, 9, 95, 107, 101, 101, 112, 40, 95, 103, 108, 111, 98, 97, 108, 44, 34, 117, 98,
+    111, 34, 44, 95, 114, 100, 46, 117, 110, 105, 102, 111, 114, 109, 95, 98, 117, 102, 102, 101, 114, 95, 99, 114,
+    101, 97, 116, 101, 40, 50, 53, 54, 41, 41, 10, 9, 9, 95, 107, 101, 101, 112, 40, 95, 103, 108, 111, 98,
+    97, 108, 44, 34, 99, 111, 117, 110, 116, 115, 34, 44, 95, 114, 100, 46, 115, 116, 111, 114, 97, 103, 101, 95,
+    98, 117, 102, 102, 101, 114, 95, 99, 114, 101, 97, 116, 101, 40, 51, 50, 41, 41, 10, 9, 9, 114, 101, 116,
+    117, 114, 110, 32, 95, 103, 108, 111, 98, 97, 108, 46, 104, 97, 115, 95, 97, 108, 108, 40, 91, 34, 115, 97,
+    109, 112, 108, 101, 114, 34, 44, 34, 117, 98, 111, 34, 44, 34, 99, 111, 117, 110, 116, 115, 34, 93, 41, 10,
+    10, 9, 102, 117, 110, 99, 32, 95, 114, 116, 95, 112, 105, 112, 101, 108, 105, 110, 101, 40, 41, 45, 62, 98,
+    111, 111, 108, 58, 10, 9, 9, 105, 102, 32, 95, 103, 108, 111, 98, 97, 108, 46, 104, 97, 115, 40, 34, 114,
+    116, 95, 112, 105, 112, 101, 34, 41, 58, 114, 101, 116, 117, 114, 110, 32, 116, 114, 117, 101, 10, 9, 9, 105,
+    102, 32, 95, 103, 108, 111, 98, 97, 108, 46, 104, 97, 115, 40, 34, 114, 116, 95, 115, 104, 97, 100, 101, 114,
+    34, 41, 58, 114, 101, 116, 117, 114, 110, 32, 102, 97, 108, 115, 101, 10, 9, 9, 118, 97, 114, 32, 115, 104,
+    58, 61, 82, 68, 83, 104, 97, 100, 101, 114, 83, 111, 117, 114, 99, 101, 46, 110, 101, 119, 40, 41, 10, 9,
+    9, 115, 104, 46, 115, 111, 117, 114, 99, 101, 95, 114, 97, 121, 103, 101, 110, 61, 83, 46, 82, 65, 89, 71,
+    69, 78, 59, 115, 104, 46, 115, 111, 117, 114, 99, 101, 95, 109, 105, 115, 115, 61, 83, 46, 77, 73, 83, 83,
+    59, 115, 104, 46, 115, 111, 117, 114, 99, 101, 95, 99, 108, 111, 115, 101, 115, 116, 95, 104, 105, 116, 61, 83,
+    46, 72, 73, 84, 10, 9, 9, 118, 97, 114, 32, 99, 58, 61, 95, 114, 100, 46, 115, 104, 97, 100, 101, 114,
+    95, 99, 111, 109, 112, 105, 108, 101, 95, 115, 112, 105, 114, 118, 95, 102, 114, 111, 109, 95, 115, 111, 117, 114,
+    99, 101, 40, 115, 104, 41, 10, 9, 9, 102, 111, 114, 32, 115, 116, 97, 103, 101, 32, 105, 110, 32, 91, 82,
+    101, 110, 100, 101, 114, 105, 110, 103, 68, 101, 118, 105, 99, 101, 46, 83, 72, 65, 68, 69, 82, 95, 83, 84,
+    65, 71, 69, 95, 82, 65, 89, 71, 69, 78, 44, 82, 101, 110, 100, 101, 114, 105, 110, 103, 68, 101, 118, 105,
+    99, 101, 46, 83, 72, 65, 68, 69, 82, 95, 83, 84, 65, 71, 69, 95, 77, 73, 83, 83, 44, 82, 101, 110,
+    100, 101, 114, 105, 110, 103, 68, 101, 118, 105, 99, 101, 46, 83, 72, 65, 68, 69, 82, 95, 83, 84, 65, 71,
+    69, 95, 67, 76, 79, 83, 69, 83, 84, 95, 72, 73, 84, 93, 58, 10, 9, 9, 9, 105, 102, 32, 110, 111,
+    116, 32, 99, 46, 103, 101, 116, 95, 115, 116, 97, 103, 101, 95, 99, 111, 109, 112, 105, 108, 101, 95, 101, 114,
+    114, 111, 114, 40, 115, 116, 97, 103, 101, 41, 46, 105, 115, 95, 101, 109, 112, 116, 121, 40, 41, 58, 10, 9,
+    9, 9, 9, 112, 117, 115, 104, 95, 101, 114, 114, 111, 114, 40, 34, 76, 105, 118, 101, 32, 109, 105, 114, 114,
+    111, 114, 32, 82, 84, 58, 32, 34, 43, 99, 46, 103, 101, 116, 95, 115, 116, 97, 103, 101, 95, 99, 111, 109,
+    112, 105, 108, 101, 95, 101, 114, 114, 111, 114, 40, 115, 116, 97, 103, 101, 41, 41, 59, 114, 101, 116, 117, 114,
+    110, 32, 102, 97, 108, 115, 101, 10, 9, 9, 118, 97, 114, 32, 115, 104, 97, 100, 101, 114, 58, 61, 95, 107,
+    101, 101, 112, 40, 95, 103, 108, 111, 98, 97, 108, 44, 34, 114, 116, 95, 115, 104, 97, 100, 101, 114, 34, 44,
+    95, 114, 100, 46, 115, 104, 97, 100, 101, 114, 95, 99, 114, 101, 97, 116, 101, 95, 102, 114, 111, 109, 95, 115,
+    112, 105, 114, 118, 40, 99, 41, 41, 10, 9, 9, 105, 102, 32, 110, 111, 116, 32, 115, 104, 97, 100, 101, 114,
+    46, 105, 115, 95, 118, 97, 108, 105, 100, 40, 41, 58, 114, 101, 116, 117, 114, 110, 32, 102, 97, 108, 115, 101,
+    10, 9, 9, 118, 97, 114, 32, 115, 116, 58, 61, 82, 68, 80, 105, 112, 101, 108, 105, 110, 101, 83, 104, 97,
+    100, 101, 114, 46, 110, 101, 119, 40, 41, 59, 115, 116, 46, 115, 104, 97, 100, 101, 114, 61, 115, 104, 97, 100,
+    101, 114, 10, 9, 9, 118, 97, 114, 32, 103, 114, 111, 117, 112, 58, 61, 82, 68, 72, 105, 116, 71, 114, 111,
+    117, 112, 46, 110, 101, 119, 40, 41, 59, 103, 114, 111, 117, 112, 46, 99, 108, 111, 115, 101, 115, 116, 95, 104,
+    105, 116, 95, 115, 104, 97, 100, 101, 114, 61, 115, 116, 10, 9, 9, 118, 97, 114, 32, 112, 105, 112, 101, 58,
+    61, 95, 107, 101, 101, 112, 40, 95, 103, 108, 111, 98, 97, 108, 44, 34, 114, 116, 95, 112, 105, 112, 101, 34,
+    44, 95, 114, 100, 46, 114, 97, 121, 116, 114, 97, 99, 105, 110, 103, 95, 112, 105, 112, 101, 108, 105, 110, 101,
+    95, 99, 114, 101, 97, 116, 101, 40, 91, 115, 116, 93, 44, 91, 115, 116, 93, 44, 91, 103, 114, 111, 117, 112,
+    93, 44, 49, 41, 41, 10, 9, 9, 114, 101, 116, 117, 114, 110, 32, 112, 105, 112, 101, 46, 105, 115, 95, 118,
+    97, 108, 105, 100, 40, 41, 10, 10, 9, 102, 117, 110, 99, 32, 95, 103, 101, 111, 109, 101, 116, 114, 121, 40,
+    100, 97, 116, 97, 58, 68, 105, 99, 116, 105, 111, 110, 97, 114, 121, 41, 45, 62, 98, 111, 111, 108, 58, 10,
+    9, 9, 105, 102, 32, 95, 103, 101, 110, 101, 114, 97, 116, 105, 111, 110, 61, 61, 105, 110, 116, 40, 100, 97,
+    116, 97, 46, 103, 101, 110, 41, 58, 114, 101, 116, 117, 114, 110, 32, 95, 115, 99, 101, 110, 101, 46, 104, 97,
+    115, 40, 34, 116, 108, 97, 115, 34, 41, 32, 97, 110, 100, 32, 95, 115, 99, 101, 110, 101, 46, 104, 97, 115,
+    40, 34, 99, 111, 108, 111, 114, 115, 34, 41, 10, 9, 9, 95, 103, 101, 110, 101, 114, 97, 116, 105, 111, 110,
+    61, 100, 97, 116, 97, 46, 103, 101, 110, 10, 9, 9, 95, 102, 114, 101, 101, 40, 95, 115, 99, 101, 110, 101,
+    41, 10, 9, 9, 118, 97, 114, 32, 118, 58, 80, 97, 99, 107, 101, 100, 70, 108, 111, 97, 116, 51, 50, 65,
+    114, 114, 97, 121, 61, 100, 97, 116, 97, 46, 118, 101, 114, 116, 105, 99, 101, 115, 10, 9, 9, 118, 97, 114,
+    32, 99, 111, 108, 111, 114, 58, 80, 97, 99, 107, 101, 100, 70, 108, 111, 97, 116, 51, 50, 65, 114, 114, 97,
+    121, 61, 100, 97, 116, 97, 46, 99, 111, 108, 111, 114, 115, 10, 9, 9, 105, 102, 32, 118, 46, 105, 115, 95,
+    101, 109, 112, 116, 121, 40, 41, 32, 111, 114, 32, 118, 46, 115, 105, 122, 101, 40, 41, 37, 57, 33, 61, 48,
+    32, 111, 114, 32, 99, 111, 108, 111, 114, 46, 115, 105, 122, 101, 40, 41, 33, 61, 105, 110, 116, 40, 118, 46,
+    115, 105, 122, 101, 40, 41, 47, 57, 46, 48, 41, 42, 52, 58, 114, 101, 116, 117, 114, 110, 32, 102, 97, 108,
+    115, 101, 10, 9, 9, 118, 97, 114, 32, 118, 98, 58, 61, 95, 107, 101, 101, 112, 40, 95, 115, 99, 101, 110,
+    101, 44, 34, 118, 98, 34, 44, 95, 114, 100, 46, 118, 101, 114, 116, 101, 120, 95, 98, 117, 102, 102, 101, 114,
+    95, 99, 114, 101, 97, 116, 101, 40, 118, 46, 115, 105, 122, 101, 40, 41, 42, 52, 44, 118, 46, 116, 111, 95,
+    98, 121, 116, 101, 95, 97, 114, 114, 97, 121, 40, 41, 44, 82, 101, 110, 100, 101, 114, 105, 110, 103, 68, 101,
+    118, 105, 99, 101, 46, 66, 85, 70, 70, 69, 82, 95, 67, 82, 69, 65, 84, 73, 79, 78, 95, 65, 67, 67,
+    69, 76, 69, 82, 65, 84, 73, 79, 78, 95, 83, 84, 82, 85, 67, 84, 85, 82, 69, 95, 66, 85, 73, 76,
+    68, 95, 73, 78, 80, 85, 84, 95, 82, 69, 65, 68, 95, 79, 78, 76, 89, 95, 66, 73, 84, 41, 41, 10,
+    9, 9, 105, 102, 32, 110, 111, 116, 32, 118, 98, 46, 105, 115, 95, 118, 97, 108, 105, 100, 40, 41, 58, 114,
+    101, 116, 117, 114, 110, 32, 102, 97, 108, 115, 101, 10, 9, 9, 118, 97, 114, 32, 103, 101, 111, 109, 58, 61,
+    82, 68, 65, 99, 99, 101, 108, 101, 114, 97, 116, 105, 111, 110, 83, 116, 114, 117, 99, 116, 117, 114, 101, 71,
+    101, 111, 109, 101, 116, 114, 121, 46, 110, 101, 119, 40, 41, 59, 103, 101, 111, 109, 46, 118, 101, 114, 116, 101,
+    120, 95, 99, 111, 117, 110, 116, 61, 105, 110, 116, 40, 118, 46, 115, 105, 122, 101, 40, 41, 47, 51, 46, 48,
+    41, 59, 103, 101, 111, 109, 46, 118, 101, 114, 116, 101, 120, 95, 115, 116, 114, 105, 100, 101, 61, 49, 50, 10,
+    9, 9, 103, 101, 111, 109, 46, 118, 101, 114, 116, 101, 120, 95, 102, 111, 114, 109, 97, 116, 61, 82, 101, 110,
+    100, 101, 114, 105, 110, 103, 68, 101, 118, 105, 99, 101, 46, 68, 65, 84, 65, 95, 70, 79, 82, 77, 65, 84,
+    95, 82, 51, 50, 71, 51, 50, 66, 51, 50, 95, 83, 70, 76, 79, 65, 84, 59, 103, 101, 111, 109, 46, 118,
+    101, 114, 116, 101, 120, 95, 98, 117, 102, 102, 101, 114, 61, 118, 98, 59, 103, 101, 111, 109, 46, 102, 108, 97,
+    103, 115, 61, 82, 101, 110, 100, 101, 114, 105, 110, 103, 68, 101, 118, 105, 99, 101, 46, 65, 67, 67, 69, 76,
+    69, 82, 65, 84, 73, 79, 78, 95, 83, 84, 82, 85, 67, 84, 85, 82, 69, 95, 71, 69, 79, 77, 69, 84,
+    82, 89, 95, 79, 80, 65, 81, 85, 69, 95, 66, 73, 84, 10, 9, 9, 118, 97, 114, 32, 98, 108, 97, 115,
+    58, 61, 95, 107, 101, 101, 112, 40, 95, 115, 99, 101, 110, 101, 44, 34, 98, 108, 97, 115, 34, 44, 95, 114,
+    100, 46, 98, 108, 97, 115, 95, 99, 114, 101, 97, 116, 101, 40, 91, 103, 101, 111, 109, 93, 44, 48, 41, 41,
+    10, 9, 9, 105, 102, 32, 110, 111, 116, 32, 98, 108, 97, 115, 46, 105, 115, 95, 118, 97, 108, 105, 100, 40,
+    41, 32, 111, 114, 32, 95, 114, 100, 46, 98, 108, 97, 115, 95, 98, 117, 105, 108, 100, 40, 98, 108, 97, 115,
+    41, 33, 61, 79, 75, 58, 114, 101, 116, 117, 114, 110, 32, 102, 97, 108, 115, 101, 10, 9, 9, 118, 97, 114,
+    32, 115, 98, 116, 58, 61, 95, 107, 101, 101, 112, 40, 95, 115, 99, 101, 110, 101, 44, 34, 115, 98, 116, 34,
+    44, 95, 114, 100, 46, 104, 105, 116, 95, 115, 98, 116, 95, 99, 114, 101, 97, 116, 101, 40, 95, 103, 108, 111,
+    98, 97, 108, 46, 114, 116, 95, 112, 105, 112, 101, 44, 49, 41, 41, 10, 9, 9, 105, 102, 32, 110, 111, 116,
+    32, 115, 98, 116, 46, 105, 115, 95, 118, 97, 108, 105, 100, 40, 41, 58, 114, 101, 116, 117, 114, 110, 32, 102,
+    97, 108, 115, 101, 10, 9, 9, 118, 97, 114, 32, 115, 108, 111, 116, 58, 61, 95, 114, 100, 46, 104, 105, 116,
+    95, 115, 98, 116, 95, 114, 97, 110, 103, 101, 95, 97, 108, 108, 111, 99, 40, 115, 98, 116, 44, 49, 41, 10,
+    9, 9, 105, 102, 32, 115, 108, 111, 116, 61, 61, 48, 32, 111, 114, 32, 95, 114, 100, 46, 104, 105, 116, 95,
+    115, 98, 116, 95, 114, 97, 110, 103, 101, 95, 117, 112, 100, 97, 116, 101, 40, 115, 98, 116, 44, 115, 108, 111,
+    116, 44, 48, 44, 91, 48, 93, 41, 33, 61, 79, 75, 58, 114, 101, 116, 117, 114, 110, 32, 102, 97, 108, 115,
+    101, 10, 9, 9, 118, 97, 114, 32, 116, 108, 97, 115, 58, 61, 95, 107, 101, 101, 112, 40, 95, 115, 99, 101,
+    110, 101, 44, 34, 116, 108, 97, 115, 34, 44, 95, 114, 100, 46, 116, 108, 97, 115, 95, 99, 114, 101, 97, 116,
+    101, 40, 49, 44, 48, 41, 41, 10, 9, 9, 105, 102, 32, 110, 111, 116, 32, 116, 108, 97, 115, 46, 105, 115,
+    95, 118, 97, 108, 105, 100, 40, 41, 58, 114, 101, 116, 117, 114, 110, 32, 102, 97, 108, 115, 101, 10, 9, 9,
+    118, 97, 114, 32, 105, 110, 115, 58, 61, 82, 68, 65, 99, 99, 101, 108, 101, 114, 97, 116, 105, 111, 110, 83,
+    116, 114, 117, 99, 116, 117, 114, 101, 73, 110, 115, 116, 97, 110, 99, 101, 46, 110, 101, 119, 40, 41, 59, 105,
+    110, 115, 46, 98, 108, 97, 115, 61, 98, 108, 97, 115, 59, 105, 110, 115, 46, 104, 105, 116, 95, 115, 98, 116,
+    95, 114, 97, 110, 103, 101, 61, 115, 108, 111, 116, 10, 9, 9, 105, 102, 32, 95, 114, 100, 46, 116, 108, 97,
+    115, 95, 98, 117, 105, 108, 100, 40, 116, 108, 97, 115, 44, 91, 105, 110, 115, 93, 41, 33, 61, 79, 75, 58,
+    114, 101, 116, 117, 114, 110, 32, 102, 97, 108, 115, 101, 10, 9, 9, 114, 101, 116, 117, 114, 110, 32, 95, 107,
+    101, 101, 112, 40, 95, 115, 99, 101, 110, 101, 44, 34, 99, 111, 108, 111, 114, 115, 34, 44, 95, 114, 100, 46,
+    115, 116, 111, 114, 97, 103, 101, 95, 98, 117, 102, 102, 101, 114, 95, 99, 114, 101, 97, 116, 101, 40, 99, 111,
+    108, 111, 114, 46, 115, 105, 122, 101, 40, 41, 42, 52, 44, 99, 111, 108, 111, 114, 46, 116, 111, 95, 98, 121,
+    116, 101, 95, 97, 114, 114, 97, 121, 40, 41, 41, 41, 46, 105, 115, 95, 118, 97, 108, 105, 100, 40, 41, 10,
+    10, 9, 102, 117, 110, 99, 32, 95, 109, 97, 116, 114, 105, 120, 40, 100, 115, 116, 58, 80, 97, 99, 107, 101,
+    100, 70, 108, 111, 97, 116, 51, 50, 65, 114, 114, 97, 121, 44, 112, 58, 80, 114, 111, 106, 101, 99, 116, 105,
+    111, 110, 41, 45, 62, 118, 111, 105, 100, 58, 10, 9, 9, 102, 111, 114, 32, 99, 111, 108, 32, 105, 110, 32,
+    91, 112, 46, 120, 44, 112, 46, 121, 44, 112, 46, 122, 44, 112, 46, 119, 93, 58, 10, 9, 9, 9, 100, 115,
+    116, 46, 97, 112, 112, 101, 110, 100, 95, 97, 114, 114, 97, 121, 40, 80, 97, 99, 107, 101, 100, 70, 108, 111,
+    97, 116, 51, 50, 65, 114, 114, 97, 121, 40, 91, 99, 111, 108, 46, 120, 44, 99, 111, 108, 46, 121, 44, 99,
+    111, 108, 46, 122, 44, 99, 111, 108, 46, 119, 93, 41, 41, 10, 10, 9, 35, 32, 66, 111, 117, 110, 100, 32,
+    116, 104, 101, 32, 116, 111, 108, 101, 114, 97, 110, 116, 32, 88, 89, 32, 114, 101, 99, 101, 105, 118, 101, 114,
+    32, 105, 110, 32, 116, 104, 101, 32, 115, 97, 109, 101, 32, 112, 114, 111, 106, 101, 99, 116, 105, 111, 110, 32,
+    97, 115, 32, 116, 104, 101, 32, 115, 104, 97, 100, 101, 114, 46, 32, 80, 114, 111, 106, 101, 99, 116, 10, 9,
+    35, 32, 97, 108, 108, 32, 99, 111, 114, 110, 101, 114, 115, 32, 111, 102, 32, 116, 104, 101, 32, 101, 110, 116,
+    105, 114, 101, 32, 97, 99, 99, 101, 112, 116, 101, 100, 32, 112, 114, 105, 115, 109, 44, 32, 110, 111, 116, 32,
+    109, 101, 114, 101, 108, 121, 32, 116, 104, 101, 32, 110, 111, 109, 105, 110, 97, 108, 32, 102, 108, 97, 116, 32,
+    113, 117, 97, 100, 59, 10, 9, 35, 32, 105, 102, 32, 97, 110, 121, 32, 99, 111, 114, 110, 101, 114, 32, 99,
+    114, 111, 115, 115, 101, 115, 32, 116, 104, 101, 32, 99, 97, 109, 101, 114, 97, 32, 112, 108, 97, 110, 101, 44,
+    32, 102, 97, 108, 108, 32, 98, 97, 99, 107, 32, 116, 111, 32, 116, 104, 101, 32, 102, 117, 108, 108, 32, 118,
+    105, 101, 119, 112, 111, 114, 116, 46, 10, 9, 35, 32, 70, 111, 114, 32, 97, 32, 108, 105, 110, 101, 97, 114,
+    32, 116, 114, 97, 110, 115, 102, 111, 114, 109, 32, 97, 110, 100, 32, 119, 62, 48, 44, 32, 116, 104, 101, 32,
+    101, 120, 116, 114, 101, 109, 97, 32, 111, 102, 32, 120, 47, 119, 32, 97, 110, 100, 32, 121, 47, 119, 32, 97,
+    114, 101, 32, 97, 116, 32, 99, 111, 114, 110, 101, 114, 115, 46, 10, 9, 35, 32, 69, 120, 112, 97, 110, 100,
+    32, 98, 121, 32, 116, 119, 111, 32, 112, 105, 120, 101, 108, 115, 32, 116, 111, 32, 99, 111, 118, 101, 114, 32,
+    67, 80, 85, 47, 71, 80, 85, 32, 114, 111, 117, 110, 100, 111, 102, 102, 32, 97, 110, 100, 32, 117, 110, 99,
+    108, 105, 112, 112, 101, 100, 32, 98, 111, 117, 110, 100, 97, 114, 121, 32, 112, 105, 120, 101, 108, 115, 46, 10,
+    9, 102, 117, 110, 99, 32, 95, 109, 97, 116, 114, 105, 120, 95, 105, 110, 102, 95, 109, 97, 120, 40, 112, 58,
+    80, 114, 111, 106, 101, 99, 116, 105, 111, 110, 41, 45, 62, 102, 108, 111, 97, 116, 58, 10, 9, 9, 118, 97,
+    114, 32, 109, 58, 61, 48, 46, 48, 10, 9, 9, 102, 111, 114, 32, 99, 111, 108, 58, 86, 101, 99, 116, 111,
+    114, 52, 32, 105, 110, 32, 91, 112, 46, 120, 44, 112, 46, 121, 44, 112, 46, 122, 44, 112, 46, 119, 93, 58,
+    10, 9, 9, 9, 109, 61, 109, 97, 120, 102, 40, 109, 44, 109, 97, 120, 102, 40, 109, 97, 120, 102, 40, 97,
+    98, 115, 102, 40, 99, 111, 108, 46, 120, 41, 44, 97, 98, 115, 102, 40, 99, 111, 108, 46, 121, 41, 41, 44,
+    109, 97, 120, 102, 40, 97, 98, 115, 102, 40, 99, 111, 108, 46, 122, 41, 44, 97, 98, 115, 102, 40, 99, 111,
+    108, 46, 119, 41, 41, 41, 41, 10, 9, 9, 114, 101, 116, 117, 114, 110, 32, 109, 10, 10, 9, 102, 117, 110,
+    99, 32, 95, 114, 101, 99, 101, 105, 118, 101, 114, 95, 114, 101, 99, 116, 40, 112, 114, 111, 106, 58, 80, 114,
+    111, 106, 101, 99, 116, 105, 111, 110, 44, 112, 114, 111, 106, 95, 105, 110, 118, 58, 80, 114, 111, 106, 101, 99,
+    116, 105, 111, 110, 44, 109, 118, 58, 84, 114, 97, 110, 115, 102, 111, 114, 109, 51, 68, 44, 101, 120, 116, 101,
+    110, 116, 58, 86, 101, 99, 116, 111, 114, 50, 44, 115, 105, 122, 101, 58, 86, 101, 99, 116, 111, 114, 50, 105,
+    41, 45, 62, 82, 101, 99, 116, 50, 105, 58, 10, 9, 9, 118, 97, 114, 32, 102, 117, 108, 108, 58, 61, 82,
+    101, 99, 116, 50, 105, 40, 86, 101, 99, 116, 111, 114, 50, 105, 46, 90, 69, 82, 79, 44, 115, 105, 122, 101,
+    41, 10, 9, 9, 118, 97, 114, 32, 97, 120, 101, 115, 58, 61, 86, 101, 99, 116, 111, 114, 51, 40, 109, 118,
+    46, 98, 97, 115, 105, 115, 46, 120, 46, 108, 101, 110, 103, 116, 104, 40, 41, 44, 109, 118, 46, 98, 97, 115,
+    105, 115, 46, 121, 46, 108, 101, 110, 103, 116, 104, 40, 41, 44, 109, 118, 46, 98, 97, 115, 105, 115, 46, 122,
+    46, 108, 101, 110, 103, 116, 104, 40, 41, 41, 10, 9, 9, 105, 102, 32, 110, 111, 116, 32, 109, 118, 46, 105,
+    115, 95, 102, 105, 110, 105, 116, 101, 40, 41, 32, 111, 114, 32, 109, 118, 46, 111, 114, 105, 103, 105, 110, 46,
+    108, 101, 110, 103, 116, 104, 95, 115, 113, 117, 97, 114, 101, 100, 40, 41, 62, 49, 48, 48, 48, 46, 48, 42,
+    49, 48, 48, 48, 46, 48, 32, 111, 114, 32, 97, 120, 101, 115, 91, 97, 120, 101, 115, 46, 109, 105, 110, 95,
+    97, 120, 105, 115, 95, 105, 110, 100, 101, 120, 40, 41, 93, 60, 46, 48, 53, 32, 111, 114, 32, 97, 120, 101,
+    115, 91, 97, 120, 101, 115, 46, 109, 97, 120, 95, 97, 120, 105, 115, 95, 105, 110, 100, 101, 120, 40, 41, 93,
+    62, 50, 48, 46, 48, 58, 10, 9, 9, 9, 114, 101, 116, 117, 114, 110, 32, 102, 117, 108, 108, 10, 9, 9,
+    105, 102, 32, 97, 98, 115, 102, 40, 109, 118, 46, 98, 97, 115, 105, 115, 46, 100, 101, 116, 101, 114, 109, 105,
+    110, 97, 110, 116, 40, 41, 41, 60, 46, 55, 42, 97, 120, 101, 115, 46, 120, 42, 97, 120, 101, 115, 46, 121,
+    42, 97, 120, 101, 115, 46, 122, 58, 10, 9, 9, 9, 114, 101, 116, 117, 114, 110, 32, 102, 117, 108, 108, 10,
+    9, 9, 118, 97, 114, 32, 99, 111, 110, 100, 105, 116, 105, 111, 110, 105, 110, 103, 58, 61, 95, 109, 97, 116,
+    114, 105, 120, 95, 105, 110, 102, 95, 109, 97, 120, 40, 112, 114, 111, 106, 41, 42, 95, 109, 97, 116, 114, 105,
+    120, 95, 105, 110, 102, 95, 109, 97, 120, 40, 112, 114, 111, 106, 95, 105, 110, 118, 41, 10, 9, 9, 105, 102,
+    32, 110, 111, 116, 32, 105, 115, 95, 102, 105, 110, 105, 116, 101, 40, 99, 111, 110, 100, 105, 116, 105, 111, 110,
+    105, 110, 103, 41, 32, 111, 114, 32, 99, 111, 110, 100, 105, 116, 105, 111, 110, 105, 110, 103, 62, 50, 48, 48,
+    48, 46, 48, 58, 10, 9, 9, 9, 114, 101, 116, 117, 114, 110, 32, 102, 117, 108, 108, 10, 9, 9, 118, 97,
+    114, 32, 109, 105, 110, 105, 109, 117, 109, 58, 61, 86, 101, 99, 116, 111, 114, 50, 40, 73, 78, 70, 44, 73,
+    78, 70, 41, 10, 9, 9, 118, 97, 114, 32, 109, 97, 120, 105, 109, 117, 109, 58, 61, 86, 101, 99, 116, 111,
+    114, 50, 40, 45, 73, 78, 70, 44, 45, 73, 78, 70, 41, 10, 9, 9, 102, 111, 114, 32, 105, 32, 105, 110,
+    32, 56, 58, 10, 9, 9, 9, 118, 97, 114, 32, 112, 58, 61, 86, 101, 99, 116, 111, 114, 51, 40, 40, 101,
+    120, 116, 101, 110, 116, 46, 120, 43, 46, 48, 48, 49, 41, 42, 40, 45, 49, 32, 105, 102, 32, 105, 38, 49,
+    32, 101, 108, 115, 101, 32, 49, 41, 44, 40, 101, 120, 116, 101, 110, 116, 46, 121, 43, 46, 48, 48, 49, 41,
+    42, 40, 45, 49, 32, 105, 102, 32, 105, 38, 50, 32, 101, 108, 115, 101, 32, 49, 41, 44, 46, 48, 48, 53,
+    42, 40, 45, 49, 32, 105, 102, 32, 105, 38, 52, 32, 101, 108, 115, 101, 32, 49, 41, 41, 10, 9, 9, 9,
+    118, 97, 114, 32, 119, 111, 114, 108, 100, 58, 61, 109, 118, 42, 112, 10, 9, 9, 9, 118, 97, 114, 32, 99,
+    108, 105, 112, 58, 61, 112, 114, 111, 106, 42, 86, 101, 99, 116, 111, 114, 52, 40, 119, 111, 114, 108, 100, 46,
+    120, 44, 119, 111, 114, 108, 100, 46, 121, 44, 119, 111, 114, 108, 100, 46, 122, 44, 49, 46, 48, 41, 10, 9,
+    9, 9, 105, 102, 32, 110, 111, 116, 32, 99, 108, 105, 112, 46, 105, 115, 95, 102, 105, 110, 105, 116, 101, 40,
+    41, 32, 111, 114, 32, 99, 108, 105, 112, 46, 119, 60, 46, 48, 53, 58, 114, 101, 116, 117, 114, 110, 32, 102,
+    117, 108, 108, 10, 9, 9, 9, 118, 97, 114, 32, 115, 99, 114, 101, 101, 110, 58, 61, 40, 86, 101, 99, 116,
+    111, 114, 50, 40, 99, 108, 105, 112, 46, 120, 44, 99, 108, 105, 112, 46, 121, 41, 47, 99, 108, 105, 112, 46,
+    119, 42, 46, 53, 43, 86, 101, 99, 116, 111, 114, 50, 40, 46, 53, 44, 46, 53, 41, 41, 42, 86, 101, 99,
+    116, 111, 114, 50, 40, 115, 105, 122, 101, 41, 10, 9, 9, 9, 109, 105, 110, 105, 109, 117, 109, 61, 109, 105,
+    110, 105, 109, 117, 109, 46, 109, 105, 110, 40, 115, 99, 114, 101, 101, 110, 41, 10, 9, 9, 9, 109, 97, 120,
+    105, 109, 117, 109, 61, 109, 97, 120, 105, 109, 117, 109, 46, 109, 97, 120, 40, 115, 99, 114, 101, 101, 110, 41,
+    10, 9, 9, 109, 105, 110, 105, 109, 117, 109, 61, 109, 105, 110, 105, 109, 117, 109, 46, 99, 108, 97, 109, 112,
+    40, 86, 101, 99, 116, 111, 114, 50, 40, 45, 50, 44, 45, 50, 41, 44, 86, 101, 99, 116, 111, 114, 50, 40,
+    115, 105, 122, 101, 41, 43, 86, 101, 99, 116, 111, 114, 50, 40, 50, 44, 50, 41, 41, 10, 9, 9, 109, 97,
+    120, 105, 109, 117, 109, 61, 109, 97, 120, 105, 109, 117, 109, 46, 99, 108, 97, 109, 112, 40, 86, 101, 99, 116,
+    111, 114, 50, 40, 45, 50, 44, 45, 50, 41, 44, 86, 101, 99, 116, 111, 114, 50, 40, 115, 105, 122, 101, 41,
+    43, 86, 101, 99, 116, 111, 114, 50, 40, 50, 44, 50, 41, 41, 10, 9, 9, 118, 97, 114, 32, 108, 111, 119,
+    58, 61, 40, 86, 101, 99, 116, 111, 114, 50, 105, 40, 109, 105, 110, 105, 109, 117, 109, 46, 102, 108, 111, 111,
+    114, 40, 41, 41, 45, 86, 101, 99, 116, 111, 114, 50, 105, 40, 50, 44, 50, 41, 41, 46, 99, 108, 97, 109,
+    112, 40, 86, 101, 99, 116, 111, 114, 50, 105, 46, 90, 69, 82, 79, 44, 115, 105, 122, 101, 41, 10, 9, 9,
+    118, 97, 114, 32, 104, 105, 103, 104, 58, 61, 40, 86, 101, 99, 116, 111, 114, 50, 105, 40, 109, 97, 120, 105,
+    109, 117, 109, 46, 99, 101, 105, 108, 40, 41, 41, 43, 86, 101, 99, 116, 111, 114, 50, 105, 40, 50, 44, 50,
+    41, 41, 46, 99, 108, 97, 109, 112, 40, 86, 101, 99, 116, 111, 114, 50, 105, 46, 90, 69, 82, 79, 44, 115,
+    105, 122, 101, 41, 10, 9, 9, 114, 101, 116, 117, 114, 110, 32, 82, 101, 99, 116, 50, 105, 40, 108, 111, 119,
+    44, 104, 105, 103, 104, 45, 108, 111, 119, 41, 10, 10, 9, 102, 117, 110, 99, 32, 95, 99, 111, 109, 112, 117,
+    116, 101, 95, 114, 117, 110, 40, 112, 105, 112, 101, 58, 82, 73, 68, 44, 98, 105, 110, 100, 58, 82, 73, 68,
+    44, 115, 105, 122, 101, 58, 86, 101, 99, 116, 111, 114, 50, 105, 44, 112, 117, 115, 104, 58, 61, 80, 97, 99,
+    107, 101, 100, 66, 121, 116, 101, 65, 114, 114, 97, 121, 40, 41, 41, 45, 62, 118, 111, 105, 100, 58, 10, 9,
+    9, 118, 97, 114, 32, 108, 58, 61, 95, 114, 100, 46, 99, 111, 109, 112, 117, 116, 101, 95, 108, 105, 115, 116,
+    95, 98, 101, 103, 105, 110, 40, 41, 10, 9, 9, 95, 114, 100, 46, 99, 111, 109, 112, 117, 116, 101, 95, 108,
+    105, 115, 116, 95, 98, 105, 110, 100, 95, 99, 111, 109, 112, 117, 116, 101, 95, 112, 105, 112, 101, 108, 105, 110,
+    101, 40, 108, 44, 112, 105, 112, 101, 41, 59, 95, 114, 100, 46, 99, 111, 109, 112, 117, 116, 101, 95, 108, 105,
+    115, 116, 95, 98, 105, 110, 100, 95, 117, 110, 105, 102, 111, 114, 109, 95, 115, 101, 116, 40, 108, 44, 98, 105,
+    110, 100, 44, 48, 41, 10, 9, 9, 105, 102, 32, 110, 111, 116, 32, 112, 117, 115, 104, 46, 105, 115, 95, 101,
+    109, 112, 116, 121, 40, 41, 58, 95, 114, 100, 46, 99, 111, 109, 112, 117, 116, 101, 95, 108, 105, 115, 116, 95,
+    115, 101, 116, 95, 112, 117, 115, 104, 95, 99, 111, 110, 115, 116, 97, 110, 116, 40, 108, 44, 112, 117, 115, 104,
+    44, 112, 117, 115, 104, 46, 115, 105, 122, 101, 40, 41, 41, 10, 9, 9, 95, 114, 100, 46, 99, 111, 109, 112,
+    117, 116, 101, 95, 108, 105, 115, 116, 95, 100, 105, 115, 112, 97, 116, 99, 104, 40, 108, 44, 99, 101, 105, 108,
+    105, 40, 115, 105, 122, 101, 46, 120, 47, 56, 46, 48, 41, 44, 99, 101, 105, 108, 105, 40, 115, 105, 122, 101,
+    46, 121, 47, 56, 46, 48, 41, 44, 49, 41, 59, 95, 114, 100, 46, 99, 111, 109, 112, 117, 116, 101, 95, 108,
+    105, 115, 116, 95, 101, 110, 100, 40, 41, 10, 10, 9, 102, 117, 110, 99, 32, 95, 114, 101, 110, 100, 101, 114,
+    95, 99, 97, 108, 108, 98, 97, 99, 107, 40, 95, 107, 105, 110, 100, 58, 105, 110, 116, 44, 100, 97, 116, 97,
+    58, 82, 101, 110, 100, 101, 114, 68, 97, 116, 97, 41, 45, 62, 118, 111, 105, 100, 58, 10, 9, 9, 105, 102,
+    32, 95, 100, 101, 97, 100, 58, 114, 101, 116, 117, 114, 110, 10, 9, 9, 95, 108, 111, 99, 107, 46, 108, 111,
+    99, 107, 40, 41, 10, 9, 9, 118, 97, 114, 32, 115, 116, 97, 116, 101, 58, 61, 95, 115, 116, 97, 116, 101,
+    10, 9, 9, 95, 108, 111, 99, 107, 46, 117, 110, 108, 111, 99, 107, 40, 41, 10, 9, 9, 105, 102, 32, 115,
+    116, 97, 116, 101, 46, 105, 115, 95, 101, 109, 112, 116, 121, 40, 41, 32, 111, 114, 32, 115, 116, 97, 116, 101,
+    46, 109, 111, 100, 101, 61, 61, 34, 111, 102, 102, 34, 58, 114, 101, 116, 117, 114, 110, 10, 9, 9, 95, 114,
+    100, 61, 82, 101, 110, 100, 101, 114, 105, 110, 103, 83, 101, 114, 118, 101, 114, 46, 103, 101, 116, 95, 114, 101,
+    110, 100, 101, 114, 105, 110, 103, 95, 100, 101, 118, 105, 99, 101, 40, 41, 10, 9, 9, 118, 97, 114, 32, 98,
+    58, 61, 100, 97, 116, 97, 46, 103, 101, 116, 95, 114, 101, 110, 100, 101, 114, 95, 115, 99, 101, 110, 101, 95,
+    98, 117, 102, 102, 101, 114, 115, 40, 41, 32, 97, 115, 32, 82, 101, 110, 100, 101, 114, 83, 99, 101, 110, 101,
+    66, 117, 102, 102, 101, 114, 115, 82, 68, 10, 9, 9, 105, 102, 32, 110, 111, 116, 32, 95, 114, 100, 32, 111,
+    114, 32, 110, 111, 116, 32, 98, 32, 111, 114, 32, 98, 46, 103, 101, 116, 95, 118, 105, 101, 119, 95, 99, 111,
+    117, 110, 116, 40, 41, 33, 61, 49, 58, 10, 9, 9, 9, 95, 110, 111, 116, 101, 40, 123, 34, 98, 97, 99,
+    107, 101, 110, 100, 34, 58, 34, 114, 97, 115, 116, 101, 114, 34, 44, 34, 114, 101, 97, 115, 111, 110, 34, 58,
+    34, 115, 105, 110, 103, 108, 101, 95, 118, 105, 101, 119, 95, 102, 111, 114, 119, 97, 114, 100, 95, 112, 108, 117,
+    115, 95, 114, 101, 113, 117, 105, 114, 101, 100, 34, 125, 41, 59, 114, 101, 116, 117, 114, 110, 10, 9, 9, 118,
+    97, 114, 32, 115, 105, 122, 101, 58, 61, 98, 46, 103, 101, 116, 95, 105, 110, 116, 101, 114, 110, 97, 108, 95,
+    115, 105, 122, 101, 40, 41, 10, 9, 9, 105, 102, 32, 115, 105, 122, 101, 46, 120, 60, 50, 32, 111, 114, 32,
+    115, 105, 122, 101, 46, 121, 60, 50, 32, 111, 114, 32, 115, 105, 122, 101, 46, 120, 42, 115, 105, 122, 101, 46,
+    121, 62, 77, 65, 88, 95, 80, 73, 88, 69, 76, 83, 58, 10, 9, 9, 9, 95, 110, 111, 116, 101, 40, 123,
+    34, 98, 97, 99, 107, 101, 110, 100, 34, 58, 34, 114, 97, 115, 116, 101, 114, 34, 44, 34, 114, 101, 97, 115,
+    111, 110, 34, 58, 34, 115, 105, 122, 101, 95, 111, 117, 116, 95, 111, 102, 95, 98, 111, 117, 110, 100, 115, 34,
+    125, 41, 59, 114, 101, 116, 117, 114, 110, 10, 9, 9, 118, 97, 114, 32, 99, 111, 108, 111, 114, 58, 61, 98,
+    46, 103, 101, 116, 95, 99, 111, 108, 111, 114, 95, 108, 97, 121, 101, 114, 40, 48, 41, 59, 118, 97, 114, 32,
+    100, 101, 112, 116, 104, 58, 61, 98, 46, 103, 101, 116, 95, 100, 101, 112, 116, 104, 95, 108, 97, 121, 101, 114,
+    40, 48, 41, 10, 9, 9, 105, 102, 32, 110, 111, 116, 32, 99, 111, 108, 111, 114, 46, 105, 115, 95, 118, 97,
+    108, 105, 100, 40, 41, 32, 111, 114, 32, 110, 111, 116, 32, 100, 101, 112, 116, 104, 46, 105, 115, 95, 118, 97,
+    108, 105, 100, 40, 41, 58, 114, 101, 116, 117, 114, 110, 10, 9, 9, 118, 97, 114, 32, 102, 109, 116, 58, 61,
+    95, 114, 100, 46, 116, 101, 120, 116, 117, 114, 101, 95, 103, 101, 116, 95, 102, 111, 114, 109, 97, 116, 40, 99,
+    111, 108, 111, 114, 41, 10, 9, 9, 105, 102, 32, 102, 109, 116, 46, 102, 111, 114, 109, 97, 116, 33, 61, 82,
+    101, 110, 100, 101, 114, 105, 110, 103, 68, 101, 118, 105, 99, 101, 46, 68, 65, 84, 65, 95, 70, 79, 82, 77,
+    65, 84, 95, 82, 49, 54, 71, 49, 54, 66, 49, 54, 65, 49, 54, 95, 83, 70, 76, 79, 65, 84, 32, 111,
+    114, 32, 110, 111, 116, 32, 40, 102, 109, 116, 46, 117, 115, 97, 103, 101, 95, 98, 105, 116, 115, 38, 82, 101,
+    110, 100, 101, 114, 105, 110, 103, 68, 101, 118, 105, 99, 101, 46, 84, 69, 88, 84, 85, 82, 69, 95, 85, 83,
+    65, 71, 69, 95, 83, 84, 79, 82, 65, 71, 69, 95, 66, 73, 84, 41, 58, 10, 9, 9, 9, 95, 110, 111,
+    116, 101, 40, 123, 34, 98, 97, 99, 107, 101, 110, 100, 34, 58, 34, 114, 97, 115, 116, 101, 114, 34, 44, 34,
+    114, 101, 97, 115, 111, 110, 34, 58, 34, 117, 110, 115, 117, 112, 112, 111, 114, 116, 101, 100, 95, 99, 111, 108,
+    111, 114, 95, 102, 111, 114, 109, 97, 116, 95, 111, 114, 95, 115, 116, 111, 114, 97, 103, 101, 34, 125, 41, 59,
+    114, 101, 116, 117, 114, 110, 10, 9, 9, 105, 102, 32, 110, 111, 116, 32, 95, 112, 114, 101, 112, 97, 114, 101,
+    40, 41, 58, 10, 9, 9, 9, 95, 110, 111, 116, 101, 40, 123, 34, 98, 97, 99, 107, 101, 110, 100, 34, 58,
+    34, 114, 97, 115, 116, 101, 114, 34, 44, 34, 114, 101, 97, 115, 111, 110, 34, 58, 34, 99, 111, 109, 112, 117,
+    116, 101, 95, 112, 105, 112, 101, 108, 105, 110, 101, 95, 117, 110, 97, 118, 97, 105, 108, 97, 98, 108, 101, 34,
+    125, 41, 59, 114, 101, 116, 117, 114, 110, 10, 9, 9, 118, 97, 114, 32, 112, 105, 120, 101, 108, 115, 58, 61,
+    115, 105, 122, 101, 46, 120, 42, 115, 105, 122, 101, 46, 121, 10, 9, 9, 118, 97, 114, 32, 119, 97, 108, 107,
+    101, 114, 115, 58, 61, 109, 105, 110, 105, 40, 77, 65, 88, 95, 87, 65, 76, 75, 69, 82, 83, 44, 112, 105,
+    120, 101, 108, 115, 41, 10, 9, 9, 105, 102, 32, 95, 100, 105, 109, 115, 33, 61, 115, 105, 122, 101, 32, 111,
+    114, 32, 110, 111, 116, 32, 95, 114, 101, 115, 117, 108, 116, 46, 105, 115, 95, 118, 97, 108, 105, 100, 40, 41,
+    32, 111, 114, 32, 110, 111, 116, 32, 95, 113, 117, 101, 117, 101, 46, 105, 115, 95, 118, 97, 108, 105, 100, 40,
+    41, 58, 10, 9, 9, 9, 118, 97, 114, 32, 98, 117, 102, 58, 61, 95, 114, 100, 46, 115, 116, 111, 114, 97,
+    103, 101, 95, 98, 117, 102, 102, 101, 114, 95, 99, 114, 101, 97, 116, 101, 40, 112, 105, 120, 101, 108, 115, 42,
+    49, 54, 41, 10, 9, 9, 9, 118, 97, 114, 32, 113, 117, 101, 117, 101, 58, 61, 95, 114, 100, 46, 115, 116,
+    111, 114, 97, 103, 101, 95, 98, 117, 102, 102, 101, 114, 95, 99, 114, 101, 97, 116, 101, 40, 112, 105, 120, 101,
+    108, 115, 42, 52, 41, 10, 9, 9, 9, 105, 102, 32, 110, 111, 116, 32, 98, 117, 102, 46, 105, 115, 95, 118,
+    97, 108, 105, 100, 40, 41, 32, 111, 114, 32, 110, 111, 116, 32, 113, 117, 101, 117, 101, 46, 105, 115, 95, 118,
+    97, 108, 105, 100, 40, 41, 58, 10, 9, 9, 9, 9, 105, 102, 32, 98, 117, 102, 46, 105, 115, 95, 118, 97,
+    108, 105, 100, 40, 41, 58, 95, 114, 100, 46, 102, 114, 101, 101, 95, 114, 105, 100, 40, 98, 117, 102, 41, 10,
+    9, 9, 9, 9, 105, 102, 32, 113, 117, 101, 117, 101, 46, 105, 115, 95, 118, 97, 108, 105, 100, 40, 41, 58,
+    95, 114, 100, 46, 102, 114, 101, 101, 95, 114, 105, 100, 40, 113, 117, 101, 117, 101, 41, 10, 9, 9, 9, 9,
+    95, 110, 111, 116, 101, 40, 123, 34, 98, 97, 99, 107, 101, 110, 100, 34, 58, 34, 114, 97, 115, 116, 101, 114,
+    34, 44, 34, 114, 101, 97, 115, 111, 110, 34, 58, 34, 98, 117, 102, 102, 101, 114, 95, 97, 108, 108, 111, 99,
+    97, 116, 105, 111, 110, 95, 102, 97, 105, 108, 101, 100, 34, 125, 41, 59, 114, 101, 116, 117, 114, 110, 10, 9,
+    9, 9, 105, 102, 32, 95, 114, 101, 115, 117, 108, 116, 46, 105, 115, 95, 118, 97, 108, 105, 100, 40, 41, 58,
+    95, 114, 100, 46, 102, 114, 101, 101, 95, 114, 105, 100, 40, 95, 114, 101, 115, 117, 108, 116, 41, 10, 9, 9,
+    9, 105, 102, 32, 95, 113, 117, 101, 117, 101, 46, 105, 115, 95, 118, 97, 108, 105, 100, 40, 41, 58, 95, 114,
+    100, 46, 102, 114, 101, 101, 95, 114, 105, 100, 40, 95, 113, 117, 101, 117, 101, 41, 10, 9, 9, 9, 95, 100,
+    105, 109, 115, 61, 115, 105, 122, 101, 59, 95, 114, 101, 115, 117, 108, 116, 61, 98, 117, 102, 59, 95, 113, 117,
+    101, 117, 101, 61, 113, 117, 101, 117, 101, 10, 9, 9, 118, 97, 114, 32, 115, 100, 58, 61, 100, 97, 116, 97,
+    46, 103, 101, 116, 95, 114, 101, 110, 100, 101, 114, 95, 115, 99, 101, 110, 101, 95, 100, 97, 116, 97, 40, 41,
+    10, 9, 9, 118, 97, 114, 32, 112, 114, 111, 106, 58, 61, 115, 100, 46, 103, 101, 116, 95, 99, 97, 109, 95,
+    112, 114, 111, 106, 101, 99, 116, 105, 111, 110, 40, 41, 42, 80, 114, 111, 106, 101, 99, 116, 105, 111, 110, 40,
+    115, 100, 46, 103, 101, 116, 95, 99, 97, 109, 95, 116, 114, 97, 110, 115, 102, 111, 114, 109, 40, 41, 46, 97,
+    102, 102, 105, 110, 101, 95, 105, 110, 118, 101, 114, 115, 101, 40, 41, 41, 10, 9, 9, 118, 97, 114, 32, 109,
+    118, 58, 84, 114, 97, 110, 115, 102, 111, 114, 109, 51, 68, 61, 115, 116, 97, 116, 101, 46, 109, 105, 114, 114,
+    111, 114, 10, 9, 9, 118, 97, 114, 32, 110, 58, 61, 109, 118, 46, 98, 97, 115, 105, 115, 46, 120, 46, 99,
+    114, 111, 115, 115, 40, 109, 118, 46, 98, 97, 115, 105, 115, 46, 121, 41, 46, 110, 111, 114, 109, 97, 108, 105,
+    122, 101, 100, 40, 41, 10, 9, 9, 118, 97, 114, 32, 112, 114, 111, 106, 95, 105, 110, 118, 58, 61, 112, 114,
+    111, 106, 46, 105, 110, 118, 101, 114, 115, 101, 40, 41, 10, 9, 9, 118, 97, 114, 32, 99, 114, 111, 112, 58,
+    61, 95, 114, 101, 99, 101, 105, 118, 101, 114, 95, 114, 101, 99, 116, 40, 112, 114, 111, 106, 44, 112, 114, 111,
+    106, 95, 105, 110, 118, 44, 109, 118, 44, 115, 116, 97, 116, 101, 46, 101, 120, 116, 101, 110, 116, 44, 115, 105,
+    122, 101, 41, 10, 9, 9, 105, 102, 32, 110, 111, 116, 32, 99, 114, 111, 112, 46, 104, 97, 115, 95, 97, 114,
+    101, 97, 40, 41, 58, 10, 9, 9, 9, 95, 110, 111, 116, 101, 40, 123, 34, 98, 97, 99, 107, 101, 110, 100,
+    34, 58, 34, 114, 97, 115, 116, 101, 114, 34, 44, 34, 114, 101, 97, 115, 111, 110, 34, 58, 34, 114, 101, 99,
+    101, 105, 118, 101, 114, 95, 111, 117, 116, 115, 105, 100, 101, 95, 118, 105, 101, 119, 34, 44, 34, 114, 101, 99,
+    101, 105, 118, 101, 114, 34, 58, 48, 44, 34, 115, 115, 114, 34, 58, 48, 44, 34, 109, 105, 115, 115, 34, 58,
+    48, 44, 34, 116, 114, 97, 99, 101, 100, 34, 58, 48, 44, 34, 104, 105, 116, 34, 58, 48, 44, 34, 111, 118,
+    101, 114, 102, 108, 111, 119, 34, 58, 48, 125, 41, 59, 114, 101, 116, 117, 114, 110, 10, 9, 9, 119, 97, 108,
+    107, 101, 114, 115, 61, 109, 105, 110, 105, 40, 119, 97, 108, 107, 101, 114, 115, 44, 99, 114, 111, 112, 46, 103,
+    101, 116, 95, 97, 114, 101, 97, 40, 41, 41, 10, 9, 9, 118, 97, 114, 32, 114, 116, 58, 98, 111, 111, 108,
+    61, 115, 116, 97, 116, 101, 46, 109, 111, 100, 101, 61, 61, 34, 104, 121, 98, 114, 105, 100, 34, 32, 97, 110,
+    100, 32, 115, 116, 97, 116, 101, 46, 114, 116, 95, 97, 108, 108, 111, 119, 101, 100, 32, 97, 110, 100, 32, 95,
+    114, 100, 46, 104, 97, 115, 95, 102, 101, 97, 116, 117, 114, 101, 40, 82, 101, 110, 100, 101, 114, 105, 110, 103,
+    68, 101, 118, 105, 99, 101, 46, 83, 85, 80, 80, 79, 82, 84, 83, 95, 82, 65, 89, 84, 82, 65, 67, 73,
+    78, 71, 95, 80, 73, 80, 69, 76, 73, 78, 69, 41, 32, 97, 110, 100, 32, 95, 114, 100, 46, 104, 97, 115,
+    95, 102, 101, 97, 116, 117, 114, 101, 40, 82, 101, 110, 100, 101, 114, 105, 110, 103, 68, 101, 118, 105, 99, 101,
+    46, 83, 85, 80, 80, 79, 82, 84, 83, 95, 66, 85, 70, 70, 69, 82, 95, 68, 69, 86, 73, 67, 69, 95,
+    65, 68, 68, 82, 69, 83, 83, 41, 10, 9, 9, 105, 102, 32, 114, 116, 58, 114, 116, 61, 95, 114, 116, 95,
+    112, 105, 112, 101, 108, 105, 110, 101, 40, 41, 32, 97, 110, 100, 32, 95, 103, 101, 111, 109, 101, 116, 114, 121,
+    40, 115, 116, 97, 116, 101, 41, 10, 9, 9, 118, 97, 114, 32, 97, 114, 103, 115, 58, 61, 80, 97, 99, 107,
+    101, 100, 70, 108, 111, 97, 116, 51, 50, 65, 114, 114, 97, 121, 40, 41, 10, 9, 9, 95, 109, 97, 116, 114,
+    105, 120, 40, 97, 114, 103, 115, 44, 112, 114, 111, 106, 95, 105, 110, 118, 41, 59, 95, 109, 97, 116, 114, 105,
+    120, 40, 97, 114, 103, 115, 44, 112, 114, 111, 106, 41, 59, 95, 109, 97, 116, 114, 105, 120, 40, 97, 114, 103,
+    115, 44, 80, 114, 111, 106, 101, 99, 116, 105, 111, 110, 40, 109, 118, 46, 97, 102, 102, 105, 110, 101, 95, 105,
+    110, 118, 101, 114, 115, 101, 40, 41, 41, 41, 10, 9, 9, 97, 114, 103, 115, 46, 97, 112, 112, 101, 110, 100,
+    95, 97, 114, 114, 97, 121, 40, 80, 97, 99, 107, 101, 100, 70, 108, 111, 97, 116, 51, 50, 65, 114, 114, 97,
+    121, 40, 91, 110, 46, 120, 44, 110, 46, 121, 44, 110, 46, 122, 44, 48, 44, 32, 115, 116, 97, 116, 101, 46,
+    101, 120, 116, 101, 110, 116, 46, 120, 44, 115, 116, 97, 116, 101, 46, 101, 120, 116, 101, 110, 116, 46, 121, 44,
+    115, 116, 97, 116, 101, 46, 109, 105, 120, 44, 52, 56, 44, 32, 112, 105, 120, 101, 108, 115, 44, 105, 110, 116,
+    40, 114, 116, 41, 44, 46, 48, 48, 53, 44, 48, 44, 99, 114, 111, 112, 46, 112, 111, 115, 105, 116, 105, 111,
+    110, 46, 120, 44, 99, 114, 111, 112, 46, 112, 111, 115, 105, 116, 105, 111, 110, 46, 121, 44, 99, 114, 111, 112,
+    46, 101, 110, 100, 46, 120, 44, 99, 114, 111, 112, 46, 101, 110, 100, 46, 121, 93, 41, 41, 10, 9, 9, 118,
+    97, 114, 32, 98, 97, 115, 101, 58, 65, 114, 114, 97, 121, 91, 82, 68, 85, 110, 105, 102, 111, 114, 109, 93,
+    61, 91, 10, 9, 9, 9, 95, 117, 110, 105, 102, 111, 114, 109, 40, 82, 101, 110, 100, 101, 114, 105, 110, 103,
+    68, 101, 118, 105, 99, 101, 46, 85, 78, 73, 70, 79, 82, 77, 95, 84, 89, 80, 69, 95, 85, 78, 73, 70,
+    79, 82, 77, 95, 66, 85, 70, 70, 69, 82, 44, 51, 44, 91, 95, 103, 108, 111, 98, 97, 108, 46, 117, 98,
+    111, 93, 41, 44, 10, 9, 9, 9, 95, 117, 110, 105, 102, 111, 114, 109, 40, 82, 101, 110, 100, 101, 114, 105,
+    110, 103, 68, 101, 118, 105, 99, 101, 46, 85, 78, 73, 70, 79, 82, 77, 95, 84, 89, 80, 69, 95, 83, 84,
+    79, 82, 65, 71, 69, 95, 66, 85, 70, 70, 69, 82, 44, 52, 44, 91, 95, 113, 117, 101, 117, 101, 93, 41,
+    44, 10, 9, 9, 9, 95, 117, 110, 105, 102, 111, 114, 109, 40, 82, 101, 110, 100, 101, 114, 105, 110, 103, 68,
+    101, 118, 105, 99, 101, 46, 85, 78, 73, 70, 79, 82, 77, 95, 84, 89, 80, 69, 95, 83, 84, 79, 82, 65,
+    71, 69, 95, 66, 85, 70, 70, 69, 82, 44, 53, 44, 91, 95, 103, 108, 111, 98, 97, 108, 46, 99, 111, 117,
+    110, 116, 115, 93, 41, 44, 10, 9, 9, 9, 95, 117, 110, 105, 102, 111, 114, 109, 40, 82, 101, 110, 100, 101,
+    114, 105, 110, 103, 68, 101, 118, 105, 99, 101, 46, 85, 78, 73, 70, 79, 82, 77, 95, 84, 89, 80, 69, 95,
+    83, 84, 79, 82, 65, 71, 69, 95, 66, 85, 70, 70, 69, 82, 44, 54, 44, 91, 95, 114, 101, 115, 117, 108,
+    116, 93, 41, 93, 10, 9, 9, 118, 97, 114, 32, 117, 58, 65, 114, 114, 97, 121, 91, 82, 68, 85, 110, 105,
+    102, 111, 114, 109, 93, 61, 98, 97, 115, 101, 46, 100, 117, 112, 108, 105, 99, 97, 116, 101, 40, 41, 10, 9,
+    9, 117, 46, 97, 112, 112, 101, 110, 100, 40, 95, 117, 110, 105, 102, 111, 114, 109, 40, 82, 101, 110, 100, 101,
+    114, 105, 110, 103, 68, 101, 118, 105, 99, 101, 46, 85, 78, 73, 70, 79, 82, 77, 95, 84, 89, 80, 69, 95,
+    83, 65, 77, 80, 76, 69, 82, 95, 87, 73, 84, 72, 95, 84, 69, 88, 84, 85, 82, 69, 44, 48, 44, 91,
+    95, 103, 108, 111, 98, 97, 108, 46, 115, 97, 109, 112, 108, 101, 114, 44, 99, 111, 108, 111, 114, 93, 41, 41,
+    10, 9, 9, 117, 46, 97, 112, 112, 101, 110, 100, 40, 95, 117, 110, 105, 102, 111, 114, 109, 40, 82, 101, 110,
+    100, 101, 114, 105, 110, 103, 68, 101, 118, 105, 99, 101, 46, 85, 78, 73, 70, 79, 82, 77, 95, 84, 89, 80,
+    69, 95, 83, 65, 77, 80, 76, 69, 82, 95, 87, 73, 84, 72, 95, 84, 69, 88, 84, 85, 82, 69, 44, 49,
+    44, 91, 95, 103, 108, 111, 98, 97, 108, 46, 115, 97, 109, 112, 108, 101, 114, 44, 100, 101, 112, 116, 104, 93,
+    41, 41, 10, 9, 9, 118, 97, 114, 32, 97, 58, 61, 85, 110, 105, 102, 111, 114, 109, 83, 101, 116, 67, 97,
+    99, 104, 101, 82, 68, 46, 103, 101, 116, 95, 99, 97, 99, 104, 101, 40, 95, 103, 108, 111, 98, 97, 108, 46,
+    99, 108, 97, 115, 115, 105, 102, 121, 44, 48, 44, 117, 41, 10, 9, 9, 118, 97, 114, 32, 111, 117, 116, 58,
+    65, 114, 114, 97, 121, 91, 82, 68, 85, 110, 105, 102, 111, 114, 109, 93, 61, 91, 95, 117, 110, 105, 102, 111,
+    114, 109, 40, 82, 101, 110, 100, 101, 114, 105, 110, 103, 68, 101, 118, 105, 99, 101, 46, 85, 78, 73, 70, 79,
+    82, 77, 95, 84, 89, 80, 69, 95, 73, 77, 65, 71, 69, 44, 48, 44, 91, 99, 111, 108, 111, 114, 93, 41,
+    44, 95, 117, 110, 105, 102, 111, 114, 109, 40, 82, 101, 110, 100, 101, 114, 105, 110, 103, 68, 101, 118, 105, 99,
+    101, 46, 85, 78, 73, 70, 79, 82, 77, 95, 84, 89, 80, 69, 95, 83, 84, 79, 82, 65, 71, 69, 95, 66,
+    85, 70, 70, 69, 82, 44, 49, 44, 91, 95, 114, 101, 115, 117, 108, 116, 93, 41, 93, 10, 9, 9, 118, 97,
+    114, 32, 99, 58, 61, 85, 110, 105, 102, 111, 114, 109, 83, 101, 116, 67, 97, 99, 104, 101, 82, 68, 46, 103,
+    101, 116, 95, 99, 97, 99, 104, 101, 40, 95, 103, 108, 111, 98, 97, 108, 46, 99, 111, 109, 112, 111, 115, 101,
+    44, 48, 44, 111, 117, 116, 41, 10, 9, 9, 105, 102, 32, 110, 111, 116, 32, 97, 46, 105, 115, 95, 118, 97,
+    108, 105, 100, 40, 41, 32, 111, 114, 32, 110, 111, 116, 32, 99, 46, 105, 115, 95, 118, 97, 108, 105, 100, 40,
+    41, 58, 114, 101, 116, 117, 114, 110, 10, 9, 9, 118, 97, 114, 32, 114, 58, 61, 82, 73, 68, 40, 41, 10,
+    9, 9, 105, 102, 32, 114, 116, 58, 10, 9, 9, 9, 118, 97, 114, 32, 114, 117, 58, 65, 114, 114, 97, 121,
+    91, 82, 68, 85, 110, 105, 102, 111, 114, 109, 93, 61, 98, 97, 115, 101, 46, 100, 117, 112, 108, 105, 99, 97,
+    116, 101, 40, 41, 10, 9, 9, 9, 114, 117, 46, 97, 112, 112, 101, 110, 100, 40, 95, 117, 110, 105, 102, 111,
+    114, 109, 40, 82, 101, 110, 100, 101, 114, 105, 110, 103, 68, 101, 118, 105, 99, 101, 46, 85, 78, 73, 70, 79,
+    82, 77, 95, 84, 89, 80, 69, 95, 65, 67, 67, 69, 76, 69, 82, 65, 84, 73, 79, 78, 95, 83, 84, 82,
+    85, 67, 84, 85, 82, 69, 44, 48, 44, 91, 95, 115, 99, 101, 110, 101, 46, 116, 108, 97, 115, 93, 41, 41,
+    10, 9, 9, 9, 114, 117, 46, 97, 112, 112, 101, 110, 100, 40, 95, 117, 110, 105, 102, 111, 114, 109, 40, 82,
+    101, 110, 100, 101, 114, 105, 110, 103, 68, 101, 118, 105, 99, 101, 46, 85, 78, 73, 70, 79, 82, 77, 95, 84,
+    89, 80, 69, 95, 83, 84, 79, 82, 65, 71, 69, 95, 66, 85, 70, 70, 69, 82, 44, 49, 44, 91, 95, 115,
+    99, 101, 110, 101, 46, 99, 111, 108, 111, 114, 115, 93, 41, 41, 10, 9, 9, 9, 114, 117, 46, 97, 112, 112,
+    101, 110, 100, 40, 95, 117, 110, 105, 102, 111, 114, 109, 40, 82, 101, 110, 100, 101, 114, 105, 110, 103, 68, 101,
+    118, 105, 99, 101, 46, 85, 78, 73, 70, 79, 82, 77, 95, 84, 89, 80, 69, 95, 83, 65, 77, 80, 76, 69,
+    82, 95, 87, 73, 84, 72, 95, 84, 69, 88, 84, 85, 82, 69, 44, 50, 44, 91, 95, 103, 108, 111, 98, 97,
+    108, 46, 115, 97, 109, 112, 108, 101, 114, 44, 100, 101, 112, 116, 104, 93, 41, 41, 10, 9, 9, 9, 114, 61,
+    85, 110, 105, 102, 111, 114, 109, 83, 101, 116, 67, 97, 99, 104, 101, 82, 68, 46, 103, 101, 116, 95, 99, 97,
+    99, 104, 101, 40, 95, 103, 108, 111, 98, 97, 108, 46, 114, 116, 95, 115, 104, 97, 100, 101, 114, 44, 48, 44,
+    114, 117, 41, 10, 9, 9, 9, 105, 102, 32, 110, 111, 116, 32, 114, 46, 105, 115, 95, 118, 97, 108, 105, 100,
+    40, 41, 58, 10, 9, 9, 9, 9, 114, 116, 61, 102, 97, 108, 115, 101, 59, 97, 114, 103, 115, 91, 53, 55,
+    93, 61, 48, 46, 48, 10, 9, 9, 95, 114, 100, 46, 98, 117, 102, 102, 101, 114, 95, 117, 112, 100, 97, 116,
+    101, 40, 95, 103, 108, 111, 98, 97, 108, 46, 117, 98, 111, 44, 48, 44, 50, 53, 54, 44, 97, 114, 103, 115,
+    46, 116, 111, 95, 98, 121, 116, 101, 95, 97, 114, 114, 97, 121, 40, 41, 41, 10, 9, 9, 95, 114, 100, 46,
+    98, 117, 102, 102, 101, 114, 95, 99, 108, 101, 97, 114, 40, 95, 103, 108, 111, 98, 97, 108, 46, 99, 111, 117,
+    110, 116, 115, 44, 48, 44, 51, 50, 41, 10, 9, 9, 95, 99, 111, 109, 112, 117, 116, 101, 95, 114, 117, 110,
+    40, 95, 103, 108, 111, 98, 97, 108, 46, 99, 108, 97, 115, 115, 105, 102, 121, 95, 112, 105, 112, 101, 44, 97,
+    44, 99, 114, 111, 112, 46, 115, 105, 122, 101, 41, 10, 9, 9, 105, 102, 32, 114, 116, 58, 10, 9, 9, 9,
+    118, 97, 114, 32, 108, 58, 61, 95, 114, 100, 46, 114, 97, 121, 116, 114, 97, 99, 105, 110, 103, 95, 108, 105,
+    115, 116, 95, 98, 101, 103, 105, 110, 40, 41, 10, 9, 9, 9, 105, 102, 32, 108, 62, 61, 48, 58, 10, 9,
+    9, 9, 9, 95, 114, 100, 46, 114, 97, 121, 116, 114, 97, 99, 105, 110, 103, 95, 108, 105, 115, 116, 95, 98,
+    105, 110, 100, 95, 114, 97, 121, 116, 114, 97, 99, 105, 110, 103, 95, 112, 105, 112, 101, 108, 105, 110, 101, 40,
+    108, 44, 95, 103, 108, 111, 98, 97, 108, 46, 114, 116, 95, 112, 105, 112, 101, 41, 10, 9, 9, 9, 9, 95,
+    114, 100, 46, 114, 97, 121, 116, 114, 97, 99, 105, 110, 103, 95, 108, 105, 115, 116, 95, 98, 105, 110, 100, 95,
+    117, 110, 105, 102, 111, 114, 109, 95, 115, 101, 116, 40, 108, 44, 114, 44, 48, 41, 10, 9, 9, 9, 9, 95,
+    114, 100, 46, 114, 97, 121, 116, 114, 97, 99, 105, 110, 103, 95, 108, 105, 115, 116, 95, 116, 114, 97, 99, 101,
+    95, 114, 97, 121, 115, 40, 108, 44, 48, 44, 95, 115, 99, 101, 110, 101, 46, 115, 98, 116, 44, 119, 97, 108,
+    107, 101, 114, 115, 44, 49, 44, 49, 41, 10, 9, 9, 9, 9, 95, 114, 100, 46, 114, 97, 121, 116, 114, 97,
+    99, 105, 110, 103, 95, 108, 105, 115, 116, 95, 101, 110, 100, 40, 41, 10, 9, 9, 9, 101, 108, 115, 101, 58,
+    114, 116, 61, 102, 97, 108, 115, 101, 10, 9, 9, 95, 99, 111, 109, 112, 117, 116, 101, 95, 114, 117, 110, 40,
+    95, 103, 108, 111, 98, 97, 108, 46, 99, 111, 109, 112, 111, 115, 101, 95, 112, 105, 112, 101, 44, 99, 44, 99,
+    114, 111, 112, 46, 115, 105, 122, 101, 44, 80, 97, 99, 107, 101, 100, 73, 110, 116, 51, 50, 65, 114, 114, 97,
+    121, 40, 91, 99, 114, 111, 112, 46, 112, 111, 115, 105, 116, 105, 111, 110, 46, 120, 44, 99, 114, 111, 112, 46,
+    112, 111, 115, 105, 116, 105, 111, 110, 46, 121, 44, 99, 114, 111, 112, 46, 101, 110, 100, 46, 120, 44, 99, 114,
+    111, 112, 46, 101, 110, 100, 46, 121, 93, 41, 46, 116, 111, 95, 98, 121, 116, 101, 95, 97, 114, 114, 97, 121,
+    40, 41, 41, 10, 9, 9, 95, 99, 111, 117, 110, 116, 101, 114, 43, 61, 49, 10, 9, 9, 105, 102, 32, 95,
+    99, 111, 117, 110, 116, 101, 114, 37, 56, 61, 61, 49, 32, 111, 114, 32, 115, 116, 97, 116, 101, 46, 100, 101,
+    98, 117, 103, 95, 101, 118, 101, 114, 121, 95, 102, 114, 97, 109, 101, 58, 10, 9, 9, 9, 118, 97, 114, 32,
+    98, 97, 99, 107, 101, 110, 100, 58, 83, 116, 114, 105, 110, 103, 61, 40, 34, 115, 115, 114, 43, 115, 111, 102,
+    116, 119, 97, 114, 101, 95, 118, 117, 108, 107, 97, 110, 95, 114, 116, 34, 32, 105, 102, 32, 115, 116, 97, 116,
+    101, 46, 115, 111, 102, 116, 119, 97, 114, 101, 32, 101, 108, 115, 101, 32, 34, 115, 115, 114, 43, 118, 117, 108,
+    107, 97, 110, 95, 114, 116, 34, 41, 32, 105, 102, 32, 114, 116, 32, 101, 108, 115, 101, 32, 34, 115, 115, 114,
+    34, 10, 9, 9, 9, 118, 97, 114, 32, 114, 101, 97, 115, 111, 110, 58, 83, 116, 114, 105, 110, 103, 61, 34,
+    98, 111, 117, 110, 100, 101, 100, 95, 115, 97, 109, 101, 95, 100, 101, 118, 105, 99, 101, 95, 114, 116, 34, 32,
+    105, 102, 32, 114, 116, 32, 101, 108, 115, 101, 32, 40, 34, 115, 115, 114, 95, 111, 110, 108, 121, 34, 32, 105,
+    102, 32, 115, 116, 97, 116, 101, 46, 109, 111, 100, 101, 61, 61, 34, 115, 115, 114, 34, 32, 101, 108, 115, 101,
+    32, 34, 114, 116, 95, 117, 110, 97, 118, 97, 105, 108, 97, 98, 108, 101, 95, 111, 114, 95, 100, 105, 115, 97,
+    108, 108, 111, 119, 101, 100, 34, 41, 10, 9, 9, 9, 118, 97, 114, 32, 114, 101, 115, 117, 108, 116, 58, 61,
+    95, 114, 100, 46, 98, 117, 102, 102, 101, 114, 95, 103, 101, 116, 95, 100, 97, 116, 97, 95, 97, 115, 121, 110,
+    99, 40, 95, 103, 108, 111, 98, 97, 108, 46, 99, 111, 117, 110, 116, 115, 44, 95, 111, 110, 95, 99, 111, 117,
+    110, 116, 115, 46, 98, 105, 110, 100, 40, 95, 99, 111, 117, 110, 116, 101, 114, 44, 98, 97, 99, 107, 101, 110,
+    100, 44, 114, 101, 97, 115, 111, 110, 44, 115, 105, 122, 101, 44, 115, 116, 97, 116, 101, 46, 109, 111, 100, 101,
+    44, 115, 116, 97, 116, 101, 46, 103, 101, 110, 44, 119, 97, 108, 107, 101, 114, 115, 32, 105, 102, 32, 114, 116,
+    32, 101, 108, 115, 101, 32, 48, 44, 99, 114, 111, 112, 41, 41, 10, 9, 9, 9, 105, 102, 32, 114, 101, 115,
+    117, 108, 116, 33, 61, 79, 75, 58, 95, 110, 111, 116, 101, 40, 123, 34, 98, 97, 99, 107, 101, 110, 100, 34,
+    58, 98, 97, 99, 107, 101, 110, 100, 44, 34, 114, 101, 97, 115, 111, 110, 34, 58, 34, 116, 101, 108, 101, 109,
+    101, 116, 114, 121, 95, 117, 110, 97, 118, 97, 105, 108, 97, 98, 108, 101, 34, 125, 41, 10, 10, 9, 102, 117,
+    110, 99, 32, 95, 111, 110, 95, 99, 111, 117, 110, 116, 115, 40, 98, 121, 116, 101, 115, 58, 80, 97, 99, 107,
+    101, 100, 66, 121, 116, 101, 65, 114, 114, 97, 121, 44, 102, 114, 97, 109, 101, 58, 105, 110, 116, 44, 98, 97,
+    99, 107, 101, 110, 100, 58, 83, 116, 114, 105, 110, 103, 44, 114, 101, 97, 115, 111, 110, 58, 83, 116, 114, 105,
+    110, 103, 44, 115, 105, 122, 101, 58, 86, 101, 99, 116, 111, 114, 50, 105, 44, 109, 111, 100, 101, 58, 83, 116,
+    114, 105, 110, 103, 44, 103, 101, 110, 58, 105, 110, 116, 44, 119, 97, 108, 107, 101, 114, 115, 58, 105, 110, 116,
+    44, 99, 114, 111, 112, 58, 82, 101, 99, 116, 50, 105, 41, 45, 62, 118, 111, 105, 100, 58, 10, 9, 9, 105,
+    102, 32, 98, 121, 116, 101, 115, 46, 115, 105, 122, 101, 40, 41, 33, 61, 51, 50, 58, 114, 101, 116, 117, 114,
+    110, 10, 9, 9, 95, 108, 111, 99, 107, 46, 108, 111, 99, 107, 40, 41, 10, 9, 9, 105, 102, 32, 95, 115,
+    116, 97, 116, 101, 46, 103, 101, 116, 40, 34, 109, 111, 100, 101, 34, 44, 34, 111, 102, 102, 34, 41, 61, 61,
+    109, 111, 100, 101, 32, 97, 110, 100, 32, 95, 115, 116, 97, 116, 101, 46, 103, 101, 116, 40, 34, 103, 101, 110,
+    34, 44, 45, 49, 41, 61, 61, 103, 101, 110, 32, 97, 110, 100, 32, 102, 114, 97, 109, 101, 62, 61, 105, 110,
+    116, 40, 95, 115, 116, 97, 116, 117, 115, 46, 103, 101, 116, 40, 34, 102, 114, 97, 109, 101, 34, 44, 48, 41,
+    41, 58, 10, 9, 9, 9, 95, 115, 116, 97, 116, 117, 115, 61, 123, 34, 98, 97, 99, 107, 101, 110, 100, 34,
+    58, 98, 97, 99, 107, 101, 110, 100, 44, 34, 114, 101, 97, 115, 111, 110, 34, 58, 114, 101, 97, 115, 111, 110,
+    44, 34, 102, 114, 97, 109, 101, 34, 58, 102, 114, 97, 109, 101, 44, 34, 114, 101, 99, 101, 105, 118, 101, 114,
+    34, 58, 98, 121, 116, 101, 115, 46, 100, 101, 99, 111, 100, 101, 95, 117, 51, 50, 40, 48, 41, 44, 34, 115,
+    115, 114, 34, 58, 98, 121, 116, 101, 115, 46, 100, 101, 99, 111, 100, 101, 95, 117, 51, 50, 40, 52, 41, 44,
+    34, 109, 105, 115, 115, 34, 58, 98, 121, 116, 101, 115, 46, 100, 101, 99, 111, 100, 101, 95, 117, 51, 50, 40,
+    56, 41, 44, 34, 116, 114, 97, 99, 101, 100, 34, 58, 98, 121, 116, 101, 115, 46, 100, 101, 99, 111, 100, 101,
+    95, 117, 51, 50, 40, 49, 50, 41, 44, 34, 104, 105, 116, 34, 58, 98, 121, 116, 101, 115, 46, 100, 101, 99,
+    111, 100, 101, 95, 117, 51, 50, 40, 49, 54, 41, 44, 34, 111, 118, 101, 114, 102, 108, 111, 119, 34, 58, 98,
+    121, 116, 101, 115, 46, 100, 101, 99, 111, 100, 101, 95, 117, 51, 50, 40, 50, 48, 41, 44, 34, 115, 105, 122,
+    101, 34, 58, 115, 105, 122, 101, 44, 34, 99, 97, 112, 97, 99, 105, 116, 121, 34, 58, 115, 105, 122, 101, 46,
+    120, 42, 115, 105, 122, 101, 46, 121, 44, 34, 112, 105, 120, 101, 108, 115, 95, 115, 99, 97, 110, 110, 101, 100,
+    34, 58, 99, 114, 111, 112, 46, 103, 101, 116, 95, 97, 114, 101, 97, 40, 41, 44, 34, 99, 111, 109, 112, 117,
+    116, 101, 95, 116, 104, 114, 101, 97, 100, 115, 95, 112, 101, 114, 95, 112, 97, 115, 115, 34, 58, 99, 101, 105,
+    108, 105, 40, 99, 114, 111, 112, 46, 115, 105, 122, 101, 46, 120, 47, 56, 46, 48, 41, 42, 99, 101, 105, 108,
+    105, 40, 99, 114, 111, 112, 46, 115, 105, 122, 101, 46, 121, 47, 56, 46, 48, 41, 42, 54, 52, 44, 34, 114,
+    97, 121, 103, 101, 110, 95, 105, 110, 118, 111, 99, 97, 116, 105, 111, 110, 115, 34, 58, 119, 97, 108, 107, 101,
+    114, 115, 44, 34, 113, 117, 101, 117, 101, 95, 98, 121, 116, 101, 115, 34, 58, 115, 105, 122, 101, 46, 120, 42,
+    115, 105, 122, 101, 46, 121, 42, 52, 44, 34, 115, 105, 110, 103, 108, 101, 95, 118, 105, 101, 119, 34, 58, 116,
+    114, 117, 101, 44, 34, 108, 105, 118, 101, 95, 118, 105, 101, 119, 112, 111, 114, 116, 34, 58, 116, 114, 117, 101,
+    125, 10, 9, 9, 95, 108, 111, 99, 107, 46, 117, 110, 108, 111, 99, 107, 40, 41, 10, 10, 118, 97, 114, 32,
+    114, 101, 102, 108, 101, 99, 116, 97, 110, 99, 101, 32, 58, 61, 32, 48, 46, 56, 56, 10, 118, 97, 114, 32,
+    100, 101, 98, 117, 103, 95, 101, 118, 101, 114, 121, 95, 102, 114, 97, 109, 101, 32, 58, 61, 32, 102, 97, 108,
+    115, 101, 10, 118, 97, 114, 32, 95, 99, 97, 109, 101, 114, 97, 58, 67, 97, 109, 101, 114, 97, 51, 68, 10,
+    118, 97, 114, 32, 95, 109, 105, 114, 114, 111, 114, 58, 77, 101, 115, 104, 73, 110, 115, 116, 97, 110, 99, 101,
+    51, 68, 10, 118, 97, 114, 32, 95, 116, 97, 114, 103, 101, 116, 115, 58, 65, 114, 114, 97, 121, 61, 91, 93,
+    10, 118, 97, 114, 32, 95, 109, 111, 100, 101, 32, 58, 61, 32, 34, 111, 102, 102, 34, 10, 118, 97, 114, 32,
+    95, 101, 102, 102, 101, 99, 116, 58, 67, 111, 109, 112, 111, 115, 105, 116, 111, 114, 69, 102, 102, 101, 99, 116,
+    10, 118, 97, 114, 32, 95, 112, 114, 105, 111, 114, 58, 67, 111, 109, 112, 111, 115, 105, 116, 111, 114, 10, 118,
+    97, 114, 32, 95, 99, 111, 109, 112, 111, 115, 105, 116, 101, 58, 67, 111, 109, 112, 111, 115, 105, 116, 111, 114,
+    10, 118, 97, 114, 32, 95, 118, 101, 114, 115, 105, 111, 110, 58, 61, 48, 10, 118, 97, 114, 32, 95, 115, 105,
+    103, 110, 97, 116, 117, 114, 101, 32, 58, 61, 32, 91, 93, 10, 118, 97, 114, 32, 95, 118, 101, 114, 116, 105,
+    99, 101, 115, 58, 61, 80, 97, 99, 107, 101, 100, 70, 108, 111, 97, 116, 51, 50, 65, 114, 114, 97, 121, 40,
+    41, 10, 118, 97, 114, 32, 95, 99, 111, 108, 111, 114, 115, 58, 61, 80, 97, 99, 107, 101, 100, 70, 108, 111,
+    97, 116, 51, 50, 65, 114, 114, 97, 121, 40, 41, 10, 118, 97, 114, 32, 95, 117, 110, 97, 118, 97, 105, 108,
+    97, 98, 108, 101, 32, 58, 61, 32, 34, 34, 10, 10, 102, 117, 110, 99, 32, 99, 111, 110, 102, 105, 103, 117,
+    114, 101, 40, 99, 97, 109, 101, 114, 97, 58, 32, 67, 97, 109, 101, 114, 97, 51, 68, 44, 32, 109, 105, 114,
+    114, 111, 114, 58, 32, 77, 101, 115, 104, 73, 110, 115, 116, 97, 110, 99, 101, 51, 68, 44, 32, 115, 116, 97,
+    116, 105, 99, 95, 111, 112, 97, 113, 117, 101, 95, 116, 97, 114, 103, 101, 116, 115, 58, 32, 65, 114, 114, 97,
+    121, 44, 32, 109, 111, 100, 101, 58, 83, 116, 114, 105, 110, 103, 61, 34, 104, 121, 98, 114, 105, 100, 34, 41,
+    45, 62, 98, 111, 111, 108, 58, 10, 9, 100, 101, 116, 97, 99, 104, 40, 41, 10, 9, 95, 117, 110, 97, 118,
+    97, 105, 108, 97, 98, 108, 101, 61, 34, 34, 10, 9, 105, 102, 32, 110, 111, 116, 32, 105, 115, 95, 105, 110,
+    115, 116, 97, 110, 99, 101, 95, 118, 97, 108, 105, 100, 40, 99, 97, 109, 101, 114, 97, 41, 32, 111, 114, 32,
+    110, 111, 116, 32, 105, 115, 95, 105, 110, 115, 116, 97, 110, 99, 101, 95, 118, 97, 108, 105, 100, 40, 109, 105,
+    114, 114, 111, 114, 41, 32, 111, 114, 32, 110, 111, 116, 32, 40, 109, 105, 114, 114, 111, 114, 46, 109, 101, 115,
+    104, 32, 105, 115, 32, 81, 117, 97, 100, 77, 101, 115, 104, 41, 58, 10, 9, 9, 95, 117, 110, 97, 118, 97,
+    105, 108, 97, 98, 108, 101, 61, 34, 101, 120, 112, 108, 105, 99, 105, 116, 95, 99, 97, 109, 101, 114, 97, 95,
+    97, 110, 100, 95, 120, 121, 95, 113, 117, 97, 100, 95, 114, 101, 113, 117, 105, 114, 101, 100, 34, 59, 114, 101,
+    116, 117, 114, 110, 32, 102, 97, 108, 115, 101, 10, 9, 105, 102, 32, 82, 101, 110, 100, 101, 114, 105, 110, 103,
+    83, 101, 114, 118, 101, 114, 46, 103, 101, 116, 95, 114, 101, 110, 100, 101, 114, 105, 110, 103, 95, 100, 101, 118,
+    105, 99, 101, 40, 41, 61, 61, 110, 117, 108, 108, 32, 111, 114, 32, 82, 101, 110, 100, 101, 114, 105, 110, 103,
+    83, 101, 114, 118, 101, 114, 46, 103, 101, 116, 95, 99, 117, 114, 114, 101, 110, 116, 95, 114, 101, 110, 100, 101,
+    114, 105, 110, 103, 95, 109, 101, 116, 104, 111, 100, 40, 41, 33, 61, 34, 102, 111, 114, 119, 97, 114, 100, 95,
+    112, 108, 117, 115, 34, 58, 10, 9, 9, 95, 117, 110, 97, 118, 97, 105, 108, 97, 98, 108, 101, 61, 34, 102,
+    111, 114, 119, 97, 114, 100, 95, 112, 108, 117, 115, 95, 114, 101, 113, 117, 105, 114, 101, 100, 34, 59, 114, 101,
+    116, 117, 114, 110, 32, 102, 97, 108, 115, 101, 10, 9, 105, 102, 32, 97, 98, 115, 102, 40, 109, 105, 114, 114,
+    111, 114, 46, 103, 108, 111, 98, 97, 108, 95, 116, 114, 97, 110, 115, 102, 111, 114, 109, 46, 98, 97, 115, 105,
+    115, 46, 100, 101, 116, 101, 114, 109, 105, 110, 97, 110, 116, 40, 41, 41, 60, 46, 48, 48, 48, 48, 48, 49,
+    58, 10, 9, 9, 95, 117, 110, 97, 118, 97, 105, 108, 97, 98, 108, 101, 61, 34, 115, 105, 110, 103, 117, 108,
+    97, 114, 95, 109, 105, 114, 114, 111, 114, 34, 59, 114, 101, 116, 117, 114, 110, 32, 102, 97, 108, 115, 101, 10,
+    9, 95, 99, 97, 109, 101, 114, 97, 61, 99, 97, 109, 101, 114, 97, 59, 95, 109, 105, 114, 114, 111, 114, 61,
+    109, 105, 114, 114, 111, 114, 10, 9, 102, 111, 114, 32, 116, 97, 114, 103, 101, 116, 32, 105, 110, 32, 115, 116,
+    97, 116, 105, 99, 95, 111, 112, 97, 113, 117, 101, 95, 116, 97, 114, 103, 101, 116, 115, 58, 10, 9, 9, 105,
+    102, 32, 116, 97, 114, 103, 101, 116, 33, 61, 109, 105, 114, 114, 111, 114, 32, 97, 110, 100, 32, 105, 115, 95,
+    105, 110, 115, 116, 97, 110, 99, 101, 95, 118, 97, 108, 105, 100, 40, 116, 97, 114, 103, 101, 116, 41, 32, 97,
+    110, 100, 32, 116, 97, 114, 103, 101, 116, 32, 105, 115, 32, 77, 101, 115, 104, 73, 110, 115, 116, 97, 110, 99,
+    101, 51, 68, 32, 97, 110, 100, 32, 95, 116, 97, 114, 103, 101, 116, 115, 46, 115, 105, 122, 101, 40, 41, 60,
+    50, 53, 54, 58, 10, 9, 9, 9, 95, 116, 97, 114, 103, 101, 116, 115, 46, 97, 112, 112, 101, 110, 100, 40,
+    119, 101, 97, 107, 114, 101, 102, 40, 116, 97, 114, 103, 101, 116, 41, 41, 10, 9, 95, 112, 114, 105, 111, 114,
+    61, 99, 97, 109, 101, 114, 97, 46, 99, 111, 109, 112, 111, 115, 105, 116, 111, 114, 10, 9, 95, 99, 111, 109,
+    112, 111, 115, 105, 116, 101, 61, 67, 111, 109, 112, 111, 115, 105, 116, 111, 114, 46, 110, 101, 119, 40, 41, 10,
+    9, 118, 97, 114, 32, 102, 120, 58, 65, 114, 114, 97, 121, 91, 67, 111, 109, 112, 111, 115, 105, 116, 111, 114,
+    69, 102, 102, 101, 99, 116, 93, 61, 91, 93, 10, 9, 105, 102, 32, 95, 112, 114, 105, 111, 114, 58, 10, 9,
+    9, 102, 120, 46, 97, 115, 115, 105, 103, 110, 40, 95, 112, 114, 105, 111, 114, 46, 99, 111, 109, 112, 111, 115,
+    105, 116, 111, 114, 95, 101, 102, 102, 101, 99, 116, 115, 41, 10, 9, 101, 108, 115, 101, 58, 10, 9, 9, 102,
+    111, 114, 32, 110, 111, 100, 101, 32, 105, 110, 32, 103, 101, 116, 95, 116, 114, 101, 101, 40, 41, 46, 114, 111,
+    111, 116, 46, 102, 105, 110, 100, 95, 99, 104, 105, 108, 100, 114, 101, 110, 40, 34, 42, 34, 44, 34, 87, 111,
+    114, 108, 100, 69, 110, 118, 105, 114, 111, 110, 109, 101, 110, 116, 34, 44, 116, 114, 117, 101, 44, 102, 97, 108,
+    115, 101, 41, 58, 10, 9, 9, 9, 105, 102, 32, 110, 111, 100, 101, 32, 105, 115, 32, 87, 111, 114, 108, 100,
+    69, 110, 118, 105, 114, 111, 110, 109, 101, 110, 116, 32, 97, 110, 100, 32, 110, 111, 100, 101, 46, 103, 101, 116,
+    95, 118, 105, 101, 119, 112, 111, 114, 116, 40, 41, 46, 102, 105, 110, 100, 95, 119, 111, 114, 108, 100, 95, 51,
+    100, 40, 41, 61, 61, 99, 97, 109, 101, 114, 97, 46, 103, 101, 116, 95, 119, 111, 114, 108, 100, 95, 51, 100,
+    40, 41, 32, 97, 110, 100, 32, 110, 111, 100, 101, 46, 99, 111, 109, 112, 111, 115, 105, 116, 111, 114, 58, 10,
+    9, 9, 9, 9, 102, 120, 46, 97, 115, 115, 105, 103, 110, 40, 110, 111, 100, 101, 46, 99, 111, 109, 112, 111,
+    115, 105, 116, 111, 114, 46, 99, 111, 109, 112, 111, 115, 105, 116, 111, 114, 95, 101, 102, 102, 101, 99, 116, 115,
+    41, 59, 98, 114, 101, 97, 107, 10, 9, 95, 101, 102, 102, 101, 99, 116, 61, 69, 102, 102, 101, 99, 116, 46,
+    110, 101, 119, 40, 41, 10, 9, 102, 120, 46, 97, 112, 112, 101, 110, 100, 40, 95, 101, 102, 102, 101, 99, 116,
+    41, 10, 9, 95, 99, 111, 109, 112, 111, 115, 105, 116, 101, 46, 99, 111, 109, 112, 111, 115, 105, 116, 111, 114,
+    95, 101, 102, 102, 101, 99, 116, 115, 61, 102, 120, 10, 9, 95, 99, 97, 109, 101, 114, 97, 46, 99, 111, 109,
+    112, 111, 115, 105, 116, 111, 114, 61, 95, 99, 111, 109, 112, 111, 115, 105, 116, 101, 10, 9, 114, 101, 116, 117,
+    114, 110, 32, 115, 101, 116, 95, 109, 111, 100, 101, 40, 109, 111, 100, 101, 41, 10, 10, 102, 117, 110, 99, 32,
+    115, 101, 116, 95, 109, 111, 100, 101, 40, 109, 111, 100, 101, 58, 83, 116, 114, 105, 110, 103, 41, 45, 62, 98,
+    111, 111, 108, 58, 10, 9, 105, 102, 32, 109, 111, 100, 101, 32, 110, 111, 116, 32, 105, 110, 32, 91, 34, 111,
+    102, 102, 34, 44, 34, 115, 115, 114, 34, 44, 34, 104, 121, 98, 114, 105, 100, 34, 93, 58, 114, 101, 116, 117,
+    114, 110, 32, 102, 97, 108, 115, 101, 10, 9, 95, 109, 111, 100, 101, 61, 109, 111, 100, 101, 10, 9, 105, 102,
+    32, 95, 101, 102, 102, 101, 99, 116, 58, 10, 9, 9, 95, 101, 102, 102, 101, 99, 116, 46, 101, 110, 97, 98,
+    108, 101, 100, 61, 109, 111, 100, 101, 33, 61, 34, 111, 102, 102, 34, 10, 9, 9, 95, 112, 117, 98, 108, 105,
+    115, 104, 40, 41, 10, 9, 114, 101, 116, 117, 114, 110, 32, 116, 114, 117, 101, 10, 10, 102, 117, 110, 99, 32,
+    103, 101, 116, 95, 115, 116, 97, 116, 117, 115, 40, 41, 45, 62, 68, 105, 99, 116, 105, 111, 110, 97, 114, 121,
+    58, 10, 9, 105, 102, 32, 110, 111, 116, 32, 95, 117, 110, 97, 118, 97, 105, 108, 97, 98, 108, 101, 46, 105,
+    115, 95, 101, 109, 112, 116, 121, 40, 41, 58, 114, 101, 116, 117, 114, 110, 32, 123, 34, 98, 97, 99, 107, 101,
+    110, 100, 34, 58, 34, 114, 97, 115, 116, 101, 114, 34, 44, 34, 114, 101, 97, 115, 111, 110, 34, 58, 95, 117,
+    110, 97, 118, 97, 105, 108, 97, 98, 108, 101, 44, 34, 116, 114, 97, 99, 101, 100, 34, 58, 48, 125, 10, 9,
+    105, 102, 32, 95, 109, 111, 100, 101, 61, 61, 34, 111, 102, 102, 34, 32, 111, 114, 32, 110, 111, 116, 32, 95,
+    101, 102, 102, 101, 99, 116, 58, 114, 101, 116, 117, 114, 110, 32, 123, 34, 98, 97, 99, 107, 101, 110, 100, 34,
+    58, 34, 111, 102, 102, 34, 44, 34, 114, 101, 97, 115, 111, 110, 34, 58, 34, 100, 105, 115, 97, 98, 108, 101,
+    100, 34, 44, 34, 116, 114, 97, 99, 101, 100, 34, 58, 48, 125, 10, 9, 114, 101, 116, 117, 114, 110, 32, 95,
+    101, 102, 102, 101, 99, 116, 46, 115, 116, 97, 116, 117, 115, 40, 41, 10, 10, 102, 117, 110, 99, 32, 100, 101,
+    116, 97, 99, 104, 40, 41, 45, 62, 118, 111, 105, 100, 58, 10, 9, 105, 102, 32, 105, 115, 95, 105, 110, 115,
+    116, 97, 110, 99, 101, 95, 118, 97, 108, 105, 100, 40, 95, 99, 97, 109, 101, 114, 97, 41, 32, 97, 110, 100,
+    32, 95, 99, 97, 109, 101, 114, 97, 46, 99, 111, 109, 112, 111, 115, 105, 116, 111, 114, 61, 61, 95, 99, 111,
+    109, 112, 111, 115, 105, 116, 101, 58, 95, 99, 97, 109, 101, 114, 97, 46, 99, 111, 109, 112, 111, 115, 105, 116,
+    111, 114, 61, 95, 112, 114, 105, 111, 114, 10, 9, 105, 102, 32, 95, 101, 102, 102, 101, 99, 116, 58, 95, 101,
+    102, 102, 101, 99, 116, 46, 100, 105, 115, 112, 111, 115, 101, 40, 41, 10, 9, 95, 101, 102, 102, 101, 99, 116,
+    61, 110, 117, 108, 108, 59, 95, 99, 111, 109, 112, 111, 115, 105, 116, 101, 61, 110, 117, 108, 108, 59, 95, 112,
+    114, 105, 111, 114, 61, 110, 117, 108, 108, 59, 95, 99, 97, 109, 101, 114, 97, 61, 110, 117, 108, 108, 59, 95,
+    109, 105, 114, 114, 111, 114, 61, 110, 117, 108, 108, 59, 95, 116, 97, 114, 103, 101, 116, 115, 46, 99, 108, 101,
+    97, 114, 40, 41, 59, 95, 115, 105, 103, 110, 97, 116, 117, 114, 101, 46, 99, 108, 101, 97, 114, 40, 41, 10,
+    9, 95, 109, 111, 100, 101, 61, 34, 111, 102, 102, 34, 10, 10, 102, 117, 110, 99, 32, 95, 101, 120, 105, 116,
+    95, 116, 114, 101, 101, 40, 41, 45, 62, 118, 111, 105, 100, 58, 10, 9, 100, 101, 116, 97, 99, 104, 40, 41,
+    10, 10, 102, 117, 110, 99, 32, 95, 112, 114, 111, 99, 101, 115, 115, 40, 95, 100, 101, 108, 116, 97, 58, 102,
+    108, 111, 97, 116, 41, 45, 62, 118, 111, 105, 100, 58, 10, 9, 105, 102, 32, 110, 111, 116, 32, 95, 101, 102,
+    102, 101, 99, 116, 32, 111, 114, 32, 95, 109, 111, 100, 101, 61, 61, 34, 111, 102, 102, 34, 58, 114, 101, 116,
+    117, 114, 110, 10, 9, 105, 102, 32, 110, 111, 116, 32, 105, 115, 95, 105, 110, 115, 116, 97, 110, 99, 101, 95,
+    118, 97, 108, 105, 100, 40, 95, 99, 97, 109, 101, 114, 97, 41, 32, 111, 114, 32, 110, 111, 116, 32, 105, 115,
+    95, 105, 110, 115, 116, 97, 110, 99, 101, 95, 118, 97, 108, 105, 100, 40, 95, 109, 105, 114, 114, 111, 114, 41,
+    32, 111, 114, 32, 110, 111, 116, 32, 95, 109, 105, 114, 114, 111, 114, 46, 105, 115, 95, 105, 110, 115, 105, 100,
+    101, 95, 116, 114, 101, 101, 40, 41, 32, 111, 114, 32, 110, 111, 116, 32, 40, 95, 109, 105, 114, 114, 111, 114,
+    46, 109, 101, 115, 104, 32, 105, 115, 32, 81, 117, 97, 100, 77, 101, 115, 104, 41, 58, 10, 9, 9, 100, 101,
+    116, 97, 99, 104, 40, 41, 59, 95, 117, 110, 97, 118, 97, 105, 108, 97, 98, 108, 101, 61, 34, 114, 101, 99,
+    101, 105, 118, 101, 114, 95, 114, 101, 109, 111, 118, 101, 100, 34, 59, 114, 101, 116, 117, 114, 110, 10, 9, 95,
+    112, 117, 98, 108, 105, 115, 104, 40, 41, 10, 10, 102, 117, 110, 99, 32, 95, 112, 117, 98, 108, 105, 115, 104,
+    40, 41, 45, 62, 118, 111, 105, 100, 58, 10, 9, 105, 102, 32, 110, 111, 116, 32, 95, 101, 102, 102, 101, 99,
+    116, 58, 114, 101, 116, 117, 114, 110, 10, 9, 105, 102, 32, 95, 109, 111, 100, 101, 61, 61, 34, 111, 102, 102,
+    34, 58, 10, 9, 9, 95, 101, 102, 102, 101, 99, 116, 46, 99, 111, 109, 109, 105, 116, 40, 123, 34, 109, 111,
+    100, 101, 34, 58, 34, 111, 102, 102, 34, 125, 41, 59, 114, 101, 116, 117, 114, 110, 10, 9, 118, 97, 114, 32,
+    118, 97, 108, 105, 100, 58, 65, 114, 114, 97, 121, 91, 77, 101, 115, 104, 73, 110, 115, 116, 97, 110, 99, 101,
+    51, 68, 93, 61, 91, 93, 10, 9, 118, 97, 114, 32, 115, 105, 103, 58, 32, 65, 114, 114, 97, 121, 61, 91,
+    93, 10, 9, 102, 111, 114, 32, 119, 101, 97, 107, 32, 105, 110, 32, 95, 116, 97, 114, 103, 101, 116, 115, 58,
+    10, 9, 9, 118, 97, 114, 32, 116, 58, 77, 101, 115, 104, 73, 110, 115, 116, 97, 110, 99, 101, 51, 68, 61,
+    119, 101, 97, 107, 46, 103, 101, 116, 95, 114, 101, 102, 40, 41, 10, 9, 9, 105, 102, 32, 110, 111, 116, 32,
+    116, 32, 111, 114, 32, 110, 111, 116, 32, 116, 46, 105, 115, 95, 105, 110, 115, 105, 100, 101, 95, 116, 114, 101,
+    101, 40, 41, 32, 111, 114, 32, 110, 111, 116, 32, 116, 46, 105, 115, 95, 118, 105, 115, 105, 98, 108, 101, 95,
+    105, 110, 95, 116, 114, 101, 101, 40, 41, 32, 111, 114, 32, 40, 116, 46, 108, 97, 121, 101, 114, 115, 38, 95,
+    99, 97, 109, 101, 114, 97, 46, 99, 117, 108, 108, 95, 109, 97, 115, 107, 41, 61, 61, 48, 32, 111, 114, 32,
+    110, 111, 116, 32, 116, 46, 109, 101, 115, 104, 32, 111, 114, 32, 116, 46, 115, 107, 105, 110, 58, 99, 111, 110,
+    116, 105, 110, 117, 101, 10, 9, 9, 105, 102, 32, 110, 111, 116, 32, 40, 116, 46, 109, 101, 115, 104, 32, 105,
+    115, 32, 65, 114, 114, 97, 121, 77, 101, 115, 104, 32, 111, 114, 32, 116, 46, 109, 101, 115, 104, 32, 105, 115,
+    32, 66, 111, 120, 77, 101, 115, 104, 41, 58, 99, 111, 110, 116, 105, 110, 117, 101, 10, 9, 9, 105, 102, 32,
+    116, 46, 109, 101, 115, 104, 32, 105, 115, 32, 65, 114, 114, 97, 121, 77, 101, 115, 104, 32, 97, 110, 100, 32,
+    40, 116, 46, 109, 101, 115, 104, 32, 97, 115, 32, 65, 114, 114, 97, 121, 77, 101, 115, 104, 41, 46, 103, 101,
+    116, 95, 98, 108, 101, 110, 100, 95, 115, 104, 97, 112, 101, 95, 99, 111, 117, 110, 116, 40, 41, 62, 48, 58,
+    99, 111, 110, 116, 105, 110, 117, 101, 10, 9, 9, 115, 105, 103, 46, 97, 112, 112, 101, 110, 100, 40, 116, 46,
+    103, 101, 116, 95, 105, 110, 115, 116, 97, 110, 99, 101, 95, 105, 100, 40, 41, 41, 59, 115, 105, 103, 46, 97,
+    112, 112, 101, 110, 100, 40, 116, 46, 103, 108, 111, 98, 97, 108, 95, 116, 114, 97, 110, 115, 102, 111, 114, 109,
+    41, 59, 115, 105, 103, 46, 97, 112, 112, 101, 110, 100, 40, 116, 46, 109, 101, 115, 104, 46, 103, 101, 116, 95,
+    114, 105, 100, 40, 41, 41, 10, 9, 9, 102, 111, 114, 32, 106, 32, 105, 110, 32, 114, 97, 110, 103, 101, 40,
+    116, 46, 109, 101, 115, 104, 46, 103, 101, 116, 95, 115, 117, 114, 102, 97, 99, 101, 95, 99, 111, 117, 110, 116,
+    40, 41, 41, 58, 10, 9, 9, 9, 118, 97, 114, 32, 109, 97, 116, 58, 61, 116, 46, 103, 101, 116, 95, 97,
+    99, 116, 105, 118, 101, 95, 109, 97, 116, 101, 114, 105, 97, 108, 40, 106, 41, 32, 97, 115, 32, 83, 116, 97,
+    110, 100, 97, 114, 100, 77, 97, 116, 101, 114, 105, 97, 108, 51, 68, 10, 9, 9, 9, 115, 105, 103, 46, 97,
+    112, 112, 101, 110, 100, 40, 109, 97, 116, 46, 103, 101, 116, 95, 105, 110, 115, 116, 97, 110, 99, 101, 95, 105,
+    100, 40, 41, 32, 105, 102, 32, 109, 97, 116, 32, 101, 108, 115, 101, 32, 48, 41, 10, 9, 9, 9, 105, 102,
+    32, 109, 97, 116, 58, 115, 105, 103, 46, 97, 112, 112, 101, 110, 100, 40, 109, 97, 116, 46, 97, 108, 98, 101,
+    100, 111, 95, 99, 111, 108, 111, 114, 41, 59, 115, 105, 103, 46, 97, 112, 112, 101, 110, 100, 40, 109, 97, 116,
+    46, 116, 114, 97, 110, 115, 112, 97, 114, 101, 110, 99, 121, 41, 59, 115, 105, 103, 46, 97, 112, 112, 101, 110,
+    100, 40, 109, 97, 116, 46, 97, 108, 98, 101, 100, 111, 95, 116, 101, 120, 116, 117, 114, 101, 41, 59, 115, 105,
+    103, 46, 97, 112, 112, 101, 110, 100, 40, 109, 97, 116, 46, 115, 104, 97, 100, 105, 110, 103, 95, 109, 111, 100,
+    101, 41, 10, 9, 9, 118, 97, 108, 105, 100, 46, 97, 112, 112, 101, 110, 100, 40, 116, 41, 10, 9, 105, 102,
+    32, 115, 105, 103, 33, 61, 95, 115, 105, 103, 110, 97, 116, 117, 114, 101, 58, 10, 9, 9, 95, 115, 105, 103,
+    110, 97, 116, 117, 114, 101, 61, 115, 105, 103, 10, 9, 9, 95, 115, 110, 97, 112, 115, 104, 111, 116, 40, 118,
+    97, 108, 105, 100, 41, 10, 9, 9, 95, 118, 101, 114, 115, 105, 111, 110, 43, 61, 49, 10, 9, 118, 97, 114,
+    32, 116, 121, 112, 101, 58, 61, 82, 101, 110, 100, 101, 114, 105, 110, 103, 83, 101, 114, 118, 101, 114, 46, 103,
+    101, 116, 95, 118, 105, 100, 101, 111, 95, 97, 100, 97, 112, 116, 101, 114, 95, 116, 121, 112, 101, 40, 41, 10,
+    9, 118, 97, 114, 32, 115, 111, 102, 116, 119, 97, 114, 101, 58, 61, 116, 121, 112, 101, 61, 61, 82, 101, 110,
+    100, 101, 114, 105, 110, 103, 68, 101, 118, 105, 99, 101, 46, 68, 69, 86, 73, 67, 69, 95, 84, 89, 80, 69,
+    95, 67, 80, 85, 10, 9, 118, 97, 114, 32, 103, 112, 117, 58, 61, 116, 121, 112, 101, 32, 105, 110, 32, 91,
+    82, 101, 110, 100, 101, 114, 105, 110, 103, 68, 101, 118, 105, 99, 101, 46, 68, 69, 86, 73, 67, 69, 95, 84,
+    89, 80, 69, 95, 68, 73, 83, 67, 82, 69, 84, 69, 95, 71, 80, 85, 44, 82, 101, 110, 100, 101, 114, 105,
+    110, 103, 68, 101, 118, 105, 99, 101, 46, 68, 69, 86, 73, 67, 69, 95, 84, 89, 80, 69, 95, 73, 78, 84,
+    69, 71, 82, 65, 84, 69, 68, 95, 71, 80, 85, 93, 10, 9, 118, 97, 114, 32, 97, 108, 108, 111, 119, 101,
+    100, 58, 98, 111, 111, 108, 61, 82, 101, 110, 100, 101, 114, 105, 110, 103, 83, 101, 114, 118, 101, 114, 46, 103,
+    101, 116, 95, 99, 117, 114, 114, 101, 110, 116, 95, 114, 101, 110, 100, 101, 114, 105, 110, 103, 95, 100, 114, 105,
+    118, 101, 114, 95, 110, 97, 109, 101, 40, 41, 61, 61, 34, 118, 117, 108, 107, 97, 110, 34, 32, 97, 110, 100,
+    32, 40, 103, 112, 117, 32, 111, 114, 32, 40, 115, 111, 102, 116, 119, 97, 114, 101, 32, 97, 110, 100, 32, 34,
+    45, 45, 97, 108, 108, 111, 119, 45, 115, 111, 102, 116, 119, 97, 114, 101, 45, 108, 97, 98, 34, 32, 105, 110,
+    32, 79, 83, 46, 103, 101, 116, 95, 99, 109, 100, 108, 105, 110, 101, 95, 117, 115, 101, 114, 95, 97, 114, 103,
+    115, 40, 41, 41, 41, 10, 9, 118, 97, 114, 32, 109, 111, 100, 101, 58, 61, 95, 109, 111, 100, 101, 32, 105,
+    102, 32, 95, 109, 105, 114, 114, 111, 114, 46, 105, 115, 95, 118, 105, 115, 105, 98, 108, 101, 95, 105, 110, 95,
+    116, 114, 101, 101, 40, 41, 32, 97, 110, 100, 32, 40, 95, 109, 105, 114, 114, 111, 114, 46, 108, 97, 121, 101,
+    114, 115, 38, 95, 99, 97, 109, 101, 114, 97, 46, 99, 117, 108, 108, 95, 109, 97, 115, 107, 41, 33, 61, 48,
+    32, 97, 110, 100, 32, 97, 98, 115, 102, 40, 95, 109, 105, 114, 114, 111, 114, 46, 103, 108, 111, 98, 97, 108,
+    95, 116, 114, 97, 110, 115, 102, 111, 114, 109, 46, 98, 97, 115, 105, 115, 46, 100, 101, 116, 101, 114, 109, 105,
+    110, 97, 110, 116, 40, 41, 41, 62, 46, 48, 48, 48, 48, 48, 49, 32, 101, 108, 115, 101, 32, 34, 111, 102,
+    102, 34, 10, 9, 95, 101, 102, 102, 101, 99, 116, 46, 99, 111, 109, 109, 105, 116, 40, 123, 34, 109, 111, 100,
+    101, 34, 58, 109, 111, 100, 101, 44, 34, 103, 101, 110, 34, 58, 95, 118, 101, 114, 115, 105, 111, 110, 44, 34,
+    118, 101, 114, 116, 105, 99, 101, 115, 34, 58, 95, 118, 101, 114, 116, 105, 99, 101, 115, 44, 34, 99, 111, 108,
+    111, 114, 115, 34, 58, 95, 99, 111, 108, 111, 114, 115, 44, 34, 114, 116, 95, 97, 108, 108, 111, 119, 101, 100,
+    34, 58, 97, 108, 108, 111, 119, 101, 100, 44, 34, 115, 111, 102, 116, 119, 97, 114, 101, 34, 58, 115, 111, 102,
+    116, 119, 97, 114, 101, 44, 34, 109, 105, 114, 114, 111, 114, 34, 58, 95, 109, 105, 114, 114, 111, 114, 46, 103,
+    108, 111, 98, 97, 108, 95, 116, 114, 97, 110, 115, 102, 111, 114, 109, 44, 34, 101, 120, 116, 101, 110, 116, 34,
+    58, 40, 95, 109, 105, 114, 114, 111, 114, 46, 109, 101, 115, 104, 32, 97, 115, 32, 81, 117, 97, 100, 77, 101,
+    115, 104, 41, 46, 115, 105, 122, 101, 42, 46, 53, 44, 34, 109, 105, 120, 34, 58, 99, 108, 97, 109, 112, 102,
+    40, 114, 101, 102, 108, 101, 99, 116, 97, 110, 99, 101, 44, 48, 46, 48, 44, 49, 46, 48, 41, 44, 34, 100,
+    101, 98, 117, 103, 95, 101, 118, 101, 114, 121, 95, 102, 114, 97, 109, 101, 34, 58, 100, 101, 98, 117, 103, 95,
+    101, 118, 101, 114, 121, 95, 102, 114, 97, 109, 101, 125, 41, 10, 10, 102, 117, 110, 99, 32, 95, 115, 110, 97,
+    112, 115, 104, 111, 116, 40, 115, 117, 114, 102, 97, 99, 101, 115, 58, 65, 114, 114, 97, 121, 91, 77, 101, 115,
+    104, 73, 110, 115, 116, 97, 110, 99, 101, 51, 68, 93, 41, 45, 62, 118, 111, 105, 100, 58, 10, 9, 95, 118,
+    101, 114, 116, 105, 99, 101, 115, 61, 80, 97, 99, 107, 101, 100, 70, 108, 111, 97, 116, 51, 50, 65, 114, 114,
+    97, 121, 40, 41, 59, 95, 99, 111, 108, 111, 114, 115, 61, 80, 97, 99, 107, 101, 100, 70, 108, 111, 97, 116,
+    51, 50, 65, 114, 114, 97, 121, 40, 41, 10, 9, 102, 111, 114, 32, 110, 111, 100, 101, 32, 105, 110, 32, 115,
+    117, 114, 102, 97, 99, 101, 115, 58, 10, 9, 9, 102, 111, 114, 32, 115, 32, 105, 110, 32, 114, 97, 110, 103,
+    101, 40, 110, 111, 100, 101, 46, 109, 101, 115, 104, 46, 103, 101, 116, 95, 115, 117, 114, 102, 97, 99, 101, 95,
+    99, 111, 117, 110, 116, 40, 41, 41, 58, 10, 9, 9, 9, 118, 97, 114, 32, 109, 97, 116, 58, 61, 110, 111,
+    100, 101, 46, 103, 101, 116, 95, 97, 99, 116, 105, 118, 101, 95, 109, 97, 116, 101, 114, 105, 97, 108, 40, 115,
+    41, 32, 97, 115, 32, 83, 116, 97, 110, 100, 97, 114, 100, 77, 97, 116, 101, 114, 105, 97, 108, 51, 68, 10,
+    9, 9, 9, 105, 102, 32, 110, 111, 116, 32, 109, 97, 116, 32, 111, 114, 32, 109, 97, 116, 46, 116, 114, 97,
+    110, 115, 112, 97, 114, 101, 110, 99, 121, 33, 61, 66, 97, 115, 101, 77, 97, 116, 101, 114, 105, 97, 108, 51,
+    68, 46, 84, 82, 65, 78, 83, 80, 65, 82, 69, 78, 67, 89, 95, 68, 73, 83, 65, 66, 76, 69, 68, 32,
+    111, 114, 32, 109, 97, 116, 46, 97, 108, 98, 101, 100, 111, 95, 116, 101, 120, 116, 117, 114, 101, 58, 99, 111,
+    110, 116, 105, 110, 117, 101, 10, 9, 9, 9, 105, 102, 32, 110, 111, 100, 101, 46, 109, 101, 115, 104, 32, 105,
+    115, 32, 65, 114, 114, 97, 121, 77, 101, 115, 104, 32, 97, 110, 100, 32, 40, 110, 111, 100, 101, 46, 109, 101,
+    115, 104, 32, 97, 115, 32, 65, 114, 114, 97, 121, 77, 101, 115, 104, 41, 46, 115, 117, 114, 102, 97, 99, 101,
+    95, 103, 101, 116, 95, 112, 114, 105, 109, 105, 116, 105, 118, 101, 95, 116, 121, 112, 101, 40, 115, 41, 33, 61,
+    77, 101, 115, 104, 46, 80, 82, 73, 77, 73, 84, 73, 86, 69, 95, 84, 82, 73, 65, 78, 71, 76, 69, 83,
+    58, 99, 111, 110, 116, 105, 110, 117, 101, 10, 9, 9, 9, 118, 97, 114, 32, 97, 58, 61, 110, 111, 100, 101,
+    46, 109, 101, 115, 104, 46, 115, 117, 114, 102, 97, 99, 101, 95, 103, 101, 116, 95, 97, 114, 114, 97, 121, 115,
+    40, 115, 41, 10, 9, 9, 9, 105, 102, 32, 97, 46, 115, 105, 122, 101, 40, 41, 33, 61, 77, 101, 115, 104,
+    46, 65, 82, 82, 65, 89, 95, 77, 65, 88, 58, 99, 111, 110, 116, 105, 110, 117, 101, 10, 9, 9, 9, 118,
+    97, 114, 32, 118, 118, 58, 80, 97, 99, 107, 101, 100, 86, 101, 99, 116, 111, 114, 51, 65, 114, 114, 97, 121,
+    61, 97, 91, 77, 101, 115, 104, 46, 65, 82, 82, 65, 89, 95, 86, 69, 82, 84, 69, 88, 93, 59, 118, 97,
+    114, 32, 105, 105, 58, 80, 97, 99, 107, 101, 100, 73, 110, 116, 51, 50, 65, 114, 114, 97, 121, 61, 97, 91,
+    77, 101, 115, 104, 46, 65, 82, 82, 65, 89, 95, 73, 78, 68, 69, 88, 93, 10, 9, 9, 9, 118, 97, 114,
+    32, 99, 111, 117, 110, 116, 58, 61, 105, 105, 46, 115, 105, 122, 101, 40, 41, 32, 105, 102, 32, 110, 111, 116,
+    32, 105, 105, 46, 105, 115, 95, 101, 109, 112, 116, 121, 40, 41, 32, 101, 108, 115, 101, 32, 118, 118, 46, 115,
+    105, 122, 101, 40, 41, 10, 9, 9, 9, 105, 102, 32, 99, 111, 117, 110, 116, 37, 51, 33, 61, 48, 32, 111,
+    114, 32, 99, 111, 117, 110, 116, 43, 95, 118, 101, 114, 116, 105, 99, 101, 115, 46, 115, 105, 122, 101, 40, 41,
+    47, 51, 46, 48, 62, 51, 42, 51, 50, 55, 54, 56, 58, 10, 9, 9, 9, 9, 95, 118, 101, 114, 116, 105,
+    99, 101, 115, 46, 99, 108, 101, 97, 114, 40, 41, 59, 95, 99, 111, 108, 111, 114, 115, 46, 99, 108, 101, 97,
+    114, 40, 41, 59, 114, 101, 116, 117, 114, 110, 10, 9, 9, 9, 118, 97, 114, 32, 118, 97, 108, 117, 101, 58,
+    61, 109, 97, 116, 46, 97, 108, 98, 101, 100, 111, 95, 99, 111, 108, 111, 114, 46, 115, 114, 103, 98, 95, 116,
+    111, 95, 108, 105, 110, 101, 97, 114, 40, 41, 10, 9, 9, 9, 102, 111, 114, 32, 105, 32, 105, 110, 32, 114,
+    97, 110, 103, 101, 40, 99, 111, 117, 110, 116, 41, 58, 10, 9, 9, 9, 9, 118, 97, 114, 32, 105, 110, 100,
+    101, 120, 58, 61, 105, 32, 105, 102, 32, 105, 105, 46, 105, 115, 95, 101, 109, 112, 116, 121, 40, 41, 32, 101,
+    108, 115, 101, 32, 105, 105, 91, 105, 93, 10, 9, 9, 9, 9, 105, 102, 32, 105, 110, 100, 101, 120, 60, 48,
+    32, 111, 114, 32, 105, 110, 100, 101, 120, 62, 61, 118, 118, 46, 115, 105, 122, 101, 40, 41, 58, 10, 9, 9,
+    9, 9, 9, 95, 118, 101, 114, 116, 105, 99, 101, 115, 46, 99, 108, 101, 97, 114, 40, 41, 59, 95, 99, 111,
+    108, 111, 114, 115, 46, 99, 108, 101, 97, 114, 40, 41, 59, 114, 101, 116, 117, 114, 110, 10, 9, 9, 9, 9,
+    118, 97, 114, 32, 118, 58, 61, 110, 111, 100, 101, 46, 103, 108, 111, 98, 97, 108, 95, 116, 114, 97, 110, 115,
+    102, 111, 114, 109, 42, 118, 118, 91, 105, 110, 100, 101, 120, 93, 10, 9, 9, 9, 9, 95, 118, 101, 114, 116,
+    105, 99, 101, 115, 46, 97, 112, 112, 101, 110, 100, 95, 97, 114, 114, 97, 121, 40, 80, 97, 99, 107, 101, 100,
+    70, 108, 111, 97, 116, 51, 50, 65, 114, 114, 97, 121, 40, 91, 118, 46, 120, 44, 118, 46, 121, 44, 118, 46,
+    122, 93, 41, 41, 10, 9, 9, 9, 9, 105, 102, 32, 105, 37, 51, 61, 61, 48, 58, 95, 99, 111, 108, 111,
+    114, 115, 46, 97, 112, 112, 101, 110, 100, 95, 97, 114, 114, 97, 121, 40, 80, 97, 99, 107, 101, 100, 70, 108,
+    111, 97, 116, 51, 50, 65, 114, 114, 97, 121, 40, 91, 118, 97, 108, 117, 101, 46, 114, 44, 118, 97, 108, 117,
+    101, 46, 103, 44, 118, 97, 108, 117, 101, 46, 98, 44, 49, 93, 41, 41, 10, 0,
+};

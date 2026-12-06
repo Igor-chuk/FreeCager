@@ -43,8 +43,8 @@ func _process(_dt:float)->void:
 	_refresh=.25
 	var v:Dictionary=CageGraphicsSettings.get_status();var b:Dictionary=v.runtime
 	var actual:=str(b.get("backend","raster"));var explanation:String=""
-	if actual.ends_with("_path_view"):
-		explanation=tr2("лучи Vulkan","Vulkan rays")
+	if b.get("camera_color_composed",false):
+		explanation=tr2("вычисления на GPU CAGE","CAGE GPU compute") if "compute" in actual else tr2("лучи Vulkan","Vulkan rays")
 		if actual.begins_with("software"):explanation+=tr2(" (программный тест)"," (software lab)")
 		var out:Vector2i=b.get("output_size",b.trace_size)
 		explanation+=" · %d×%d → %d×%d"%[b.trace_size.x,b.trace_size.y,out.x,out.y]
@@ -55,6 +55,6 @@ func _process(_dt:float)->void:
 	var why:String=b.get("reason","")
 	if why=="physical_gpu_not_reported":explanation+=tr2(" · нет физического RT-GPU"," · physical RT GPU unavailable")
 	elif why=="auto_frame_budget":explanation+=tr2(" · бюджет кадра"," · frame budget")
-	elif why=="no_vulkan_rt_pipeline" or why=="forward_plus_vulkan_required":explanation+=tr2(" · нужен Forward+ с Vulkan RT"," · needs Forward+ with Vulkan RT")
+	elif why=="forward_plus_required" or why=="forward_plus_vulkan_required":explanation+=tr2(" · нужен Forward+"," · needs Forward+")
 	elif why=="auto_raster_budget_or_device":explanation+=tr2(" · авто: устройство/бюджет"," · auto: device/budget")
 	status.text=tr2("Сейчас: ","Now: ")+explanation
