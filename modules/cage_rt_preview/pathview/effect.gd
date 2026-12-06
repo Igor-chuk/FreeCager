@@ -38,6 +38,35 @@ var _last_water:=PackedFloat32Array()
 var _dims:=Vector2i.ZERO
 var _sequence:=0
 var _last_key: Array=[]
+# Explicit opt-in; production never inserts the extra profiling GPU commands.
+var _profiling:bool="--cage-rt-profile" in OS.get_cmdline_user_args()
+var _profile_tag:String=""
+var _last_profile_frame:int=-1
+
+func _profile_mark(stage:String)->void:
+	if _profiling:
+		_rd.capture_timestamp(_profile_tag+stage)
+
+func _profile_collect()->void:
+	if not _profiling:return
+	if _profile_tag.is_empty():_profile_tag="CAGE_RT/"+str(get_instance_id())+"/"
+	var frame:=_rd.get_captured_timestamps_frame()
+	if frame==_last_profile_frame:return
+	var time:Dictionary={}
+	for i in _rd.get_captured_timestamps_count():
+		var marker:=_rd.get_captured_timestamp_name(i)
+		if marker.begins_with(_profile_tag):
+			time[marker.trim_prefix(_profile_tag)]=_rd.get_captured_timestamp_gpu_time(i)
+	var names:=["before_trace","after_trace","after_mask","after_edges","after_filter","after_compose"]
+	if not time.has_all(names):return
+	var parts:Dictionary={}
+	for i in range(1,names.size()):
+		var n:int=int(time[names[i]])-int(time[names[i-1]])
+		if n<0:return
+		parts[names[i]]=float(n)/1000000.
+	_last_profile_frame=frame
+	print("CAGE_RT_GPU_MS ",JSON.stringify({"frame":frame,"phases":parts,"effect_ms":float(int(time.after_compose)-int(time.before_trace))/1000000.}))
+
 func _init()->void:
 	effect_callback_type=EFFECT_CALLBACK_TYPE_POST_SKY
 	access_resolved_color=true
@@ -401,12 +430,15 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	_rd.buffer_update(_global.base_dispatch,0,32,push)
 	if edge_on:
 		_rd.buffer_update(_global.edge_dispatch,0,32,PackedInt32Array([small.x,small.y,size.x,size.y,int(has_normal),1,EDGE_QUALITY_SAMPLES[quality],0]).to_byte_array())
+	_profile_collect()
+	_profile_mark("before_trace")
 	if not _trace_dispatch(native,r,small):
 		if native:
 			_native_failed_gen=int(state.gen)
 			_native_failed_reason="native_trace_dispatch_unavailable"
 		_last_key=[]
 		_note({"backend":"raster","reason":"trace_dispatch_unavailable"});return
+	_profile_mark("after_trace")
 	var edge_samples:int=EDGE_QUALITY_SAMPLES[quality] if edge_on else 0
 	if edge_on:
 		var mu:Array[RDUniform]=[
@@ -424,14 +456,21 @@ func _render_callback(_kind:int,data:RenderData)->void:
 			_rd.compute_list_bind_compute_pipeline(cl_mask,_global.mask_pipe);_rd.compute_list_bind_uniform_set(cl_mask,q,0)
 			_rd.compute_list_set_push_constant(cl_mask,push,32)
 			_rd.compute_list_dispatch(cl_mask,ceili(size.x/8.0),ceili(size.y/8.0),1);_rd.compute_list_end()
+			_profile_mark("after_mask")
 			if not _trace_dispatch(native,er,size):
 				edge_on=false;edge_samples=0;edge_reason="edge_dispatch_unavailable"
-		else:edge_on=false;edge_samples=0;edge_reason="edge_bindings_unavailable"
+		else:
+			edge_on=false;edge_samples=0;edge_reason="edge_bindings_unavailable"
+			_profile_mark("after_mask")
+	else:_profile_mark("after_mask")
+	_profile_mark("after_edges")
 	if filter_on:filter_on=_filter_diffuse(small,current)
+	_profile_mark("after_filter")
 	var cl:=_rd.compute_list_begin();_rd.compute_list_bind_compute_pipeline(cl,_global.compose_pipe);_rd.compute_list_bind_uniform_set(cl,c,0)
 	push=PackedInt32Array([small.x,small.y,size.x,size.y,int(has_normal),int(edge_on),edge_samples,int(filter_on)]).to_byte_array()
 	_rd.compute_list_set_push_constant(cl,push,32)
 	_rd.compute_list_dispatch(cl,ceili(size.x/8.0),ceili(size.y/8.0),1);_rd.compute_list_end()
+	_profile_mark("after_compose")
 	_ping=1-_ping
 	_seed=(_seed+1)%65536
 	_sequence+=1
