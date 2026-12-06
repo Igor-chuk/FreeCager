@@ -380,7 +380,8 @@ func _snapshot(selected:Array[MeshInstance3D])->void:
 				_skipped+=1;continue
 			var a:=mesh.surface_get_arrays(s)
 			if a.size()!=Mesh.ARRAY_MAX:continue
-			var vv:PackedVector3Array=a[Mesh.ARRAY_VERTEX];var ii:PackedInt32Array=a[Mesh.ARRAY_INDEX]
+			var vv:PackedVector3Array=a[Mesh.ARRAY_VERTEX] if a[Mesh.ARRAY_VERTEX]!=null else PackedVector3Array()
+			var ii:PackedInt32Array=a[Mesh.ARRAY_INDEX] if a[Mesh.ARRAY_INDEX]!=null else PackedInt32Array()
 			var count:=vv.size() if ii.is_empty() else ii.size()
 			if global_scope and int(_vertices.size()/3.0)+count>393216:
 				_skipped+=1;continue
