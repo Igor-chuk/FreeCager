@@ -1,0 +1,18 @@
+--- a/servers/rendering/rendering_server_default.cpp
++++ b/servers/rendering/rendering_server_default.cpp
+@@ -76,6 +76,7 @@
+ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
+ 	GodotProfileZoneGroupedFirst(_profile_zone, "rasterizer->begin_frame");
+ 	RSG::rasterizer->begin_frame(frame_step);
++	if (RD::get_singleton()) { RD::get_singleton()->capture_timestamp("CAGE_HW_DRAW_BEGIN"); }
+ 
+ 	TIMESTAMP_BEGIN()
+ 
+@@ -112,6 +113,7 @@
+ 	RSG::canvas_render->update();
+ 
+ 	GodotProfileZoneGrouped(_profile_zone, "rasterizer->end_frame");
++	if (RD::get_singleton()) { RD::get_singleton()->capture_timestamp("CAGE_HW_DRAW_END"); }
+ 	RSG::rasterizer->end_frame(p_swap_buffers);
+ 
+ #ifndef XR_DISABLED
