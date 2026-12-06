@@ -430,7 +430,10 @@
 		<constant name="EMISSION_SHAPE_RING" value="6" enum="EmissionShape">
 			Particles will be emitted in a ring or cylinder.
 		</constant>
-		<constant name="EMISSION_SHAPE_MAX" value="7" enum="EmissionShape">
+		<constant name="EMISSION_SHAPE_UNIFORM_SPHERE" value="7" enum="EmissionShape">
+			Emits with uniform density throughout a sphere, or over the disk area when Z is disabled. The original [constant EMISSION_SHAPE_SPHERE] keeps its center-weighted distribution.
+		</constant>
+		<constant name="EMISSION_SHAPE_MAX" value="8" enum="EmissionShape">
 			Represents the size of the [enum EmissionShape] enum.
 		</constant>
 	</constants>
