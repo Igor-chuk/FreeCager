@@ -128,6 +128,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		PFN_vkGetDeviceFaultInfoEXT GetDeviceFaultInfoEXT = nullptr;
 
 		// Raytracing extensions.
+		PFN_vkGetAccelerationStructureDeviceAddressKHR GetAccelerationStructureDeviceAddressKHR = nullptr;
 		PFN_vkCreateAccelerationStructureKHR CreateAccelerationStructureKHR = nullptr;
 		PFN_vkDestroyAccelerationStructureKHR DestroyAccelerationStructureKHR = nullptr;
 		PFN_vkGetAccelerationStructureBuildSizesKHR GetAccelerationStructureBuildSizesKHR = nullptr;
@@ -706,6 +707,7 @@ public:
 
 	struct AccelerationStructureInfo {
 		VkAccelerationStructureKHR vk_acceleration_structure = VK_NULL_HANDLE;
+		VkDeviceAddress instance_reference = 0;
 		// Buffer used for the structure
 		RDD::BufferID buffer;
 
@@ -816,6 +818,7 @@ private:
 
 	using VersatileResource = VersatileResourceTemplate<
 			BufferInfo,
+			AccelerationStructureInfo,
 			TextureInfo,
 			VertexFormatInfo,
 			ShaderInfo,

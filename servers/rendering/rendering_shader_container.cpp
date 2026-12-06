@@ -35,6 +35,13 @@
 
 #include <thirdparty/spirv-reflect/spirv_reflect.h>
 
+// All raytracing stages share one pipeline layout, even when supplied as separate shaders.
+static constexpr uint32_t RT_STAGE_MASK = RenderingDeviceCommons::SHADER_STAGE_RAYGEN_BIT |
+		RenderingDeviceCommons::SHADER_STAGE_ANY_HIT_BIT |
+		RenderingDeviceCommons::SHADER_STAGE_CLOSEST_HIT_BIT |
+		RenderingDeviceCommons::SHADER_STAGE_MISS_BIT |
+		RenderingDeviceCommons::SHADER_STAGE_INTERSECTION_BIT;
+
 static inline uint32_t aligned_to(uint32_t p_size, uint32_t p_alignment) {
 	if (p_size % p_alignment) {
 		return p_size + (p_alignment - (p_size % p_alignment));
@@ -292,11 +299,7 @@ Error RenderingShaderContainer::reflect_spirv(const String &p_shader_name, Span<
 		// This makes no practical difference in current graphics drivers, since Vulkan is the outlier.
 		BitField<RDC::ShaderStage> uniform_stage_flags;
 		if (pipeline_type == RDC::PIPELINE_TYPE_RAYTRACING) {
-			uniform_stage_flags = RDC::SHADER_STAGE_RAYGEN |
-					RDC::SHADER_STAGE_ANY_HIT |
-					RDC::SHADER_STAGE_CLOSEST_HIT |
-					RDC::SHADER_STAGE_MISS |
-					RDC::SHADER_STAGE_INTERSECTION;
+			uniform_stage_flags = RT_STAGE_MASK;
 		} else {
 			uniform_stage_flags = stage_flag;
 		}
@@ -716,7 +719,10 @@ bool RenderingShaderContainer::set_code_from_spirv(const String &p_shader_name, 
 RenderingDeviceCommons::ShaderReflection RenderingShaderContainer::get_shader_reflection() const {
 	RDC::ShaderReflection shader_refl;
 	shader_refl.push_constant_size = reflection_data.push_constant_size;
-	shader_refl.push_constant_stages = reflection_data.push_constant_stages_mask;
+	// Older serialized RT containers combined stage indices instead of stage bits.
+	// Restore their intended visibility as well; existing games need no shader reimport.
+	const bool rt = reflection_data.pipeline_type == RDC::PIPELINE_TYPE_RAYTRACING;
+	shader_refl.push_constant_stages = (rt && reflection_data.push_constant_size) ? RT_STAGE_MASK : reflection_data.push_constant_stages_mask;
 	shader_refl.vertex_input_mask = reflection_data.vertex_input_mask;
 	shader_refl.fragment_output_mask = reflection_data.fragment_output_mask;
 	shader_refl.pipeline_type = reflection_data.pipeline_type;
@@ -742,7 +748,7 @@ RenderingDeviceCommons::ShaderReflection RenderingShaderContainer::get_shader_re
 			uniform.writable = binding.writable;
 			uniform.length = binding.length;
 			uniform.binding = binding.binding;
-			uniform.stages = binding.stages;
+			uniform.stages = rt ? RT_STAGE_MASK : binding.stages;
 		}
 	}
 
