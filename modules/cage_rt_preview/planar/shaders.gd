@@ -94,16 +94,123 @@ void main(){
 }
 """
 const RT_HEADER := "#version 460\n#extension GL_EXT_ray_tracing : require\n"
+# Opaque reflected material data is sampled at the secondary hit, not copied
+# from the mirror's primary color. The six vec4 records match _snapshot().
+const MATERIALS := """
+struct MirrorMaterial {
+ vec4 base_style;
+ vec4 emission_spec;
+ vec4 normal_layers;
+ vec4 n0_shadows;
+ vec4 n1_rough;
+ vec4 n2_metal;
+};
+layout(set=0,binding=1,std430) readonly buffer Materials {MirrorMaterial triangles[];} materials;
+"""
+# Same Forward+ Burley/Lambert and GGX inputs as the scene path integrator.
+const LIGHT_BRDF := """
+float fifth(float x){float y=x*x;return y*y*x;}
+vec3 direct_brdf(vec3 base,vec2 mat,float specular,int styles,vec3 n,vec3 v,vec3 l,float light_spec) {
+ float nl=max(dot(n,l),0.),nv=max(dot(n,v),.001),rough=mat.x,metal=mat.y;
+ if(nl<=0.)return vec3(0);
+ vec3 h=normalize(v+l+n*1e-7);
+ float lh=clamp(dot(l,h),0.,1.),nh=clamp(dot(n,h),0.,1.);
+ float diffuse=nl;
+ int diffuse_model=styles&3;
+ if(diffuse_model==0){float fd=2.*lh*lh*rough-.5;diffuse*= (1.+fd*fifth(1.-nv))*(1.+fd*fifth(1.-nl));}
+ else if(diffuse_model==2)diffuse=(nl+rough)/((1.+rough)*(1.+rough));
+ else if(diffuse_model==3)diffuse=smoothstep(-rough,max(rough,.01),nl);
+ vec3 flux=base*(1.-metal)*diffuse;
+ int specular_model=(styles>>2)&3;
+ if(rough>.0001 && light_spec>0.) {
+  if(specular_model==0){
+   // Energy is already normalized by pi on upload. D is pi * the GGX NDF.
+   float a=max(rough*rough,.002),a2=a*a;
+   float t=(nh*a2-nh)*nh+1.;
+   float D=a2/(t*t);
+   float Vis=.5/max(.0001,mix(2.*nl*nv,nl+nv,a));
+   vec3 f0=mix(vec3(.16*specular*specular),base,metal);
+   float f90=clamp(dot(f0,vec3(16.5)),metal,1.);
+   vec3 F=f0+(vec3(f90)-f0)*fifth(1.-lh);
+   flux+=light_spec*nl*D*min(Vis,8192.)*F;
+  }else if(specular_model==1){
+   float mid=1.-rough;mid*=mid;
+   flux+=vec3(light_spec*mid*smoothstep(-rough,rough,dot(-reflect(l,n),v)-mid*.5));
+  }
+ }
+ return flux;
+}
+"""
 const RAYGEN := RT_HEADER + """
 layout(set=0,binding=0) uniform accelerationStructureEXT scene;
-layout(set=0,binding=1,std430) readonly buffer Colors { vec4 material[]; } colors;
 layout(set=0,binding=2) uniform sampler2D depth;
-""" + COMMON + """
-layout(location=0) rayPayloadEXT int prim;
+layout(set=0,binding=7,std140) uniform Lights {
+ vec4 ambient;
+ vec4 counts;       // directional count, local count, shadow-only triangles, filtered casters
+ vec4 eye;
+ vec4 eyeBack;
+ vec4 dirs[12];     // 4 directional lights, three vec4 each
+ vec4 lamps[60];    // 12 point/spot lights, five vec4 each
+} lights;
+""" + COMMON + MATERIALS + LIGHT_BRDF + """
+layout(location=0) rayPayloadEXT vec4 payload;
+const float RAY_EPS=.001;
+float visibility_to_light(vec3 at,vec3 normal,vec3 direction,float reach,float opacity,uint mask){
+ if(opacity<=.001 || mask==0u || reach<=2.*RAY_EPS)return 1.;
+ bool filtered=lights.counts.w>.5 || mask!=1048575u;
+ uint flags=gl_RayFlagsTerminateOnFirstHitEXT|(filtered?gl_RayFlagsNoOpaqueEXT:gl_RayFlagsOpaqueEXT);
+ payload=vec4(-2.,-1.,float(mask),-1.);
+ traceRayEXT(scene,flags,255,0,0,0,at+normal*RAY_EPS,RAY_EPS,direction,reach-RAY_EPS,0);
+ return payload.x<0.?1.:1.-opacity;
+}
+vec3 reflected_radiance(MirrorMaterial m,vec3 at,vec3 incoming,vec2 bary){
+ int flags=int(m.base_style.a),styles=flags&15;
+ vec3 base=m.base_style.rgb, emission=m.emission_spec.rgb*lights.ambient.a;
+ if((flags&16)!=0)return base+emission;
+ vec3 gn=m.normal_layers.xyz;
+ vec3 n=m.n0_shadows.xyz*(1.-bary.x-bary.y)+m.n1_rough.xyz*bary.x+m.n2_metal.xyz*bary.y;
+ n=dot(n,n)>1e-10?normalize(n):gn;
+ if(dot(gn,incoming)>0.)gn=-gn;
+ if(dot(n,gn)<0.)n=-n;
+ uint receiver=uint(m.normal_layers.w);
+ vec2 material=vec2(m.n1_rough.w,m.n2_metal.w);
+ float spec=m.emission_spec.w;
+ vec3 lit=emission+base*(1.-material.y)*lights.ambient.rgb;
+ for(int i=0;i<int(lights.counts.x);i++){
+  vec4 dir=lights.dirs[i*3], rgb=lights.dirs[i*3+1], rules=lights.dirs[i*3+2];
+  if((receiver&uint(rules.x))==0u || dot(n,dir.xyz)<=0.)continue;
+  float v=visibility_to_light(at,gn,dir.xyz,sc.coverage.w,dir.w,uint(rules.y));
+  lit+=rgb.rgb*v*direct_brdf(base,material,spec,styles,n,-incoming,dir.xyz,rgb.w);
+ }
+ for(int i=0;i<int(lights.counts.y);i++){
+  vec4 pos=lights.lamps[i*5], rgb=lights.lamps[i*5+1], axis=lights.lamps[i*5+2], rules=lights.lamps[i*5+3], lod=lights.lamps[i*5+4];
+  if((receiver&uint(rules.z))==0u)continue;
+  vec3 displacement=pos.xyz-at;float r=length(displacement);
+  if(r>=pos.w || r<RAY_EPS)continue;
+  vec3 l=displacement/r;
+  if(dot(n,l)<=0.)continue;
+  float cone=1.;
+  if(axis.w>-1.){
+   float c=dot(-l,axis.xyz);
+   if(c<=axis.w)continue;
+   cone=max(0.,1.-pow(max(.0001,(1.-c)/max(1e-6,1.-axis.w)),rules.x));
+  }
+  float cutoff=max(0.,1.-pow(r/pos.w,4.)), shadow_opacity=rules.y;
+  float amount=cone*cutoff*cutoff*pow(r,-rgb.w);
+  if(lod.w>0.){
+   float eye_distance=abs(dot(pos.xyz-lights.eye.xyz,lights.eyeBack.xyz));
+   amount*=smoothstep(0.,1.,1.-(eye_distance-lod.y)/lod.w);
+   shadow_opacity*=smoothstep(0.,1.,1.-(eye_distance-lod.z)/lod.w);
+  }
+  if(amount<.00001)continue;
+  float v=visibility_to_light(at,gn,l,r,shadow_opacity,uint(rules.w));
+  lit+=rgb.rgb*amount*v*direct_brdf(base,material,spec,styles,n,-incoming,l,lod.x);
+ }
+ return max(lit,vec3(0));
+}
 void main(){
  uvec2 size=uvec2(textureSize(depth,0));
  uint count=min(c.miss,uint(sc.options.x));
- // Every receiver miss goes into the crop-sized queue; dispatch stays bounded.
  uint width=uint(sc.rect.z-sc.rect.x);
  uvec2 origin=uvec2(sc.rect.xy);
  for(uint k=gl_LaunchIDEXT.x;k<count;k+=gl_LaunchSizeEXT.x){
@@ -111,16 +218,30 @@ void main(){
    uvec2 px=origin+uvec2(id%width,id/width);
    float dz=texelFetch(depth,ivec2(px),0).r;
    vec2 uv=(vec2(px)+.5)/vec2(size);
-   vec3 w=unproject(uv,dz), dir=reflected_direction(uv);
+   vec3 w=unproject(uv,dz), dir=reflected_direction(uv), start=w+.003*dir;
    atomicAdd(c.traced,1);
-   prim=-1;
-   traceRayEXT(scene,gl_RayFlagsOpaqueEXT,255,0,0,0,w+.003*dir,.003,dir,sc.coverage.w,0);
-   if(prim>=0){result.shade[id]=vec4(colors.material[prim].rgb,sc.coverage.z);atomicAdd(c.hit,1);}
+   payload=vec4(-1.);
+   traceRayEXT(scene,lights.counts.z>.5?gl_RayFlagsNoOpaqueEXT:gl_RayFlagsOpaqueEXT,255,0,0,0,start,.003,dir,sc.coverage.w,0);
+   vec4 hit=payload;
+   if(hit.x>=0.){
+    result.shade[id]=vec4(reflected_radiance(materials.triangles[int(hit.x)],start+hit.y*dir,dir,hit.zw),sc.coverage.z);
+    atomicAdd(c.hit,1);
+   }
  }
 }
 """
-const MISS := RT_HEADER+"layout(location=0) rayPayloadInEXT int prim; void main(){prim=-1;}"
-const HIT := RT_HEADER+"layout(location=0) rayPayloadInEXT int prim; void main(){prim=gl_PrimitiveID;}"
+const MISS := RT_HEADER+"layout(location=0) rayPayloadInEXT vec4 payload;void main(){payload=vec4(-1.);}"
+const HIT := RT_HEADER+"layout(location=0) rayPayloadInEXT vec4 payload;hitAttributeEXT vec2 bary;void main(){payload=vec4(float(gl_PrimitiveID),gl_HitTEXT,bary);}"
+const ANY_HIT := RT_HEADER+MATERIALS+"""
+layout(location=0) rayPayloadInEXT vec4 payload;
+void main(){
+ int mode=int(materials.triangles[gl_PrimitiveID].n0_shadows.w);
+ uint layers=uint(materials.triangles[gl_PrimitiveID].normal_layers.w);
+ if(payload.x==-2.){
+  if(mode==0 || (uint(payload.z)&layers)==0u)ignoreIntersectionEXT;
+ }else if(mode==3)ignoreIntersectionEXT;
+}
+"""
 const COMPOSE := """#version 450
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0,rgba16f) uniform image2D hdr;

@@ -36,6 +36,11 @@ var _tex_ids:Dictionary={}
 var _generation:=0
 var _skipped:=0
 var _overflow:=false
+var _lighting_bounds:Array[AABB]=[]
+var _lighting_layers:=PackedInt32Array()
+var _lighting_all_bounds:=AABB()
+var _light_distances:Dictionary={}
+const LOCAL_LIGHT_LIMIT:=8
 
 func get_status()->Dictionary:
 	if not _effect or not _reason.is_empty():
@@ -85,7 +90,7 @@ func _track(n:Node)->void:
 	elif n is Light3D:_lights[n.get_instance_id()]=true
 func _untrack(n:Node)->void:
 	var i:=n.get_instance_id()
-	_meshes.erase(i);_lights.erase(i)
+	_meshes.erase(i);_lights.erase(i);_light_distances.erase(i)
 	if _fallback.has(i):_release_fallback(i)
 func _start_tracking()->void:
 	if _tracking:return
@@ -316,6 +321,7 @@ func _process(_delta:float)->void:
 		elif env.ambient_light_source==Environment.AMBIENT_SOURCE_BG and env.background_mode==Environment.BG_COLOR:
 			ambient=env.background_color.srgb_to_linear()*env.background_energy_multiplier
 	var sun:=Vector3.UP;var sc:=Color.WHITE;var power:=0.;var locals:=PackedFloat32Array()
+	var candidates:Array[Dictionary]=[]
 	var sun_params:=PackedFloat32Array([0.,0.,0.,0.])
 	var raster_shadow_end:float=0.
 	var picked_sun:=false
@@ -330,23 +336,50 @@ func _process(_delta:float)->void:
 		var receivers:=int(l.light_cull_mask)&0xfffff
 		var casters:=int(l.shadow_caster_mask)&0xfffff
 		if l is DirectionalLight3D and not picked_sun:
+			if l.sky_mode==DirectionalLight3D.SKY_MODE_SKY_ONLY:continue
 			raster_shadow_end=l.directional_shadow_max_distance
 			picked_sun=true;sun=l.global_transform.basis.z.normalized();sc=linear
 			power=strength*(l.light_intensity_lux/PI if physical else 1.0)
 			sun_params=PackedFloat32Array([shadow,receivers,casters,l.light_specular])
-		elif (l is OmniLight3D or l is SpotLight3D) and locals.size()<8*20:
+		elif l is OmniLight3D or l is SpotLight3D:
 			var lp:Vector3=l.global_position
 			var intensity:float=(l.light_intensity_lumens/(PI*PI*(4.0 if l is OmniLight3D else 1.0))) if physical else 1.0
 			var lc:=linear*(strength*intensity)
 			var radius:float=l.omni_range if l is OmniLight3D else l.spot_range
+			var id:int=l.get_instance_id()
+			var distance2:=_light_distance_to_geometry(id,lp,radius,receivers)
+			if distance2>=radius*radius:continue
 			var att:float=l.omni_attenuation if l is OmniLight3D else l.spot_attenuation
+			var normalized_distance2:=distance2/(radius*radius)
+			var fade:=1.-normalized_distance2*normalized_distance2
+			var rank:=absf(lc.get_luminance())*fade*fade*pow(maxf(distance2,1.),-.5*att)
 			var dir:Vector3=-l.global_transform.basis.z.normalized()
 			var cone:float=cos(deg_to_rad(l.spot_angle)) if l is SpotLight3D else -2.
 			var cone_exp:float=1./maxf(.0001,l.spot_angle_attenuation) if l is SpotLight3D else 1.
-			locals.append_array(PackedFloat32Array([lp.x,lp.y,lp.z,radius,lc.r,lc.g,lc.b,att,dir.x,dir.y,dir.z,cone,
-				cone_exp,shadow,receivers,casters,l.light_specular*2.0,l.distance_fade_begin,l.distance_fade_shadow,l.distance_fade_length if l.distance_fade_enabled else 0.]))
+			candidates.append({"rank":rank,"id":id,"data":PackedFloat32Array([lp.x,lp.y,lp.z,radius,lc.r,lc.g,lc.b,att,dir.x,dir.y,dir.z,cone,
+				cone_exp,shadow,receivers,casters,l.light_specular*2.0,l.distance_fade_begin,l.distance_fade_shadow,l.distance_fade_length if l.distance_fade_enabled else 0.])})
+	candidates.sort_custom(func(a:Dictionary,b:Dictionary)->bool: return a.rank>b.rank if a.rank!=b.rank else a.id<b.id)
+	for i in mini(LOCAL_LIGHT_LIMIT,candidates.size()):locals.append_array(candidates[i].data)
 	_effect.commit({"on":true,"prefer_vulkan_rt":prefer_vulkan_rt,"mirrors_only":global_scope==2,"scene_rt":global_scope==3,"mirror_on":surface_reflections and not auto_use_probes,"gen":_generation,"vertices":_vertices,"colors":_colors,"normals":_normals,"texels":_texels,"local_lights":locals,"water":water,"sun":sun,"sun_color":sc,"sun_energy":power,"sun_params":sun_params,"raster_shadow_end":raster_shadow_end,"raster_primary":global_scope==1 or global_scope==3,"emission_exposure":exposure,"sky":sky,"ground":ground,"ambient":ambient,"max_side":max_side,"quality":quality,"far_z":camera.far,"software":soft,"special_geometry":_special_geometry,
 		"edge_aa":ProjectSettings.get_setting("rendering/cage/studio/trace_edge_aa",true)})
+
+# Restrict the secondary-light budget to lamps whose range and cull mask
+# intersect actual captured geometry. Distant lamps must not steal a slot
+# from a reflected hit. Cache stationary light bounds between scene snapshots.
+func _light_distance_to_geometry(id:int,pos:Vector3,radius:float,layers:int)->float:
+	var limit:=radius*radius
+	if _lighting_bounds.is_empty() or pos.distance_squared_to(pos.clamp(_lighting_all_bounds.position,_lighting_all_bounds.end))>=limit:return limit
+	var key:=[pos,radius,layers]
+	var previous:Dictionary=_light_distances.get(id,{})
+	if previous.get("key")==key:return previous.distance2
+	var best:=limit
+	for i in _lighting_bounds.size():
+		if (_lighting_layers[i]&layers)==0:continue
+		var b:=_lighting_bounds[i]
+		best=minf(best,pos.distance_squared_to(pos.clamp(b.position,b.end)))
+		if best<=0.:break
+	_light_distances[id]={"key":key,"distance2":best}
+	return best
 
 # Bounded atlas: never read a runtime ViewportTexture or GPU-only procedural texture;
 # standard imported albedo images and ImageTexture are cached, up to 16 x 128x128 per capture.
@@ -366,10 +399,12 @@ func _atlas_index(t:Texture2D)->int:
 
 func _snapshot(selected:Array[MeshInstance3D])->void:
 	_vertices=PackedFloat32Array();_colors=PackedFloat32Array();_normals=PackedFloat32Array();_skipped=0;_overflow=false;_texels=PackedByteArray();_tex_ids.clear();_special_geometry=0
+	_lighting_bounds.clear();_lighting_layers.clear();_light_distances.clear()
 	var surface_tag:=0
 	var physical:bool=ProjectSettings.get_setting("rendering/lights_and_shadows/use_physical_light_units",false)
 	for n in selected:
 		var mesh:=n.mesh
+		var before_vertex_count:=_vertices.size()
 		if n.skin or n.material_overlay or n.transparency!=0 or (mesh is ArrayMesh and mesh.get_blend_shape_count()>0):
 			_skipped+=mesh.get_surface_count();continue
 		for s in mesh.get_surface_count():
@@ -430,3 +465,8 @@ func _snapshot(selected:Array[MeshInstance3D])->void:
 				var u1:Vector2=uv[i1]*uv_scale+uv_off if idx>=0 else Vector2.ZERO
 				var u2:Vector2=uv[i2]*uv_scale+uv_off if idx>=0 else Vector2.ZERO
 				_normals.append_array(PackedFloat32Array([u0.x,u0.y,u1.x,u1.y,u2.x,u2.y,idx,1 if not mat or mat.texture_repeat else 0,emit.r,emit.g,emit.b,0,mat.roughness if mat else 1.,mat.metallic if mat else 0.,surface_tag,0]))
+		if _vertices.size()>before_vertex_count and int(n.cast_shadow)!=3:
+			var bounds:=n.global_transform*n.get_aabb()
+			_lighting_all_bounds=bounds if _lighting_bounds.is_empty() else _lighting_all_bounds.merge(bounds)
+			_lighting_bounds.append(bounds)
+			_lighting_layers.append(int(n.layers)&0xfffff)

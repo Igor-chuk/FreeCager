@@ -31,4 +31,5 @@ public:
 	bool get_debug_counters() const { return counters; }
 	void refresh_targets();
 	Dictionary get_status() const;
+	float trace_exposure(Camera3D *p_camera) const;
 };
