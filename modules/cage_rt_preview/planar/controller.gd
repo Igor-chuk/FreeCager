@@ -26,9 +26,7 @@ func configure(camera: Camera3D, mirror: MeshInstance3D, static_opaque_targets: 
 	if absf(mirror.global_transform.basis.determinant())<.000001:
 		_unavailable="singular_mirror";return false
 	_camera=camera;_mirror=mirror
-	for target in static_opaque_targets:
-		if target!=mirror and is_instance_valid(target) and target is MeshInstance3D and _targets.size()<256:
-			_targets.append(weakref(target))
+	set_targets(static_opaque_targets)
 	_prior=camera.compositor
 	_composite=Compositor.new()
 	var fx:Array[CompositorEffect]=[]
@@ -43,6 +41,12 @@ func configure(camera: Camera3D, mirror: MeshInstance3D, static_opaque_targets: 
 	_composite.compositor_effects=fx
 	_camera.compositor=_composite
 	return set_mode(mode)
+
+func set_targets(static_opaque_targets:Array)->void:
+	_targets.clear()
+	for target in static_opaque_targets:
+		if target!=_mirror and is_instance_valid(target) and target is MeshInstance3D and _targets.size()<256:
+			_targets.append(weakref(target))
 
 func set_mode(mode:String)->bool:
 	if mode not in ["off","ssr","hybrid"]:return false

@@ -7,6 +7,7 @@
 #include "scene/3d/camera_3d.h"
 #include "scene/main/scene_tree.h"
 #include "scene/main/viewport.h"
+#include "scene/main/window.h"
 #include "scene/resources/material.h"
 #include "scene/resources/3d/primitive_meshes.h"
 #include "servers/rendering/rendering_server.h"
@@ -96,15 +97,26 @@ void CageReflectionPlane3D::synchronize(bool p_force) {
 		}
 	}
 	const String wanted = effective == 1 ? "ssr" : "hybrid";
-	if (controller && ids == targets && !p_force) {
+	if (controller) {
+		if (ids != targets || p_force) {
+			controller->call("set_targets", list);
+			targets = ids;
+		}
 		if (wanted != active_mode) { controller->call("set_mode", wanted); active_mode = wanted; }
 		return;
 	}
-	if (controller) { detach(); }
-	Ref<Script> logic = Object::cast_to<Script>(ClassDB::instantiate("GDScript"));
-	if (logic.is_null()) { reason = "embedded_script_language_unavailable"; return; }
-	logic->set_source_code(String::utf8(CAGE_PLANAR_SOURCE));
-	if (logic->reload() != OK || !logic->can_instantiate()) { reason = "embedded_planar_pass_invalid"; return; }
+	// Keep one compiled embedded controller for this window's lifetime, like the
+	// path-view controller. A new receiver still gets its own effect and buffers.
+	static ObjectID compiled;
+	Ref<Script> logic(ObjectDB::get_instance<Script>(compiled));
+	if (logic.is_null()) {
+		logic = Object::cast_to<Script>(ClassDB::instantiate("GDScript"));
+		if (logic.is_null()) { reason = "embedded_script_language_unavailable"; return; }
+		logic->set_source_code(String::utf8(CAGE_PLANAR_SOURCE));
+		if (logic->reload() != OK || !logic->can_instantiate()) { reason = "embedded_planar_pass_invalid"; return; }
+		compiled = logic->get_instance_id();
+	}
+	get_tree()->get_root()->set_meta(SNAME("_freecager_planar_controller_script"), logic);
 	controller = memnew(Node);
 	controller->set_script(logic);
 	controller->set("reflectance", reflectance);

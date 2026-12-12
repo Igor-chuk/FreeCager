@@ -43,7 +43,10 @@ bool screen_hit(vec3 w,vec3 dir,vec2 origin_uv,ivec2 dims,out vec3 color){
  if(dp<.02)return false;
  float stride=clamp(.85/dp,.008,.45), prev=-1e6;
  ivec2 last=ivec2(-999);
- for(int j=2;j<144;j++){
+ // The march uses a roughly one-pixel stride. Keep the 1080p ray reach
+ // as density rises, without stepping over thin geometry or exceeding 4K work.
+ int steps=clamp((144*dims.y+1079)/1080,144,288);
+ for(int j=2;j<steps;j++){
    float t=float(j)*stride;if(t>sc.coverage.w)break;
    vec3 pred=w+t*dir;vec2 uv;float z;
    if(!project_uv(pred,uv,z))return false;
@@ -73,7 +76,8 @@ bool screen_hit(vec3 w,vec3 dir,vec2 origin_uv,ivec2 dims,out vec3 color){
 void main(){
  ivec2 px=ivec2(gl_GlobalInvocationID.xy)+ivec2(sc.rect.xy), size=textureSize(depth,0);
  if(any(greaterThanEqual(px,ivec2(sc.rect.zw))))return;
- uint id=uint(px.y*size.x+px.x);
+ ivec2 extent=ivec2(sc.rect.zw-sc.rect.xy);
+ uint id=gl_GlobalInvocationID.y*uint(extent.x)+gl_GlobalInvocationID.x;
  result.shade[id]=vec4(0);
  float dz=texelFetch(depth,px,0).r;if(dz<=0.)return;
  vec2 uv=(vec2(px)+.5)/vec2(size);
@@ -99,10 +103,12 @@ layout(location=0) rayPayloadEXT int prim;
 void main(){
  uvec2 size=uvec2(textureSize(depth,0));
  uint count=min(c.miss,uint(sc.options.x));
- // The queue can contain a whole viewport; the dispatch stays bounded.
+ // Every receiver miss goes into the crop-sized queue; dispatch stays bounded.
+ uint width=uint(sc.rect.z-sc.rect.x);
+ uvec2 origin=uvec2(sc.rect.xy);
  for(uint k=gl_LaunchIDEXT.x;k<count;k+=gl_LaunchSizeEXT.x){
    uint id=q.pixel[k];
-   uvec2 px=uvec2(id%size.x,id/size.x);
+   uvec2 px=origin+uvec2(id%width,id/width);
    float dz=texelFetch(depth,ivec2(px),0).r;
    vec2 uv=(vec2(px)+.5)/vec2(size);
    vec3 w=unproject(uv,dz), dir=reflected_direction(uv);
@@ -121,9 +127,10 @@ layout(set=0,binding=0,rgba16f) uniform image2D hdr;
 layout(set=0,binding=1,std430) readonly buffer Result { vec4 shade[]; } result;
 layout(push_constant,std430) uniform Bounds { ivec4 rect; } crop;
 void main(){
- ivec2 p=ivec2(gl_GlobalInvocationID.xy)+crop.rect.xy,s=imageSize(hdr);
- if(any(greaterThanEqual(p,crop.rect.zw)))return;
- vec4 a=result.shade[p.y*s.x+p.x];if(a.a<=0.)return;
+ ivec2 local=ivec2(gl_GlobalInvocationID.xy), extent=crop.rect.zw-crop.rect.xy;
+ if(any(greaterThanEqual(local,extent)))return;
+ ivec2 p=local+crop.rect.xy;
+ vec4 a=result.shade[local.y*extent.x+local.x];if(a.a<=0.)return;
  vec4 orig=imageLoad(hdr,p);imageStore(hdr,p,vec4(mix(orig.rgb,a.rgb,a.a),orig.a));
 }
 """

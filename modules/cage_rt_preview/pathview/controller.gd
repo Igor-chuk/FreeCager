@@ -260,7 +260,7 @@ func _process(_delta:float)->void:
 		_effect=Effect.new();fx.append(_effect);_composite.compositor_effects=fx;_camera.compositor=_composite
 		_camera.set_meta("_cage_path_controller",get_instance_id())
 	var selected:Array[MeshInstance3D]=[]
-	var sig:Array=[_change_epoch,global_scope]
+	var sig:Array=[_change_epoch,global_scope,false]
 	_seen=0;_mirrors=0;_skipped_instances=0;_water_count=0
 	var water:=PackedFloat32Array()
 	var scene_meshes:Array=_objects(_meshes) if global_scope else get_tree().get_nodes_in_group("cage_path_geometry")
@@ -291,6 +291,8 @@ func _process(_delta:float)->void:
 			sig.append(m.get_instance_id() if m else 0)
 			if m is BaseMaterial3D:sig.append_array([m.albedo_color,m.transparency,m.albedo_texture,m.next_pass,m.metallic,m.roughness,m.metallic_specular,m.diffuse_mode,m.specular_mode,m.uv1_scale,m.uv1_offset,m.texture_repeat,m.emission_enabled,m.emission,m.emission_energy_multiplier,m.emission_intensity,m.emission_texture,m.normal_enabled])
 	_reason=""
+	# The placeholder acceleration geometry belongs only to a scene with visible water.
+	sig[2]=_water_count>0
 	if sig!=_sig:
 		_sig=sig;_snapshot(selected);_generation+=1
 	if _vertices.is_empty() and _water_count>0:
