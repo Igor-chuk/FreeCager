@@ -1,0 +1,309 @@
+"""Exercise the actual CAGE editor and its stdio server on an isolated X11 desktop.
+
+The optional --isolated-x11 test uses XTest mouse and keyboard events. Do not
+run it against a shared/user desktop. Needs xwininfo, libXtst, default scale
+and at least 1364x992. Otherwise start with a typed creation instead.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import ctypes as ct
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from mcp import ClientSession, StdioServerParameters, stdio_client
+
+HERE = Path(__file__).resolve().parents[1]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("editor", type=Path)
+parser.add_argument("--output", type=Path, required=True)
+parser.add_argument("--isolated-x11", action="store_true")
+parser.add_argument("--recipe", type=Path)
+opts = parser.parse_args()
+out = opts.output.resolve()
+out.mkdir(parents=True, exist_ok=True)
+calls = 0
+
+
+class Desktop:
+    def __init__(self):
+        x = self.x = ct.CDLL("libX11.so.6")
+        self.xt = ct.CDLL("libXtst.so.6")
+        x.XOpenDisplay.restype = ct.c_void_p
+        self.d = d = ct.c_void_p(x.XOpenDisplay(None))
+        assert d.value
+        tree = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
+        assert "1 child:" in tree and "Forge Lab" in tree, tree
+        handle = int(next(line for line in tree.splitlines() if "Forge Lab" in line).split()[0], 16)
+        x.XMoveResizeWindow(d, handle, 0, 0, 1364, 992)
+        x.XSetInputFocus(d, handle, 2, 0)
+        x.XSync(d, 0)
+        time.sleep(0.65)
+
+    def inputs(self, *actions):
+        x, xt, d = self.x, self.xt, self.d
+        for action in actions:
+            if isinstance(action, tuple):
+                xt.XTestFakeMotionEvent(d, -1, *action, 0)
+                for down in (1, 0):
+                    xt.XTestFakeButtonEvent(d, 1, down, 0)
+            else:
+                codes = [x.XKeysymToKeycode(d, x.XStringToKeysym(key.encode())) for key in action.split("+")]
+                assert all(codes)
+                for code in codes:
+                    xt.XTestFakeKeyEvent(d, code, 1, 0)
+                for code in reversed(codes):
+                    xt.XTestFakeKeyEvent(d, code, 0, 0)
+            x.XSync(d, 0)
+            time.sleep(0.40)
+        time.sleep(0.35)
+
+
+def stamp(state, mesh=False):
+    keys = ["model", "scene_id", "version"]
+    if mesh:
+        keys.append("source_id")
+    return {key: state[key] for key in keys}
+
+
+async def exercise(session, project, phase):
+    await session.initialize()
+
+    async def invoke(tool, *, fail=None, shot=None, **arguments):
+        global calls
+        calls += 1
+        start = time.perf_counter()
+        response = await session.call_tool(tool, arguments)
+        data = json.loads(response.content[0].text)
+        print(
+            calls,
+            tool,
+            round(time.perf_counter() - start, 3),
+            data.get("error", data.get("triangles", "ok")),
+            flush=True,
+        )
+        assert data.get("error") == fail and bool(response.is_error) == bool(fail), (tool, arguments, data)
+        if shot:
+            (out / (shot + ".png")).write_bytes(base64.b64decode(response.content[1].data))
+        return data
+
+    state = await invoke("forge_inspect")
+    assert state["scene_id"] and isinstance(state["version"], int), state
+    if phase == "readonly":
+        assert (await invoke("status"))["permissions"]["edit"] is False
+        for tool, extras in [
+            ("forge_view", {}),
+            ("forge_edit", {"operations": [{"op": "box", "part": "Bad"}], "dry_run": False, "confirm": True}),
+            ("forge_export", {"path": "res://denied.glb", "confirm": True}),
+        ]:
+            await invoke(tool, **stamp(state), **extras, fail="PERMISSION_REQUIRED")
+        assert not (project / "denied.glb").exists()
+        return
+    if phase == "reopen":
+        state = await invoke("forge_inspect", part="Box1", model="Model1")
+        assert state["polygons"] == 14 and state["geometry"]["faces"][4]["finish"] == "oxide", state
+        changed = await invoke(
+            "forge_edit",
+            **stamp(state, True),
+            operations=[{"op": "transform", "part": "Box1", "delta": [0, 0.2, 0]}],
+            dry_run=False,
+            confirm=True,
+        )
+        assert abs(changed["min"][1] + 0.3) < 1e-5
+        await invoke("history", action="undo")
+        await invoke(
+            "forge_export", **stamp(await invoke("forge_inspect"), True), path="res://reopened.glb", confirm=True
+        )
+        if opts.recipe:
+            demo = await invoke("forge_inspect", model="Mistral")
+            await invoke("forge_export", **stamp(demo, True), path="res://second.glb", confirm=True)
+            assert (project / "second.glb").stat().st_size > 10000
+        return
+    assert state["models"] == []
+    await invoke("forge_capture", fail="NO_FRAME")
+    desktop = None
+    if opts.isolated_x11:
+        desktop = Desktop()
+        desktop.inputs((894, 20), (794, 96), "2", (616, 486))
+    else:
+        await invoke(
+            "forge_edit",
+            **{**stamp(state), "model": "Model1"},
+            operations=[{"op": "box", "part": "Box1"}],
+            create=True,
+            dry_run=False,
+            confirm=True,
+        )
+        state = await invoke("forge_inspect")
+        await invoke("forge_view", **stamp(state), part="Box1", face=4, view="Studio")
+    await invoke("capture", view="editor", width=1500, shot="01-human")
+    human = await invoke("forge_inspect", part="Box1")
+    assert human["selection"]["face"] == 4 and human["polygons"] == 6, human
+    assert human["geometry"]["faces"][4]["normal"] == [0, 0, 1]
+    src = stamp(human, True)
+    ops = [
+        {"op": "extrude", "part": "Box1", "face": 4, "distance": 0.2, "inset": 0.38},
+        {"op": "finish", "part": "Box1", "face": 4, "finish": "oxide"},
+    ]
+    dry = await invoke("forge_edit", **src, operations=ops)
+    assert dry["dry_run"] and dry["polygons"] == 10
+    await invoke("forge_edit", **src, operations=ops, dry_run=False, fail="CONFIRM_REQUIRED")
+    invalid = await invoke(
+        "forge_edit",
+        **src,
+        operations=ops + [{"op": "transform", "part": "Box1", "scale": [0, 1, 1]}],
+        dry_run=False,
+        confirm=True,
+        fail="FORGE_INVALID",
+    )
+    assert invalid["failed_index"] == 2
+    assert (await invoke("forge_inspect"))["source_id"] == src["source_id"]
+    await invoke("forge_edit", **{**src, "source_id": "0"}, operations=ops, fail="STALE_MODEL")
+    changed = await invoke("forge_edit", **src, operations=ops, dry_run=False, confirm=True)
+    assert changed["polygons"] == 10 and changed["version"] != src["version"]
+    await invoke("forge_edit", **src, operations=ops, fail="STALE_VERSION")
+    await invoke("history", action="undo")
+    assert (await invoke("forge_inspect"))["polygons"] == 6
+    await invoke("history", action="redo")
+    assert (await invoke("forge_inspect"))["polygons"] == 10
+    changed = await invoke("forge_inspect")
+    await invoke("forge_view", **stamp(changed), view="Studio", part="Box1", face=4)
+    await asyncio.sleep(0.6)
+    await invoke("forge_capture", shot="02-agent")
+    if desktop:
+        desktop.inputs("Control_L+z")
+        assert (await invoke("forge_inspect"))["polygons"] == 6
+        desktop.inputs("Control_L+Shift_L+z")
+        assert (await invoke("forge_inspect"))["polygons"] == 10
+        desktop.inputs("2", (616, 486), "i")
+        await invoke("history", action="undo", fail="HISTORY_CHANGED")
+    else:
+        await invoke(
+            "forge_edit",
+            **stamp(changed),
+            operations=[{"op": "inset", "part": "Box1", "face": 4, "inset": 0.05}],
+            dry_run=False,
+            confirm=True,
+        )
+    final = await invoke("forge_inspect", part="Box1", limit=4)
+    assert final["polygons"] == 14 and final["geometry"]["next_offset"] == 4, final
+    await invoke("capture", view="editor", width=1500, shot="03-human-resumed")
+    await invoke("forge_view", **stamp(final), part="Box1", edge=[0, 2], fail="FORGE_INVALID")
+    await invoke("forge_view", **stamp(final), part="Box1", vertex=4)
+    await invoke("forge_view", **stamp(final), part="Box1", edge=[0, 1])
+    await invoke("forge_export", **stamp(final, True), path="res://asset.glb", fail="CONFIRM_REQUIRED")
+    await invoke("forge_export", **stamp(final, True), path="res://../outside.glb", confirm=True, fail="BAD_PATH")
+    await invoke(
+        "forge_export", **stamp(final, True), path="res://addons/unsafe.glb", confirm=True, fail="FORGE_INVALID"
+    )
+    asset = await invoke("forge_export", **stamp(final, True), path="res://asset.glb", confirm=True)
+    assert asset["round_trip"] and asset["triangles"] == final["triangles"]
+    before = (project / "asset.glb").read_bytes()
+    await invoke("forge_export", **stamp(final, True), path="res://asset.glb", confirm=True, fail="FORGE_INVALID")
+    assert before == (project / "asset.glb").read_bytes()
+    if opts.recipe:
+        recipe = json.loads(opts.recipe.read_text())
+        context = {**stamp(final), "model": "Mistral"}
+        args = dict(operations=recipe, create=True, **context)
+        preview = await invoke("forge_edit", **args)
+        assert preview["dry_run"]
+        demo = await invoke("forge_edit", **args, dry_run=False, confirm=True)
+        assert demo["triangles"] == preview["triangles"]
+        (out / "stats.json").write_text(json.dumps(demo, indent=2))
+        for view in ["Side", "Front", "Rear", "Top", "Studio"]:
+            await invoke("forge_view", **stamp(demo), view=view, guides=False)
+            await asyncio.sleep(0.45)
+            await invoke("forge_capture", shot="Mistral-" + view)
+        await invoke("capture", view="editor", width=1500, shot="Mistral-workspace")
+        await invoke("forge_export", **stamp(demo, True), path="res://Mistral.glb", confirm=True)
+        shutil.copyfile(project / "Mistral.glb", out / "Mistral.glb")
+    await invoke("scene", action="save", confirm=True)
+    await asyncio.sleep(1.0)
+    assert "metadata/_cage_forge_v1" in (project / "lab.tscn").read_text()
+    shutil.copyfile(project / "lab.tscn", out / "lab.tscn")
+    assert (project / "asset.glb.import").is_file()
+    await invoke("graphics")
+
+
+async def main():
+    with tempfile.TemporaryDirectory() as temp:
+        project = Path(temp) / "studio"
+        project.mkdir()
+        (project / "project.godot").write_text("""config_version=5
+[application]
+config/name="Forge Lab"
+run/main_scene="res://lab.tscn"
+[editor_plugins]
+enabled=PackedStringArray("res://addons/cage_forge/plugin.cfg","res://addons/freecager_mcp/plugin.cfg")
+[rendering]
+renderer/rendering_method="gl_compatibility"
+""")
+        (project / "lab.tscn").write_text('[gd_scene format=3]\n\n[node name="ModelLab" type="Node3D"]\n')
+        for extra in [[], ["--forge"]]:
+            subprocess.run([sys.executable, HERE / "install.py", "--project", project, *extra], check=True)
+        params = StdioServerParameters(
+            command=sys.executable, args=[str(HERE / "server.py"), "--project", str(project)]
+        )
+        for phase in ["fresh", "reopen", "readonly"]:
+            env = dict(
+                os.environ,
+                HOME=temp,
+                XDG_CONFIG_HOME=temp + "/config",
+                XDG_CACHE_HOME=temp + "/cache",
+                XDG_DATA_HOME=temp + "/data",
+                FREECAGER_MCP_PERMISSIONS="" if phase == "readonly" else "edit",
+            )
+            log = out / (phase + ".log")
+            marker = project / ".godot/freecager_mcp/editor/session"
+            baseline = marker.stat().st_mtime_ns if marker.exists() else 0
+            if baseline:
+                # A terminated editor leaves its exclusive heartbeat valid for 10s.
+                await asyncio.sleep(10.2)
+            with log.open("w") as stream:
+                editor = subprocess.Popen(
+                    [
+                        opts.editor.resolve(),
+                        "--editor",
+                        "--path",
+                        project,
+                        "--audio-driver",
+                        "Dummy",
+                        "--rendering-method",
+                        "gl_compatibility",
+                        "--single-window",
+                        "res://lab.tscn",
+                    ],
+                    env=env,
+                    stdout=stream,
+                    stderr=subprocess.STDOUT,
+                )
+                try:
+                    for _ in range(300):
+                        if marker.exists() and marker.stat().st_mtime_ns > baseline:
+                            break
+                        assert editor.poll() is None, log.read_text()
+                        await asyncio.sleep(0.1)
+                    else:
+                        raise RuntimeError(log.read_text())
+                    await asyncio.sleep(2.6)
+                    async with stdio_client(params) as (read, write):
+                        async with ClientSession(read, write) as session:
+                            await exercise(session, project, phase)
+                finally:
+                    editor.terminate()
+                    editor.wait(timeout=12)
+            assert "SCRIPT ERROR:" not in log.read_text(), log.read_text()
+        print("PASS", calls, "stdio calls", flush=True)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

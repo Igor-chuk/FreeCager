@@ -10,9 +10,15 @@ from pathlib import Path
 cli = argparse.ArgumentParser(description=__doc__)
 cli.add_argument("--project", required=True)
 cli.add_argument("--update", action="store_true", help="Replace a previous install, keeping a backup under .godot")
+cli.add_argument(
+    "--forge", action="store_true", help="Install CAGE Forge instead of the MCP add-on. Run once per desired add-on."
+)
 args = cli.parse_args()
+addon = "cage_forge" if args.forge else "freecager_mcp"
+name = "CAGE Forge" if args.forge else "FreeCager MCP"
+backup_prefix = "forge-backup-" if args.forge else "mcp-backup-"
 root = Path(args.project).resolve(strict=True)
-dest = root / "addons" / "freecager_mcp"
+dest = root / "addons" / addon
 if (
     not (root / "project.godot").is_file()
     or (root / "project.godot").is_symlink()
@@ -23,17 +29,16 @@ if dest.exists():
     if not args.update:
         cli.error("Add-on exists. Close the editor, then use --update to back it up and replace.")
     manifest = dest / "plugin.cfg"
-    if (
-        not manifest.is_file()
-        or manifest.is_symlink()
-        or 'name="FreeCager MCP"' not in manifest.read_text(encoding="utf-8")
-    ):
-        cli.error("This is not a FreeCager MCP installation; refusing to replace it.")
-    backup = root / ".godot" / ("mcp-backup-" + os.urandom(5).hex())
+    if not manifest.is_file() or manifest.is_symlink() or f'name="{name}"' not in manifest.read_text(encoding="utf-8"):
+        cli.error(f"This is not a {name} installation; refusing to replace it.")
+    backup = root / ".godot" / (backup_prefix + os.urandom(5).hex())
     backup.parent.mkdir(exist_ok=True)
     dest.rename(backup)
     print("Previous add-on:", backup)
-shutil.copytree(Path(__file__).parent / "addons" / "freecager_mcp", dest)
+shutil.copytree(Path(__file__).parent / "addons" / addon, dest)
+if args.forge:
+    print("Open FreeCager → Project Settings → Plugins → CAGE Forge. No MCP or runtime dependency required.")
+    raise SystemExit(0)
 print("Local MCP client configuration (use this Python environment with requirements installed):")
 print(
     json.dumps(

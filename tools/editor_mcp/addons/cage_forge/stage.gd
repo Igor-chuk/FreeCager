@@ -55,7 +55,7 @@ func _ready():
 	env.background_color = Color("202632")
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	env.ambient_light_color = Color("e2e8ff")
-	env.ambient_light_energy = 0.65
+	env.ambient_light_energy = 0.42
 	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
 	var sky = Sky.new()
 	sky.sky_material = ProceduralSkyMaterial.new()
@@ -66,9 +66,9 @@ func _ready():
 	camera.current = true
 	viewport.add_child(camera)
 	for setting in [
-		[Vector3(-42, -40, 0), 2.1, "ffefe2"],
-		[Vector3(-22, 130, 0), 2.7, "87dfff"],
-		[Vector3(24, 44, 0), 0.7, "c0ceff"]
+		[Vector3(-42, -40, 0), 1.45, "ffefe2"],
+		[Vector3(-22, 130, 0), 1.9, "a5d9ff"],
+		[Vector3(24, 44, 0), 0.37, "c0ceff"]
 	]:
 		var light = DirectionalLight3D.new()
 		light.rotation_degrees = setting[0]
@@ -134,7 +134,18 @@ func fit(part = ""):
 	var basis = camera.transform.basis
 	var extent = b.size.dot(basis.y.abs())
 	var width = b.size.dot(basis.x.abs())
-	span = maxf(0.01, maxf(extent, width / aspect) * (1.43 if perspective else 1.2))
+	span = maxf(0.01, maxf(extent, width / aspect) * 1.15)
+	if perspective and not doc.parts.is_empty():
+		# Fit actual geometry to the frustum, including depth, not the
+		# corners of an axis-aligned box around a swept / diagonal hull.
+		span = 0.01
+		var fov = tan(deg_to_rad(camera.fov) * 0.5)
+		for id in doc.parts:
+			if not part.is_empty() and id != part:
+				continue
+			for v in doc.parts[id].v:
+				var q = (v - target) * basis
+				span = maxf(span, 2.0 * (q.z * fov + maxf(absf(q.x) / aspect, absf(q.y)) * 1.18))
 	sync()
 
 

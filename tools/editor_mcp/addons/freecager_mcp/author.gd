@@ -165,12 +165,64 @@ func edit(root, a):
 	result = tx.run(root, a.changes, host.rights.code, false)
 	if result.has("error"):
 		return result
+	return _register_edit(root, result, tx, "MCP: " + a.label.left(80), false)
+
+
+func forge(op, root, a):
+	if not root:
+		return C.error("NO_SCENE")
+	if op not in ["forge_inspect", "forge_capture"]:
+		var denied = _guard(root, a)
+		if denied:
+			return denied
+		if not a.get("scene_id") or a.get("version") == null:
+			return C.error(
+				"FORGE_CONTEXT_REQUIRED", "Pass scene_id and version from forge_inspect."
+			)
+		if (
+			(op == "forge_export" or (op == "forge_edit" and not a.get("dry_run", true)))
+			and (not a.get("confirm") is bool or not a.confirm)
+		):
+			return C.error("CONFIRM_REQUIRED", "Review first, then pass confirm=true.")
+		if op == "forge_export" and not C.valid(a.get("path", ""), ["glb"]):
+			return C.error("BAD_PATH")
+	var ui = host.get_tree().get_first_node_in_group("_cage_forge_workspace")
+	if (
+		not ui is EditorPlugin
+		or not ui.get_script()
+		or ui.get_script().resource_path != "res://addons/cage_forge/plugin.gd"
+	):
+		return C.error(
+			"FORGE_UNAVAILABLE", "Install and enable CAGE Forge alongside FreeCager MCP."
+		)
+	if op == "forge_capture":
+		if not ui.panel.is_visible_in_tree():
+			return C.error("NO_FRAME", "Switch to Forge first and wait for a rendered frame.")
+		return C.capture(ui.stage.viewport, clampi(int(a.get("width", 960)), 160, 1920))
+	var result = ui.Interface.request(ui, op, root, a)
+	if result.has("error"):
+		return result
+	if result.has("transaction"):
+		var tx = result.transaction
+		result.erase("transaction")
+		result = _register_edit(root, result, tx, "MCP: Forge " + a.model, true)
+		var switched = ui.active != a.model
+		ui.active = a.model
+		ui.part = result.part
+		ui.refresh(switched)
+		ui.select_mode("Part")
+		result["source_id"] = str(tx.node.mesh.get_instance_id())
+	result["scene_id"] = str(root.get_instance_id())
+	result["version"] = _version(root)
+	return result
+
+
+func _register_edit(root, result, tx, label, execute):
 	var id = root.get_instance_id()
 	var stack = stacks.get(id, {"done": [], "undone": [], "version": _version(root)})
 	if stack.version != _version(root):
 		stack = {"done": [], "undone": []}
-	var label = "MCP: " + a.label.left(80)
-	tx.commit(label, true, false)
+	tx.commit(label, true, execute)
 	stack["done"].append({"tx": tx, "title": label})
 	if stack.done.size() > 50:
 		stack.done.pop_front()
@@ -190,12 +242,20 @@ func history(root, a):
 	if not root:
 		return C.error("NO_SCENE")
 	var stack = stacks.get(root.get_instance_id(), {})
-	if not stack or _version(root) != stack.version or _stack(root).get_current_action_name() != stack.latest:
-		return C.error("HISTORY_CHANGED", "Only undo contiguous MCP edits. Use the editor for other actions.")
+	if (
+		not stack
+		or _version(root) != stack.version
+		or _stack(root).get_current_action_name() != stack.latest
+	):
+		return C.error(
+			"HISTORY_CHANGED", "Only undo contiguous MCP edits. Use the editor for other actions."
+		)
 	var undo = a.action == "undo"
 	var source = stack.done if undo else stack.undone
 	if not source:
 		return C.error("NO_ACTION")
+	if source.back().tx.has_method("can_reverse") and not source.back().tx.can_reverse(undo):
+		return C.error("HISTORY_CHANGED", "Forge model was changed outside this history.")
 	var entry = source.pop_back()
 	# EditorUndoRedoManager has no bound undo_history method in 4.7. Never
 	# manipulate its inner UndoRedo: that would bypass the editor's saved stack.

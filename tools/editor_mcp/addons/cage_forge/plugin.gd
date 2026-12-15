@@ -1,5 +1,6 @@
 @tool
 extends EditorPlugin
+const Interface = preload("interface.gd")
 const K = preload("kernel.gd")
 const D = preload("document.gd")
 const Exporter = preload("exporter.gd")
@@ -160,7 +161,7 @@ func build():
 	model_menu.tooltip_text = "A model is a native mesh node in this scene. Select or create one."
 	button(bar, "New", "Start another model with one shell", func(): primitive("box", true))
 	button(bar, "+ Box", "Add a shell beside the selection", primitive.bind("box"), true)
-	button(bar, "+ Tube", "Add a cylinder aligned with X", primitive.bind("cylinder"), true)
+	button(bar, "+ Cyl.", "Add a cylinder aligned with X", primitive.bind("cylinder"), true)
 	button(bar, "+ Hull", "Add a chamfered section loft", primitive.bind("loft"), true)
 	button(
 		bar,
@@ -421,7 +422,7 @@ func refresh(force = false):
 	if not mesh:
 		notify_user(
 			(
-				"Start with + Box, + Tube or + Hull."
+				"Start with + Box, + Cyl. or + Hull."
 				if root is Node3D
 				else "Open or create a 3D scene with a Node3D root."
 			)
@@ -588,7 +589,8 @@ func primitive(kind, new_model = false):
 		}
 	}
 	var id = next_id(
-		{"box": "Box", "cylinder": "Tube", "loft": "Hull"}[kind], {} if make else stage.doc.parts
+		{"box": "Box", "cylinder": "Cylinder", "loft": "Hull"}[kind],
+		{} if make else stage.doc.parts
 	)
 	var op = defs[kind]
 	op.merge({"op": kind, "part": id, "finish": finishes.get_item_text(finishes.selected)})

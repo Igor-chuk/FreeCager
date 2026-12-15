@@ -511,7 +511,11 @@ static func material(key):
 static func bake(doc, editable = true):
 	var mesh = ArrayMesh.new()
 	var groups = {}
-	for p in doc.parts.values():
+	# TSCN sorts Dictionary keys. Keep surface and vertex order stable across saves.
+	var names = doc.parts.keys()
+	names.sort()
+	for part_id in names:
+		var p = doc.parts[part_id]
 		for i in p.f.size():
 			var f = p.f[i]
 			var mat = p.m[i]

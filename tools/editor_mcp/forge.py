@@ -1,0 +1,108 @@
+"""CAGE Forge: native geometry, selection, studio camera and verified export."""
+
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from mcp import types as t
+from pydantic import BaseModel, ConfigDict, Field
+
+Name = Annotated[str, Field(pattern=r"^[a-zA-Z_][a-zA-Z0-9_]{0,47}$")]
+XYZ = tuple[float, float, float]
+Index = Annotated[int, Field(ge=0, le=16383)]
+Edge = tuple[Index, Index]
+Station = tuple[float, float, float, float, float]
+Finish = Literal["slate", "graphite", "steel", "bronze", "rubber", "ceramic", "oxide", "teal", "ice", "signal"]
+
+
+class Shape(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    op: Literal["box", "cylinder", "loft", "transform", "extrude", "inset", "bevel", "duplicate", "finish", "delete"]
+    part: Name
+    size: XYZ | None = Field(None, description="Box dimensions, default unit cube.")
+    at: XYZ | None = Field(None, description="Translate new shell after rotating about local origin.")
+    radius: float | None = None
+    length: float | None = Field(None, description="Cylinder along X. Rotate Z 90 degrees to stand upright.")
+    sides: int | None = Field(None, ge=3, le=64, description="Circular profile for cylinder/loft.")
+    rings: list[Station] | None = Field(
+        None,
+        min_length=2,
+        max_length=64,
+        description="Loft stations [x, y, z, halfHeight, halfDepth], strictly increasing X.",
+    )
+    chamfer: float | None = Field(
+        None, ge=0, le=0.98, description="Clip box or rectangular loft corners by fraction. Do not mix with sides."
+    )
+    finish: Finish | None = None
+    face: Index | None = None
+    vertex: Index | None = None
+    edge: Edge | None = Field(None, description="Adjacent vertex indices, either order.")
+    delta: XYZ | None = None
+    rotate: XYZ | None = Field(None, description="Degrees, Godot YXZ Euler.")
+    scale: XYZ | None = Field(None, description="Positive per-axis factors.")
+    pivot: XYZ | None = None
+    distance: float | None = Field(None, gt=0, description="Positive face-normal extrusion.")
+    inset: float | None = Field(
+        None, gt=0, le=0.98, description="Fraction towards cap center, also usable with extrusion."
+    )
+    width: float | None = Field(None, gt=0, description="Bevel plane offset on an isolated convex edge.")
+    as_: Name | None = Field(None, alias="as", description="New name, required for duplicate.")
+    mirror: Literal["x", "y", "z"] | None = Field(
+        None, description="Duplicate on opposite side of axis plane through origin or pivot."
+    )
+
+
+def register(server, call):
+    @server.tool()
+    async def forge_inspect(
+        model: str = "",
+        part: str = "",
+        offset: Annotated[int, Field(ge=0)] = 0,
+        limit: Annotated[int, Field(ge=1, le=128)] = 48,
+    ) -> t.CallToolResult:
+        """Read Forge models and live human selection, scene_id/version, bounds and counts. Pass part for paged vertices, faces, normals, centers and finishes. Coordinates are model local; faces are CCW and indices start at zero."""
+        return await call("forge_inspect", locals())
+
+    @server.tool()
+    async def forge_edit(
+        model: Name,
+        operations: Annotated[list[Shape], Field(min_length=1, max_length=128)],
+        scene_id: str,
+        version: int,
+        create: bool = False,
+        dry_run: bool = True,
+        confirm: bool = False,
+        source_id: str = "",
+    ) -> t.CallToolResult:
+        """Atomically model in the active Node3D scene, one undo step. Specify create=true for a new direct child. Start dry; apply with dry_run=false AND confirm=true. Use current scene_id/version from forge_inspect; pass source_id for mesh identity. Operations: box/cylinder/loft, transform (optionally one face/edge/vertex), extrude/inset (cap keeps face ID), bevel (reinspect indices), finish, duplicate, delete. Example: [{"op":"box","part":"Core","size":[2,1,1],"chamfer":0.2},{"op":"extrude","part":"Core","face":1,"distance":0.2,"inset":0.3}]. Never saves the scene."""
+        args = locals().copy()
+        args["operations"] = [op.model_dump(mode="json", by_alias=True, exclude_none=True) for op in operations]
+        return await call("forge_edit", args)
+
+    @server.tool()
+    async def forge_view(
+        model: Name,
+        scene_id: str,
+        version: int,
+        view: Literal["Studio", "Side", "Front", "Rear", "Top", "Keep"] = "Keep",
+        part: str = "",
+        face: Index | None = None,
+        edge: Edge | None = None,
+        vertex: Index | None = None,
+        frame_part: bool = False,
+        guides: bool = True,
+    ) -> t.CallToolResult:
+        """Switch to Forge, optionally select one part/component and frame it. Changes editor view, requires edit access. Side looks down -Z; Front from -X. Wait a frame before forge_capture."""
+        return await call("forge_view", locals())
+
+    @server.tool()
+    async def forge_capture(width: Annotated[int, Field(ge=160, le=1920)] = 960) -> t.CallToolResult:
+        """PNG of the visible studio render. Use capture(view='editor') for reference overlays, component guides and UI."""
+        return await call("forge_capture", locals())
+
+    @server.tool()
+    async def forge_export(
+        model: Name, path: str, scene_id: str, version: int, confirm: bool = False, source_id: str = ""
+    ) -> t.CallToolResult:
+        """Export a new res://*.glb from this model in local space, with in-memory GLB reimport verification. Requires edit and confirm=true. Never overwrites or saves the scene; use scene(save) to retain editable topology."""
+        return await call("forge_export", locals())
