@@ -29,7 +29,7 @@ async def exercise(session):
     tools = await session.list_tools()
     print("Tools:", [tool.name for tool in tools.tools])
 
-    async def invoke(name, *, fail="", **args):
+    async def invoke(name, /, *, fail="", **args):
         reply = await session.call_tool(name, args)
         data = json.loads(reply.content[0].text)
         print(name, str(args)[:90], str(data)[:260], flush=True)
@@ -85,6 +85,20 @@ async def exercise(session):
     await asyncio.sleep(.8)
     await invoke("capture", view="3d")
     await invoke("logs", errors_only=True)
+    await invoke("play",action="current")
+    await asyncio.sleep(4)
+    game = await invoke("runtime")
+    assert game["scene"] == "res://world.tscn"
+    await invoke("tree",target="game")
+    await invoke("graphics",target="game")
+    await invoke("input",kind="key",name="A")
+    await invoke("capture",view="game")
+    await invoke("runtime",action="pause")
+    assert (await invoke("runtime",action="resume"))["paused"] is False
+    await invoke("performance")
+    await invoke("logs",target="game",errors_only=True)
+    await invoke("play",action="stop")
+    await asyncio.sleep(.8)
 
 
 async def main():
@@ -115,7 +129,11 @@ async def main():
                 await asyncio.sleep(2)
                 async with stdio_client(params) as (read, write):
                     async with ClientSession(read, write) as session:
-                        await exercise(session)
+                        try:
+                            await exercise(session)
+                        finally:
+                            await session.call_tool('play', {'action': 'stop'})
+                            await asyncio.sleep(.8)
                 print("PASS")
             finally:
                 editor.terminate()

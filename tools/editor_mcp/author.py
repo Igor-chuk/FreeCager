@@ -9,7 +9,9 @@ from pydantic import BaseModel, ConfigDict, Field
 class Operation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     op: Literal["add", "set", "instance", "copy", "move", "rename", "remove", "script",
-                "connect", "disconnect", "group", "ungroup", "animation"]
+                "connect", "disconnect", "group", "ungroup", "animation", "trace", "mirror"]
+    mode: Literal["inherit","auto","off","reflections","path"] | None = Field(None,description="trace on root: FreeCager scene policy")
+    enabled: bool | None = Field(None,description="mirror on MeshInstance3D")
     path: str = Field(".", description="Existing relative path. For add/instance: parent. For animation: AnimationPlayer.")
     name: str | None = Field(None, description="New node, group, or clip name")
     type: str | None = Field(None, description="Node class for add, e.g. MeshInstance3D, Label, Area2D")

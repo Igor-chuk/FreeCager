@@ -141,7 +141,7 @@ static func capture(view: Viewport, width: int) -> Dictionary:
 	if DisplayServer.get_name() == "headless": return error("NO_DISPLAY","Use a graphical editor and open the requested viewport.")
 	if not view or not view.get_texture(): return error("VIEWPORT_UNAVAILABLE")
 	var image = view.get_texture().get_image()
-	if not image or image.is_empty(): return error("NO_FRAME","Switch to this workspace and retry after a rendered frame.")
+	if not image or image.is_empty() or image.get_width() <= 2 or image.get_height() <= 2: return error("NO_FRAME","Switch to this workspace and retry after a rendered frame.")
 	var original = image.get_size()
 	if image.get_width() > width: image.resize(width, maxi(1, roundi(float(width)*original.y/original.x)), Image.INTERPOLATE_BILINEAR)
 	return {"source_size":pack(original), "size":pack(image.get_size()), "_png":Marshalls.raw_to_base64(image.save_png_to_buffer())}

@@ -2,6 +2,7 @@
 extends EditorPlugin
 
 const Bridge = preload("channel.gd")
+const PlayService = preload("play.gd")
 const Author = preload("author.gd")
 const C = preload("common.gd")
 const Log = preload("events.gd")
@@ -12,6 +13,7 @@ var transport = Bridge.new()
 var logbook = Log.new()
 var menu: MenuButton
 var rights := {}
+var playing
 var authoring
 var services := {}
 var scene_hashes := {}
@@ -46,6 +48,7 @@ func _enter_tree() -> void:
 
 func _install_services():
 	authoring = Author.new(self)
+	playing = PlayService.new(self)
 
 func _changed(root):
 	if root and root.scene_file_path and C.valid(root.scene_file_path):
@@ -63,12 +66,14 @@ func _update_label():
 	menu.text = "MCP: " + ("read" if enabled.is_empty() else "+".join(enabled))
 
 func _exit_tree() -> void:
+	if playing: playing.revoke()
 	transport.stop()
 	OS.remove_logger(logbook)
 	remove_control_from_container(CONTAINER_TOOLBAR,menu)
 	menu.queue_free()
 
 func _process(_delta):
+	if playing: playing.check()
 	transport.tick()
 
 func _status(root) -> Dictionary:

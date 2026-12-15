@@ -133,7 +133,7 @@ func snapshot(root,a):
 	while todo:
 		if nodes.size() >= 5000: return C.error("SCENE_TOO_LARGE")
 		var n = todo.pop_back()
-		var entry = {"class":n.get_class(),"groups":C.pack(n.get_groups())}
+		var entry = {"trace":n.get_meta("_cage_scene_trace",-1),"mirror":n.get_meta("cage_mirror","inherit"),"class":n.get_class(),"groups":C.pack(n.get_groups())}
 		for p in n.get_property_list():
 			if p.usage & PROPERTY_USAGE_STORAGE and p.usage & PROPERTY_USAGE_EDITOR and not C.private_name(p.name):
 				entry[p.name] = C.pack(n.get(p.name))

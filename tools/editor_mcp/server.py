@@ -10,6 +10,7 @@ from pydantic import Field
 
 from bridge import Project
 import author
+import game
 
 server = MCPServer("FreeCager", version="1.0", instructions=(
     "Work within the connected editor project. Start with status, tree and inspect. "
@@ -83,6 +84,7 @@ async def workspace(screen: Literal["2D", "3D", "Script"]) -> t.CallToolResult:
 
 
 author.register(server, call)
+game.register(server, call)
 
 
 def main():

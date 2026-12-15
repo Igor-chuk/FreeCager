@@ -177,6 +177,17 @@ func _operation(op:Dictionary):
 		var remove = n.disconnect.bind(sig,callable)
 		if kind == "connect": record(add,remove)
 		else: record(remove,add)
+	elif kind == "mirror" or kind == "trace":
+		if not Engine.has_singleton("CageGraphicsSettings"): return C.error("NEEDS_FREECAGER")
+		var key = "cage_mirror" if kind == "mirror" else "_cage_scene_trace"
+		var value = op.get("enabled",true)
+		if kind == "mirror":
+			if not n is MeshInstance3D or not value is bool: return C.error("EXPECTED_MESH_AND_BOOLEAN")
+		else:
+			value = ["inherit","auto","off","reflections","path"].find(op.get("mode",""))
+			if value < 0 or n != root: return C.error("TRACE_REQUIRES_ROOT_AND_MODE")
+		var restore = n.set_meta.bind(key,n.get_meta(key)) if n.has_meta(key) else n.remove_meta.bind(key)
+		record(n.set_meta.bind(key,value),restore)
 	elif kind == "animation":
 		return _animation(n,op)
 	elif kind != "rename": return C.error("UNKNOWN_OPERATION",str(kind))
