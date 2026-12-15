@@ -90,7 +90,7 @@ def register(server, call):
         scene_id: str = "",
         version: int | None = None,
     ) -> t.CallToolResult:
-        """Atomic scene edit in the live editor. Supply status.scene_id and version. Later steps may reference earlier nodes. One editor undo entry. dry_run stages then rolls back. Example: [{op:'add',type:'Node2D',name:'Player',properties:{position:[80,30]}}]. Explicitly save afterwards."""
+        """Preflight on a detached native copy, then apply one live undo entry if reversible. Supply scene_id and version. Later steps may reference earlier nodes. dry_run never touches live state. Example: [{op:'add',type:'Node2D',name:'Player',properties:{position:[80,30]}}]. Explicitly save afterwards."""
         args = locals().copy()
         args["changes"] = [c.model_dump(exclude_none=True) for c in changes]
         return await call("edit", args)

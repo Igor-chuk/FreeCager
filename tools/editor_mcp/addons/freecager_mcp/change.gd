@@ -5,6 +5,7 @@ extends RefCounted
 # detached subtrees alive until their last history entry is discarded.
 const C = preload("common.gd")
 const Values = preload("values.gd")
+const Draft = preload("draft.gd")
 var codec = Values.new()
 var forwards = []
 var backwards = []
@@ -12,7 +13,11 @@ var owned = []
 var changed = []
 var root: Node
 var code_enabled: bool
-var prior_fields := {}
+var shadow := false
+var before := {}
+var freshly_created := {}
+var selection_before := []
+var selection_after := []
 
 
 func _notification(what):
@@ -22,10 +27,13 @@ func _notification(what):
 				n.free()
 
 
-func apply(forward: bool):
+func apply(forward: bool, restore_selection := false):
+	var current = _selection() if restore_selection and not shadow else []
 	for step in forwards if forward else backwards:
 		if step.is_valid():
 			step.call()
+	if restore_selection:
+		_restore_undo_selection(current, forward)
 
 
 func record(do_step: Callable, undo_step: Callable):
@@ -37,8 +45,8 @@ func record(do_step: Callable, undo_step: Callable):
 func commit(label: String, forward: bool, execute: bool):
 	var manager = EditorInterface.get_editor_undo_redo()
 	manager.create_action(label, UndoRedo.MERGE_DISABLE, root)
-	manager.add_do_method(self, "apply", forward)
-	manager.add_undo_method(self, "apply", not forward)
+	manager.add_do_method(self, "apply", forward, true)
+	manager.add_undo_method(self, "apply", not forward, true)
 	manager.commit_action(execute)
 
 
@@ -46,8 +54,14 @@ func run(scene: Node, edits: Array, allow_code: bool, dry_run: bool) -> Dictiona
 	root = scene
 	codec.scene_root = root
 	code_enabled = allow_code
+	shadow = dry_run
 	if not root:
 		return C.error("NO_SCENE")
+	before = Draft.new().stamp(root)
+	if before.is_empty():
+		return C.error("SCENE_TOO_LARGE")
+	if not shadow:
+		selection_before = _selection()
 	for i in edits.size():
 		var op = edits[i]
 		var result = _operation(op) if op is Dictionary else C.error("BAD_OPERATION")
@@ -55,12 +69,22 @@ func run(scene: Node, edits: Array, allow_code: bool, dry_run: bool) -> Dictiona
 			apply(false)
 			var err = result if result is Dictionary else C.error("INVALID_OPERATION")
 			err["failed_index"] = i
+			if not shadow:
+				_restore_selection(selection_before)
 			var residual = verify_reversed()
 			if residual:
 				return residual
-			err["rolled_back"] = true
+			if shadow:
+				err["live_unchanged"] = true
+				err["phase"] = "preflight"
+			else:
+				err["rolled_back"] = true
 			return err
+		if shadow:
+			result.erase("id")
 		changed.append(result)
+	if not shadow:
+		selection_after = _selection()
 	if dry_run:
 		apply(false)
 		var residual = verify_reversed()
@@ -108,27 +132,54 @@ func _stored(n):
 	return fields
 
 
-func verify_reversed():
-	for id in prior_fields:
+func _selection():
+	var ids = []
+	for n in EditorInterface.get_selection().get_selected_nodes():
+		if n.is_inside_tree() and (n == root or root.is_ancestor_of(n)):
+			ids.append(n.get_instance_id())
+	ids.sort()
+	return ids
+
+
+func _restore_selection(ids):
+	var editor_selection = EditorInterface.get_selection()
+	if ids == _selection():
+		return
+	editor_selection.clear()
+	for id in ids:
 		var n = instance_from_id(id)
-		if not is_instance_valid(n) or not n.is_inside_tree() or not (n == root or root.is_ancestor_of(n)):
-			continue
-		var restored = _stored(n)
-		var saved = prior_fields[id]
-		if n.get_script() != saved[0]:
-			continue  # A script attachment was undone; its placeholders no longer exist.
-		var before = saved[1]
-		for key in before:
-			if key not in restored or restored[key] != before[key]:
-				EditorInterface.mark_scene_as_unsaved()
-				return {
-					"error": "ROLLBACK_INCOMPLETE",
-					"hint": "A native setter retained a side effect. Review this node before saving.",
-					"path": str(root.get_path_to(n)),
-					"property": key,
-					"rolled_back": false
-				}
-	return {}
+		if is_instance_valid(n) and n.is_inside_tree() and (n == root or root.is_ancestor_of(n)):
+			editor_selection.add_node(n)
+
+
+func _restore_undo_selection(live_before, forward):
+	if shadow:
+		return
+	if forward and live_before == selection_before:
+		_restore_selection(selection_after)
+	if not forward and live_before == selection_after:
+		_restore_selection(selection_before)
+
+
+func verify_reversed():
+	var drift = Draft.new().differences(root, before)
+	if drift.is_empty():
+		return {}
+	if shadow:
+		return {
+			"error": "UNSAFE_INVERSE",
+			"hint": "The detached rehearsal found a non-reversible action. Make this edit in FreeCager.",
+			"paths": drift,
+			"phase": "preflight",
+			"live_unchanged": true
+		}
+	EditorInterface.mark_scene_as_unsaved()
+	return {
+		"error": "ROLLBACK_INCOMPLETE",
+		"hint": "Scene verification failed. Check native undo and do not save until reviewed.",
+		"paths": drift,
+		"rolled_back": false
+	}
 
 
 func _store_property(n, key, value, siblings):
@@ -142,6 +193,9 @@ func _set_property(n, key, value) -> Dictionary:
 	if (
 		key
 		in [
+			"item_count",
+			"tab_count",
+			"current_tab",
 			"tile_set",
 			"terrain_set",
 			"skeleton",
@@ -158,8 +212,6 @@ func _set_property(n, key, value) -> Dictionary:
 			"COMPOUND_SETTER", "This property can rebuild native state. Use the dedicated editor for " + key
 		)
 	var before = _stored(n)
-	if not prior_fields.has(n.get_instance_id()):
-		prior_fields[n.get_instance_id()] = [n.get_script(), before]
 	var old = n.get(key)
 	n.set(key, value)
 	var after = _stored(n)
@@ -185,14 +237,68 @@ func _inside(branch, n):
 	return n != null and (n == branch or branch.is_ancestor_of(n))
 
 
+func _stored_reference(value, origin, branch, location, removing, limits, depth := 0):
+	if removing and _inside(branch, origin):
+		return {}
+	limits.remaining -= 1
+	if limits.remaining < 0 or depth > 16:
+		return C.error(
+			"REFERENCE_SCAN_LIMIT", "The scene has nested or cyclic containers; no structural change was made"
+		)
+	if value is Node:
+		if removing and _inside(branch, value) and not _inside(branch, origin):
+			return C.error("BOUND_NODE_REFERENCE", "Clear %s before removing the referenced node" % location)
+	elif value is NodePath and not value.is_empty():
+		# Resolving arbitrary absolute paths from a detached copy is unsafe.
+		if value.is_absolute():
+			if not _inside(branch, origin) or not removing:
+				return C.error(
+					"ABSOLUTE_NODE_PATH",
+					"Review %s (%s) in FreeCager before structural changes" % [location, value]
+				)
+		else:
+			var names = value.get_concatenated_names()
+			var dest = origin.get_node_or_null(NodePath(names)) if names else origin
+			if _inside(branch, dest) != _inside(branch, origin):
+				return C.error(
+					"BOUND_NODE_PATH", "%s → %s. Update in FreeCager before moving it." % [location, value]
+				)
+	elif value is Array:
+		for i in value.size():
+			var result = _stored_reference(
+				value[i], origin, branch, "%s[%d]" % [location, i], removing, limits, depth + 1
+			)
+			if result:
+				return result
+	elif value is Dictionary:
+		for key in value:
+			var label = (
+				str(key).left(80)
+				if typeof(key) in [TYPE_INT, TYPE_STRING, TYPE_STRING_NAME] and not C.private_name(str(key))
+				else "key"
+			)
+			var result = _stored_reference(
+				key, origin, branch, "%s[key]" % location, removing, limits, depth + 1
+			)
+			if result:
+				return result
+			result = _stored_reference(
+				value[key], origin, branch, "%s[%s]" % [location, label], removing, limits, depth + 1
+			)
+			if result:
+				return result
+	return {}
+
+
 func _path_conflict(branch, removing := false):
 	# A bound NodePath may be in an animation or a native/exported property.
 	# There is no public editor API to update these atomically across owners.
 	var queue = [root]
+	var limits = {"remaining": 120000}
 	while queue:
 		var n = queue.pop_back()
 		queue.append_array(n.get_children())
-		if n is AnimationMixer:
+		if n is AnimationMixer and not (removing and _inside(branch, n)):
 			var base = n.get_node_or_null(n.root_node)
 			for clip in n.get_animation_list():
 				var anim = n.get_animation(clip)
@@ -209,25 +315,44 @@ func _path_conflict(branch, removing := false):
 							)
 						)
 		for p in n.get_property_list():
-			if removing and p.usage & PROPERTY_USAGE_STORAGE and p.hint == PROPERTY_HINT_NODE_TYPE:
-				var referenced = n.get(p.name)
-				if referenced is Node and _inside(branch, referenced) and not _inside(branch, n):
-					return C.error(
-						"BOUND_NODE_REFERENCE",
-						"Clear %s.%s before removing the referenced node" % [root.get_path_to(n), p.name]
-					)
-			if p.type != TYPE_NODE_PATH or not p.usage & PROPERTY_USAGE_STORAGE:
+			if not p.usage & PROPERTY_USAGE_STORAGE or str(p.name).begins_with("_"):
 				continue
-			var path = n.get(p.name)
-			if not path is NodePath or path.is_empty():
+			if not p.type in [TYPE_OBJECT, TYPE_NODE_PATH, TYPE_ARRAY, TYPE_DICTIONARY, TYPE_NIL]:
 				continue
-			var dest = n.get_node_or_null(NodePath(path.get_concatenated_names()))
-			if _inside(branch, dest) != _inside(branch, n):
-				return C.error(
-					"BOUND_NODE_PATH",
-					"%s.%s → %s. Update in FreeCager before moving it." % [root.get_path_to(n), p.name, path]
-				)
+			var result = _stored_reference(
+				n.get(p.name), n, branch, "%s.%s" % [root.get_path_to(n), p.name], removing, limits
+			)
+			if result:
+				return result
+		if removing and not _inside(branch, n):
+			for sig in n.get_signal_list():
+				for link in n.get_signal_connection_list(sig.name):
+					if link.flags & Object.CONNECT_PERSIST:
+						var target = link.callable.get_object()
+						if target is Node and _inside(branch, target):
+							return C.error(
+								"BOUND_SIGNAL_TARGET",
+								(
+									"Disconnect %s.%s from the removed node first"
+									% [root.get_path_to(n), sig.name]
+								)
+							)
 	return {}
+
+
+func _structure_allowed(parent):
+	if not parent or freshly_created.has(parent.get_instance_id()):
+		return true
+	return not (
+		parent is TabContainer
+		or parent is TabBar
+		or parent is GraphEdit
+		or parent is GraphElement
+		or parent is ItemList
+		or parent is Tree
+		or parent is MenuBar
+		or parent is SubViewportContainer
+	)
 
 
 func _name_ok(name):
@@ -261,6 +386,10 @@ func _operation(op: Dictionary):
 			or parent.has_node(NodePath(title))
 		):
 			return C.error("BAD_OR_DUPLICATE_NAME", str(title))
+		if not _structure_allowed(parent):
+			return C.error(
+				"STATEFUL_CONTAINER", "Use native editor UI for structural edits to this existing container"
+			)
 		if kind == "rename":
 			var conflict = _path_conflict(n)
 			if conflict:
@@ -292,6 +421,7 @@ func _operation(op: Dictionary):
 				return C.error("CREATE_FAILED")
 			child.name = title
 			owned.append(child)
+			freshly_created[child.get_instance_id()] = true
 			var members = []
 			if kind == "copy":
 				for item in _owned_descendants(n):
@@ -320,6 +450,10 @@ func _operation(op: Dictionary):
 		if conflict:
 			return conflict
 		var parent = n.get_parent()
+		if not _structure_allowed(parent):
+			return C.error(
+				"STATEFUL_CONTAINER", "Use native editor UI for structural edits to this existing container"
+			)
 		owned.append(n)
 		record(parent.remove_child.bind(n), _attach.bind(parent, n, n.get_index(), _owned_descendants(n)))
 		return {"removed": path}
@@ -336,6 +470,10 @@ func _operation(op: Dictionary):
 			or (parent != root and parent.owner != root)
 		):
 			return C.error("INVALID_PARENT")
+		if not _structure_allowed(parent) or not _structure_allowed(n.get_parent()):
+			return C.error(
+				"STATEFUL_CONTAINER", "Use native editor UI for structural edits to this existing container"
+			)
 		var index = op.get("index", -1)
 		if (
 			not (index is float or index is int)
@@ -486,10 +624,25 @@ func _resource(n, op):
 	return {"localized": chain, "class": parent.get_class(), "path": op.path}
 
 
-func _set_clip(lib, name, clip):
-	if lib.has_animation(name):
-		lib.remove_animation(name)
-	lib.add_animation(name, clip)
+func _set_library(player, name, library):
+	if player.has_animation_library(name):
+		player.remove_animation_library(name)
+	if library:
+		player.add_animation_library(name, library)
+
+
+func _put_local_clip(player, library_name, short_name, clip):
+	var old = (
+		player.get_animation_library(library_name) if player.has_animation_library(library_name) else null
+	)
+	var local = AnimationLibrary.new()
+	if old:
+		local.resource_name = old.resource_name
+		for previous in old.get_animation_list():
+			if previous != short_name:
+				local.add_animation(previous, old.get_animation(previous))
+	local.add_animation(short_name, clip)
+	record(_set_library.bind(player, library_name, local), _set_library.bind(player, library_name, old))
 
 
 func _animation_key(player, op):
@@ -501,6 +654,7 @@ func _animation_key(player, op):
 		if player.has_animation(title)
 		else null
 	)
+	var library_name = title.get_slice("/", 0) if "/" in title else ""
 	var short_name = title.get_file()
 	var original = player.get_animation(title) if library else null
 	if not original or not library.is_built_in() or not original.is_built_in() or original.get_script():
@@ -557,7 +711,7 @@ func _animation_key(player, op):
 		if action == "update":
 			copy_clip.track_remove_key(track, index)
 		copy_clip.track_insert_key(track, at, value, transition)
-	record(_set_clip.bind(library, short_name, copy_clip), _set_clip.bind(library, short_name, original))
+	_put_local_clip(player, library_name, short_name, copy_clip)
 	return {"clip": title, "action": action, "track": track, "keys": copy_clip.track_get_key_count(track)}
 
 
@@ -609,16 +763,11 @@ func _animation(player, op):
 				return codec.failure
 			anim.track_insert_key(i, pair[0], value)
 	var library = player.get_animation_library("") if player.has_animation_library("") else null
-	if not library:
-		library = AnimationLibrary.new()
-		record(player.add_animation_library.bind("", library), player.remove_animation_library.bind(""))
-	if not library.is_built_in():
+	if library and not library.is_built_in():
 		return C.error("EXTERNAL_LIBRARY")
-	if library.has_animation(title):
+	if library and library.has_animation(title):
 		var original = library.get_animation(title)
 		if not op.get("replace", false) or not original.is_built_in():
 			return C.error("CLIP_EXISTS_OR_EXTERNAL")
-		record(_set_clip.bind(library, title, anim), _set_clip.bind(library, title, original))
-	else:
-		record(library.add_animation.bind(title, anim), library.remove_animation.bind(title))
+	_put_local_clip(player, "", title, anim)
 	return {"op": "animation", "name": title, "tracks": tracks.size()}

@@ -212,6 +212,14 @@ static func inspect(target, args: Dictionary) -> Dictionary:
 	}
 	if target is Node:
 		data["groups"] = pack(target.get_groups())
+		if target is OptionButton or target is ItemList:
+			var labels = []
+			for i in mini(target.get_item_count(), 300):
+				labels.append(pack(target.get_item_text(i)))
+			data["items"] = labels
+			data["item_count"] = target.get_item_count()
+		if target is TabContainer:
+			data["current_tab"] = target.current_tab
 		data["warnings"] = null
 		data["warning_source"] = "editor_only"
 		var signals = {}

@@ -22,6 +22,9 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("editor", type=Path)
 parser.add_argument("--output", type=Path, default=Path("evidence"))
 parser.add_argument("--read-only", action="store_true", help="Verify default permissions; no mutation or play grants")
+parser.add_argument(
+    "--guards-only", action="store_true", help="Run just the scene transaction and reference regressions"
+)
 opts = parser.parse_args()
 out = opts.output.resolve()
 out.mkdir(parents=True, exist_ok=True)
@@ -86,6 +89,9 @@ async def exercise(session, project):
             (out / (args.get("view", "preview") + ".png")).write_bytes(png)
         return data
 
+    if opts.guards_only:
+        await guard_scenarios(invoke, project)
+        return
     state = await invoke("status")
     assert state["root"] == "Lab" and state["rt"]["cage"] is not None, state
     if opts.read_only:
@@ -234,12 +240,13 @@ async def exercise(session, project):
     assert any(d.get("property") == "children_order" for d in diff["diff"])
     await invoke("history", action="undo")
     await invoke("edit", changes=[{"op": "rename", "path": "Go", "name": "Start"}], fail="BOUND_ANIMATION_PATH")
+    await invoke("edit", changes=[{"op": "copy", "path": "Anim", "name": "Copied"}])
     await invoke(
         "edit",
         changes=[
             {
                 "op": "animation_key",
-                "path": "Anim",
+                "path": "Copied",
                 "name": "jump",
                 "track": 0,
                 "key_index": 1,
@@ -249,9 +256,15 @@ async def exercise(session, project):
             }
         ],
     )
-    assert (await invoke("clip", path="Anim", name="jump", track=0))["items"][1]["value"] == [75, 84]
+
+    async def key(path):
+        return (await invoke("clip", path=path, name="jump", track=0))["items"][1]["value"]
+
+    assert await key("Copied") == [75, 84] and await key("Anim") == [60, 90]
     await invoke("history", action="undo")
-    assert (await invoke("clip", path="Anim", name="jump", track=0))["items"][1]["value"] == [60, 90]
+    assert await key("Copied") == [60, 90] and await key("Anim") == [60, 90]
+    await invoke("history", action="redo")
+    assert await key("Copied") == [75, 84] and await key("Anim") == [60, 90]
     await invoke(
         "edit",
         changes=[
@@ -584,6 +597,77 @@ async def exercise(session, project):
     assert "ready-fixed" in run.stdout and "SCRIPT ERROR:" not in run.stderr, run
     assert not (standalone / ".godot/freecager_mcp/game/session").exists()
     await invoke("export_data", action="pack", preset="Fixture Linux Data", confirm=True, fail="OUTPUT_EXISTS")
+    await guard_scenarios(invoke, project)
+
+
+async def guard_scenarios(invoke, project):
+    await invoke("scene", action="open", path="res://guard.tscn")
+    await asyncio.sleep(0.8)
+    await invoke(
+        "edit", changes=[{"op": "set", "properties": {"berths": [{"node": "Harbor/East"}, {"node": "Harbor/West"}]}}]
+    )
+    await invoke("scene", action="save", confirm=True)
+    await invoke("select", paths=["Tabs/Freight"])
+    await invoke("snapshot", action="record", name="safe-baseline")
+    state = await invoke("status")
+    guard_disk = (project / "guard.tscn").read_bytes()
+    assert state["root"] == "Guard" and not state["unsaved"] and state["selected"] == ["Tabs/Freight"], state
+    original = {
+        "tab": (await invoke("inspect", path="Tabs"))["current_tab"],
+        "tabs": [(await invoke("layout", path="Tabs/" + p))["visible"] for p in ("Sailings", "Freight")],
+        "dropdown": (await invoke("inspect", path="Dropdown"))["items"],
+        "manifest": (await invoke("inspect", path="Manifest"))["items"],
+    }
+    assert (
+        original["tab"] == 1
+        and original["tabs"] == [False, True]
+        and original["dropdown"] == ["North", "South", "East"]
+    ), original
+
+    async def intact():
+        verify = await invoke("status")
+        assert all(verify[k] == state[k] for k in ("scene_id", "version", "selected", "unsaved")), verify
+        assert (await invoke("snapshot", action="diff", name="safe-baseline"))["total"] == 0
+        assert (await invoke("inspect", path="Tabs"))["current_tab"] == original["tab"]
+        for p, value in zip(("Sailings", "Freight"), original["tabs"]):
+            assert (await invoke("layout", path="Tabs/" + p))["visible"] == value
+        assert (await invoke("inspect", path="Dropdown"))["items"] == original["dropdown"]
+        assert (await invoke("inspect", path="Manifest"))["items"] == original["manifest"]
+        assert (project / "guard.tscn").read_bytes() == guard_disk
+
+    tab_remove = {"op": "remove", "path": "Tabs/Sailings"}
+    sibling = {"op": "set", "path": "Harbor/East", "properties": {"position": [12, 30]}}
+    for changes, code in [
+        ([tab_remove], "STATEFUL_CONTAINER"),
+        ([sibling, tab_remove], "STATEFUL_CONTAINER"),
+        ([{"op": "set", "path": "Dropdown", "properties": {"item_count": 1}}], "COMPOUND_SETTER"),
+        ([sibling, {"op": "set", "path": "Manifest", "properties": {"item_count": 1}}], "COMPOUND_SETTER"),
+        ([{"op": "remove", "path": "Harbor/West"}], "BOUND_NODE_REFERENCE"),
+        ([{"op": "rename", "path": "Harbor/Beacon", "name": "Signal"}], "BOUND_NODE_PATH"),
+        ([{"op": "move", "path": "Harbor/East", "parent": "."}], "BOUND_NODE_PATH"),
+        ([sibling, {"op": "set", "path": "Dropdown", "properties": {"unknown_field": 1}}], "INVALID_VALUE"),
+    ]:
+        for dry in (True, False):
+            refusal = await invoke("edit", changes=changes, dry_run=dry, fail=code)
+            assert refusal["live_unchanged"] and refusal["phase"] == "preflight", refusal
+        await asyncio.sleep(0.1)
+        await intact()
+    draft = await invoke(
+        "edit", changes=[{"op": "remove", "path": "West", "name": "unused"}], dry_run=True, fail="NODE_NOT_FOUND"
+    )
+    assert draft["live_unchanged"]
+    rehearsal = await invoke("edit", changes=[sibling], dry_run=True)
+    assert rehearsal["dry_run"] and "id" not in rehearsal["operations"][0]
+    await intact()
+    # An object reference can safely follow a rename; the native serializer
+    # writes its new relative path. The transform and object links survive undo.
+    await invoke("edit", changes=[{"op": "rename", "path": "Harbor/West", "name": "WestBerth"}])
+    await invoke("scene", action="save", confirm=True)
+    assert 'NodePath("Harbor/WestBerth")' in (project / "guard.tscn").read_text()
+    await invoke("history", action="undo")
+    assert (await invoke("snapshot", action="diff", name="safe-baseline"))["total"] == 0
+    await invoke("scene", action="save", confirm=True)
+    assert 'NodePath("Harbor/West")' in (project / "guard.tscn").read_text()
 
 
 async def main():

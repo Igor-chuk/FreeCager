@@ -4,6 +4,7 @@ extends RefCounted
 const C = preload("common.gd")
 const Values = preload("values.gd")
 const Change = preload("change.gd")
+const Draft = preload("draft.gd")
 var host: EditorPlugin
 var stacks := {}
 var snapshots := {}
@@ -147,9 +148,22 @@ func edit(root, a):
 		return C.error("NO_SCENE")
 	if not a.get("changes") is Array or a.changes.is_empty() or a.changes.size() > 128:
 		return C.error("EXPECTED_1_TO_128_EDITS")
+	# No draft operation is ever run against the open scene. Preflight also
+	# proves the inverse on the detached copy before permitting a live commit.
+	var builder = Draft.new()
+	var result = builder.make(root)
+	if result.has("error"):
+		return result
+	var shadow = result.root
+	var trial = Change.new()
+	var rehearsal = trial.run(shadow, a.changes, host.rights.code, true)
+	trial = null
+	shadow.free()
+	if rehearsal.has("error") or a.dry_run:
+		return rehearsal
 	var tx = Change.new()
-	var result = tx.run(root, a.changes, host.rights.code, a.dry_run)
-	if result.has("error") or a.dry_run:
+	result = tx.run(root, a.changes, host.rights.code, false)
+	if result.has("error"):
 		return result
 	var id = root.get_instance_id()
 	var stack = stacks.get(id, {"done": [], "undone": [], "version": _version(root)})
