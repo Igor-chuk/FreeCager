@@ -377,7 +377,6 @@ func _gui_input(event):
 				KEY_I,
 				KEY_B,
 				KEY_F,
-				KEY_DELETE,
 				KEY_D,
 				KEY_X,
 				KEY_Y,

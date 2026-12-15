@@ -224,7 +224,7 @@ func build():
 	parts.item_selected.connect(_part)
 	rail.add_child(parts)
 	mode_menu = dropdown(rail, MODES, 100, func(i): select_mode(MODES[i]))
-	mode_menu.tooltip_text = "Pick a component in the viewer. Shortcuts 1, 2, 3, 4."
+	mode_menu.tooltip_text = "1–4 select a mode. Delete removes a whole part only in Part mode (1)."
 	feature = row(rail)
 	for spec in [
 		["Move", "delta", "Use amount along selected axis"],
@@ -250,7 +250,6 @@ func build():
 	bar = row(rail)
 	button(bar, "Copy", "Duplicate beside current part (D)", duplicate_part.bind(false))
 	button(bar, "Mirror", "Duplicate across selected world axis", duplicate_part.bind(true))
-	button(bar, "×", "Delete current part", remove_part)
 	status = note(panel, "")
 	status.add_theme_color_override("font_color", Color("bac6d8"))
 	export_dialog = file_dialog(
@@ -473,6 +472,13 @@ func select_mode(value):
 		feature.remove_child(child)
 		child.queue_free()
 	match value:
+		"Part":
+			button(
+				feature,
+				"Delete part",
+				"Remove the selected part (Delete). Undo with Ctrl+Z.",
+				remove_part
+			)
 		"Face":
 			button(feature, "Extrude", "Push face by amount (E)", component.bind("extrude"), true)
 			button(feature, "Inset", "Inset by fraction (I)", component.bind("inset"), true)
@@ -485,7 +491,7 @@ func select_mode(value):
 				true
 			)
 		_:
-			note(feature, "Drag point to move" if value == "Vertex" else "1–4   Selection mode")
+			note(feature, "Drag point to move")
 	reflect()
 	if stage.is_visible_in_tree():
 		stage.grab_focus()
@@ -524,6 +530,38 @@ func pick_exact(id, m, f = -1, e = [], v = -1):
 	return {}
 
 
+func _input(event):
+	# Swallow Delete before the global Scene tree shortcuts, including
+	# Shift+Delete ("Delete No Confirm"). Only while focus is inside Forge;
+	# text boxes and the actual Scene tree retain their native behavior.
+	if (
+		not event is InputEventKey
+		or event.keycode != KEY_DELETE
+		or not is_instance_valid(panel)
+		or not panel.is_visible_in_tree()
+	):
+		return
+	var view = panel.get_viewport()
+	var focused = view.gui_get_focus_owner()
+	if (
+		not focused
+		or not panel.is_ancestor_of(focused)
+		or focused is LineEdit
+		or focused is TextEdit
+	):
+		return
+	view.set_input_as_handled()
+	if (
+		event.pressed
+		and not event.echo
+		and not event.ctrl_pressed
+		and not event.meta_pressed
+		and not event.alt_pressed
+		and not event.shift_pressed
+	):
+		remove_part()
+
+
 func _shortcut(key):
 	match key:
 		KEY_1, KEY_2, KEY_3, KEY_4:
@@ -546,8 +584,6 @@ func _shortcut(key):
 			component("bevel")
 		KEY_D:
 			duplicate_part(false)
-		KEY_DELETE:
-			remove_part()
 
 
 func update_snap():
@@ -616,6 +652,11 @@ func duplicate_part(mirror):
 
 
 func remove_part():
+	if mode != "Part":
+		notify_user(
+			"Component deletion isn’t supported. Use Part mode (1) to remove a whole part.", true
+		)
+		return
 	if part:
 		run({"op": "delete", "part": part}, active, false, true)
 

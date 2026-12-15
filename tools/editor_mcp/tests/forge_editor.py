@@ -200,6 +200,48 @@ async def exercise(session, project, phase):
     assert panel["geometry"]["faces"][4]["indices"] == [12, 13, 14, 15], panel
     (out / "panel.json").write_text(json.dumps(panel["geometry"], indent=2))
     await invoke("capture", view="editor", width=1500, shot="03-human-resumed")
+    if desktop:
+        # Keep a deletable part in a saved scene. This test must catch accidental
+        # whole-part deletion, not pass because just one part is protected.
+        await invoke(
+            "forge_edit",
+            **stamp(final, True),
+            operations=[{"op": "box", "part": "Spare", "at": [2, 0, 0]}],
+            dry_run=False,
+            confirm=True,
+        )
+        await invoke("scene", action="save", confirm=True)
+        await invoke("select", paths=["Model1"])
+        clean = await invoke("forge_inspect", part="Box1")
+        assert len(clean["parts"]) == 2 and not (await invoke("status"))["unsaved"]
+        await invoke("forge_view", **stamp(clean), view="Side", part="Box1", frame_part=True)
+        for key, mode, field in [("2", "Face", "face"), ("3", "Edge", "edge"), ("4", "Vertex", "vertex")]:
+            desktop.inputs(key, (593, 512), "Delete", "Tab", "Shift_L+Delete", (593, 512))
+            same = await invoke("forge_inspect", part="Box1")
+            assert same["selection"]["mode"] == mode and same["selection"][field] not in [-1, []], same
+            assert same["geometry"] == clean["geometry"] and same["parts"] == clean["parts"], same
+            assert stamp(same, True) == stamp(clean, True)
+            assert not (await invoke("status"))["unsaved"]
+        for activate in ["Delete", (955, 713)]:
+            await invoke("forge_view", **stamp(clean), part="Spare", frame_part=True)
+            desktop.inputs("1", activate)
+            deleted = await invoke("forge_inspect")
+            assert [p["part"] for p in deleted["parts"]] == ["Box1"], deleted
+            assert deleted["version"] != clean["version"] and (await invoke("status"))["unsaved"]
+            desktop.inputs("Control_L+z")
+            restored = await invoke("forge_inspect", part="Box1")
+            assert restored["geometry"] == clean["geometry"] and restored["parts"] == clean["parts"], restored
+            assert stamp(restored, True) == stamp(clean, True) and not (await invoke("status"))["unsaved"]
+        # The typed MCP delete is still available and separately confirmed.
+        final = await invoke(
+            "forge_edit",
+            **stamp(restored, True),
+            operations=[{"op": "delete", "part": "Spare"}],
+            dry_run=False,
+            confirm=True,
+        )
+        assert len(final["parts"]) == 1
+        print("PASS: component Delete is a no-op; Part Delete undoes cleanly.", flush=True)
     await invoke("forge_view", **stamp(final), part="Box1", edge=[0, 2], fail="FORGE_INVALID")
     await invoke("forge_view", **stamp(final), part="Box1", vertex=4)
     await invoke("forge_view", **stamp(final), part="Box1", edge=[0, 1])
