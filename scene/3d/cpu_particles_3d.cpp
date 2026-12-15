@@ -597,7 +597,7 @@ void CPUParticles3D::_validate_property(PropertyInfo &p_property) const {
 	if (Engine::get_singleton()->is_editor_hint() && p_property.name == "emitting") {
 		p_property.hint = one_shot ? PROPERTY_HINT_ONESHOT : PROPERTY_HINT_NONE;
 	} else if (p_property.name == "emission_sphere_radius") {
-		if (emission_shape != EMISSION_SHAPE_SPHERE && emission_shape != EMISSION_SHAPE_SPHERE_SURFACE) {
+		if (emission_shape != EMISSION_SHAPE_SPHERE && emission_shape != EMISSION_SHAPE_SPHERE_SURFACE && emission_shape != EMISSION_SHAPE_UNIFORM_SPHERE) {
 			p_property.usage = PROPERTY_USAGE_NONE;
 		}
 	} else if (p_property.name == "emission_box_extents") {
@@ -924,10 +924,19 @@ void CPUParticles3D::_particles_process(double p_delta) {
 				case EMISSION_SHAPE_POINT: {
 					//do none
 				} break;
-				case EMISSION_SHAPE_SPHERE: {
+				case EMISSION_SHAPE_SPHERE:
+				case EMISSION_SHAPE_UNIFORM_SPHERE: {
 					real_t s = 2.0 * rng->randf() - 1.0;
 					real_t t = Math::TAU * rng->randf();
 					real_t x = rng->randf();
+					if (emission_shape == EMISSION_SHAPE_UNIFORM_SPHERE) {
+						// Inverse CDF: disk area grows as r²; sphere volume grows as r³.
+						if (particle_flags[PARTICLE_FLAG_DISABLE_Z]) {
+							p.transform.origin = Vector3(Math::cos(t), Math::sin(t), 0) * (emission_sphere_radius * Math::sqrt(x));
+							break;
+						}
+						x = Math::pow(x, (real_t)(1.0 / 3.0));
+					}
 					real_t radius = emission_sphere_radius * Math::sqrt(1.0 - s * s);
 					p.transform.origin = Vector3(0, 0, 0).lerp(Vector3(radius * Math::cos(t), radius * Math::sin(t), emission_sphere_radius * s), x);
 				} break;
@@ -947,7 +956,7 @@ void CPUParticles3D::_particles_process(double p_delta) {
 						break;
 					}
 
-					int random_idx = Math::rand() % pc;
+					int random_idx = rng->randi_range(0, pc - 1);
 
 					p.transform.origin = emission_points.get(random_idx);
 
@@ -1703,7 +1712,7 @@ void CPUParticles3D::_bind_methods() {
 	ADD_SIGNAL(MethodInfo("finished"));
 
 	ADD_GROUP("Emission Shape", "emission_");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "emission_shape", PROPERTY_HINT_ENUM, "Point,Sphere,Sphere Surface,Box,Points,Directed Points,Ring", PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_UPDATE_ALL_IF_MODIFIED), "set_emission_shape", "get_emission_shape");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "emission_shape", PROPERTY_HINT_ENUM, "Point,Sphere,Sphere Surface,Box,Points,Directed Points,Ring,Uniform Sphere", PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_UPDATE_ALL_IF_MODIFIED), "set_emission_shape", "get_emission_shape");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "emission_sphere_radius", PROPERTY_HINT_RANGE, "0.01,128,0.01"), "set_emission_sphere_radius", "get_emission_sphere_radius");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "emission_box_extents"), "set_emission_box_extents", "get_emission_box_extents");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_VECTOR3_ARRAY, "emission_points"), "set_emission_points", "get_emission_points");
@@ -1806,6 +1815,7 @@ void CPUParticles3D::_bind_methods() {
 	BIND_ENUM_CONSTANT(EMISSION_SHAPE_POINTS);
 	BIND_ENUM_CONSTANT(EMISSION_SHAPE_DIRECTED_POINTS);
 	BIND_ENUM_CONSTANT(EMISSION_SHAPE_RING);
+	BIND_ENUM_CONSTANT(EMISSION_SHAPE_UNIFORM_SPHERE);
 	BIND_ENUM_CONSTANT(EMISSION_SHAPE_MAX);
 }
 

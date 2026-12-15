@@ -395,7 +395,10 @@
 		<constant name="EMISSION_SHAPE_RING" value="6" enum="EmissionShape">
 			Particles will be emitted in the area of a ring parameterized by its outer and inner radius.
 		</constant>
-		<constant name="EMISSION_SHAPE_MAX" value="7" enum="EmissionShape">
+		<constant name="EMISSION_SHAPE_UNIFORM_SPHERE" value="7" enum="EmissionShape">
+			Emits with uniform density over the disk area. The original [constant EMISSION_SHAPE_SPHERE] keeps its center-weighted distribution.
+		</constant>
+		<constant name="EMISSION_SHAPE_MAX" value="8" enum="EmissionShape">
 			Represents the size of the [enum EmissionShape] enum.
 		</constant>
 	</constants>

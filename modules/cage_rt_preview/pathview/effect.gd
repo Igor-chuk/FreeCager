@@ -9,6 +9,11 @@ var _global:Dictionary={}
 var _scene:Dictionary={}
 var _dead:=false
 var _generation:=-1
+var _geometry_native:=false
+var _native_pipeline_failed:=false
+var _native_failed_gen:=-1
+var _native_failed_reason:=""
+var _compute_pipeline_failed:=false
 const HISTORY_BYTES_PER_SAMPLE := 48
 const EDGE_BYTES_PER_PIXEL := 16
 const MASK_BYTES_PER_PIXEL := 8
@@ -22,6 +27,7 @@ const HISTORY_CAP := [12, 18, 24, 40]
 var _edge:=RID()
 var _edge_mask:=RID()
 var _edge_size:=Vector2i.ZERO
+var _diffuse:Array[RID]=[RID(),RID()]
 var _images:Array[RID]=[RID(),RID()]
 var _ping:=0
 var _seed:=0
@@ -32,6 +38,35 @@ var _last_water:=PackedFloat32Array()
 var _dims:=Vector2i.ZERO
 var _sequence:=0
 var _last_key: Array=[]
+# Explicit opt-in; production never inserts the extra profiling GPU commands.
+var _profiling:bool="--cage-rt-profile" in OS.get_cmdline_user_args()
+var _profile_tag:String=""
+var _last_profile_frame:int=-1
+
+func _profile_mark(stage:String)->void:
+	if _profiling:
+		_rd.capture_timestamp(_profile_tag+stage)
+
+func _profile_collect()->void:
+	if not _profiling:return
+	if _profile_tag.is_empty():_profile_tag="CAGE_RT/"+str(get_instance_id())+"/"
+	var frame:=_rd.get_captured_timestamps_frame()
+	if frame==_last_profile_frame:return
+	var time:Dictionary={}
+	for i in _rd.get_captured_timestamps_count():
+		var marker:=_rd.get_captured_timestamp_name(i)
+		if marker.begins_with(_profile_tag):
+			time[marker.trim_prefix(_profile_tag)]=_rd.get_captured_timestamp_gpu_time(i)
+	var names:=["before_trace","after_trace","after_mask","after_edges","after_filter","after_compose"]
+	if not time.has_all(names):return
+	var parts:Dictionary={}
+	for i in range(1,names.size()):
+		var n:int=int(time[names[i]])-int(time[names[i-1]])
+		if n<0:return
+		parts[names[i]]=float(n)/1000000.
+	_last_profile_frame=frame
+	print("CAGE_RT_GPU_MS ",JSON.stringify({"frame":frame,"phases":parts,"effect_ms":float(int(time.after_compose)-int(time.before_trace))/1000000.}))
+
 func _init()->void:
 	effect_callback_type=EFFECT_CALLBACK_TYPE_POST_SKY
 	access_resolved_color=true
@@ -76,7 +111,40 @@ func _dispose_gpu()->void:
 		_release_history()
 		_release_edge()
 		_free(_global)
+func _release_diffuse()->void:
+	for r in _diffuse:
+		if r.is_valid():_rd.free_rid(r)
+	_diffuse=[RID(),RID()]
+
+func _prepare_diffuse(size:Vector2i,wanted:bool)->bool:
+	if not wanted:
+		if _diffuse[0].is_valid():_release_diffuse()
+		return false
+	if not _global.has("diffuse_pipe") and not _compute(S.DIFFUSE,"diffuse").is_valid():return false
+	if not _diffuse[0].is_valid():
+		for i in 2:
+			_diffuse[i]=_rd.storage_buffer_create(size.x*size.y*8)
+			if not _diffuse[i].is_valid():_release_diffuse();return false
+	return true
+
+func _filter_diffuse(size:Vector2i,current:RID)->bool:
+	for level in 4:
+		var uniforms:Array[RDUniform]=[
+			_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,0,[current]),
+			_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,1,[_diffuse[1-(level%2)]]),
+			_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,2,[_diffuse[level%2]])]
+		var set_id:=UniformSetCacheRD.get_cache(_global.diffuse,0,uniforms)
+		if not set_id.is_valid():return false
+		var cl:=_rd.compute_list_begin()
+		_rd.compute_list_bind_compute_pipeline(cl,_global.diffuse_pipe)
+		_rd.compute_list_bind_uniform_set(cl,set_id,0)
+		_rd.compute_list_set_push_constant(cl,PackedInt32Array([size.x,size.y,1<<level,int(level==0)]).to_byte_array(),16)
+		_rd.compute_list_dispatch(cl,ceili(size.x/8.0),ceili(size.y/8.0),1)
+		_rd.compute_list_end()
+	return true
+
 func _release_history()->void:
+	_release_diffuse()
 	for r in _images:
 		if r.is_valid():_rd.free_rid(r)
 	_images=[RID(),RID()]
@@ -151,13 +219,7 @@ func _rt_pipeline()->bool:
 	var pipe:=_keep(_global,"rt_pipe",_rd.raytracing_pipeline_create([st],[st],[group],1))
 	return pipe.is_valid()
 
-func _geometry(data:Dictionary)->bool:
-	if _generation==int(data.gen):return _scene.has("tlas") and _scene.has("colors") and _scene.has("normals")
-	_generation=data.gen
-	_free(_scene)
-	var v:PackedFloat32Array=data.vertices
-	var color:PackedFloat32Array=data.colors
-	if v.is_empty() or v.size()%9!=0 or color.size()!=int(v.size()/9.0)*4:return false
+func _native_geometry(v:PackedFloat32Array)->bool:
 	var vb:=_keep(_scene,"vb",_rd.vertex_buffer_create(v.size()*4,v.to_byte_array(),RenderingDevice.BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT))
 	if not vb.is_valid():return false
 	var geom:=RDAccelerationStructureGeometry.new();geom.vertex_count=int(v.size()/3.0);geom.vertex_stride=12
@@ -172,12 +234,66 @@ func _geometry(data:Dictionary)->bool:
 	if not tlas.is_valid():return false
 	var ins:=RDAccelerationStructureInstance.new();ins.blas=blas;ins.hit_sbt_range=slot
 	if _rd.tlas_build(tlas,[ins])!=OK:return false
+	return true
+
+func _geometry(data:Dictionary,native:bool)->bool:
+	if _generation==int(data.gen) and _geometry_native==native:
+		return _scene.has("tlas" if native else "bvh") and _scene.has_all(["colors","normals","texels"])
+	_generation=int(data.gen)
+	_geometry_native=native
+	_free(_scene)
+	var v:PackedFloat32Array=data.vertices
+	var color:PackedFloat32Array=data.colors
+	if v.is_empty() or v.size()%9!=0 or color.size()!=int(v.size()/9.0)*4:return false
+	if native:
+		if not _native_geometry(v):return false
+	else:
+		var bvh:PackedByteArray=CageGraphicsSettings.build_compute_bvh(v)
+		if bvh.is_empty() or not _keep(_scene,"bvh",_rd.storage_buffer_create(bvh.size(),bvh)).is_valid():return false
 	var normals:PackedFloat32Array=data.normals
 	if normals.size()!=color.size()*8:return false
 	var texels:PackedByteArray=data.texels
 	if texels.is_empty():texels=PackedByteArray([255,255,255,255])
 	if not _keep(_scene,"texels",_rd.storage_buffer_create(texels.size(),texels)).is_valid():return false
 	return _keep(_scene,"colors",_rd.storage_buffer_create(color.size()*4,color.to_byte_array())).is_valid() and _keep(_scene,"normals",_rd.storage_buffer_create(normals.size()*4,normals.to_byte_array())).is_valid()
+
+# 2 = Vulkan RT, 1 = portable CAGE GPU compute, 0 = genuinely unavailable.
+# Check the active RenderingDevice and pipeline creation; compile platform is
+# irrelevant. Native failures are latched so losing a feature cannot flicker.
+func _select_tracer(state:Dictionary)->int:
+	var native:bool=state.get("prefer_vulkan_rt",true) and RenderingServer.get_current_rendering_driver_name()=="vulkan" and _rd.has_feature(RenderingDevice.SUPPORTS_RAYTRACING_PIPELINE) and _rd.has_feature(RenderingDevice.SUPPORTS_BUFFER_DEVICE_ADDRESS)
+	if native and not _native_pipeline_failed and _native_failed_gen!=int(state.gen):
+		if not _rt_pipeline():
+			_native_pipeline_failed=true
+			_native_failed_reason="native_pipeline_unavailable"
+		elif _geometry(state,true):
+			_native_failed_reason=""
+			return 2
+		else:
+			_native_failed_gen=int(state.gen)
+			_native_failed_reason="native_acceleration_structure_unavailable"
+	if _compute_pipeline_failed:return 0
+	if not _global.has("bvh_trace_pipe") and not _compute(S.COMPUTE_TRACE,"bvh_trace").is_valid():
+		_compute_pipeline_failed=true
+		return 0
+	return 1 if _geometry(state,false) else 0
+
+func _trace_dispatch(native:bool,set_id:RID,dims:Vector2i)->bool:
+	if native:
+		var rt_list:=_rd.raytracing_list_begin()
+		if rt_list<0:return false
+		_rd.raytracing_list_bind_raytracing_pipeline(rt_list,_global.rt_pipe)
+		_rd.raytracing_list_bind_uniform_set(rt_list,set_id,0)
+		_rd.raytracing_list_trace_rays(rt_list,0,_scene.sbt,dims.x,dims.y,1)
+		_rd.raytracing_list_end()
+	else:
+		var cmd:=_rd.compute_list_begin()
+		if cmd<0:return false
+		_rd.compute_list_bind_compute_pipeline(cmd,_global.bvh_trace_pipe)
+		_rd.compute_list_bind_uniform_set(cmd,set_id,0)
+		_rd.compute_list_dispatch(cmd,ceili(dims.x/8.0),ceili(dims.y/8.0),1)
+		_rd.compute_list_end()
+	return true
 
 func _matrix(dst:PackedFloat32Array,p:Projection)->void:
 	for col in [p.x,p.y,p.z,p.w]:
@@ -205,8 +321,6 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	var b:=data.get_render_scene_buffers() as RenderSceneBuffersRD
 	if not _rd or not b or b.get_view_count()!=1:
 		_note({"backend":"raster","reason":"single_view_forward_plus_required"});return
-	if not _rd.has_feature(RenderingDevice.SUPPORTS_RAYTRACING_PIPELINE) or not _rd.has_feature(RenderingDevice.SUPPORTS_BUFFER_DEVICE_ADDRESS):
-		_note({"backend":"raster","reason":"no_vulkan_rt_pipeline"});return
 	var size:=b.get_internal_size()
 	if size.x<2 or size.y<2 or size.x*size.y>8388608:
 		_note({"backend":"raster","reason":"size_out_of_bounds"});return
@@ -223,8 +337,13 @@ func _render_callback(_kind:int,data:RenderData)->void:
 		_keep(_global,"mask_dummy",_rd.storage_buffer_create(MASK_BYTES_PER_PIXEL))
 		_keep(_global,"base_dispatch",_rd.uniform_buffer_create(32))
 		_keep(_global,"edge_dispatch",_rd.uniform_buffer_create(32))
-	if not _global.has_all(["ubo","sampler","edge_dummy","mask_dummy","base_dispatch","edge_dispatch"]) or not _rt_pipeline() or not _geometry(state):
-		_note({"backend":"raster","reason":"path_geometry_or_pipeline_unavailable"});return
+	if not _global.has_all(["ubo","sampler","edge_dummy","mask_dummy","base_dispatch","edge_dispatch"]):
+		_note({"backend":"raster","reason":"common_path_resources_unavailable"});return
+	var tracer:=_select_tracer(state)
+	if tracer==0:
+		_note({"backend":"raster","reason":"cage_compute_geometry_or_pipeline_unavailable","native_failure":_native_failed_reason});return
+	var native:=tracer==2
+	var trace_shader:RID=_global.rt_shader if native else _global.bvh_trace
 	var quality:=clampi(int(state.get("quality",1)),0,3)
 	var cap:int=HISTORY_CAP[quality]
 	var small:=_trace_size(size,quality,int(state.max_side))
@@ -244,7 +363,7 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	var camera:=sd.get_cam_transform()
 	var view:=Projection(camera.affine_inverse())
 	var proj:=base*view
-	var key:Array=[size,small,state.gen,state.sun,state.sun_color,state.sun_energy,state.sun_params,state.emission_exposure,state.far_z,state.mirrors_only,state.scene_rt,state.mirror_on,state.local_lights,state.sky,state.ground,state.ambient,quality]
+	var key:Array=[tracer,size,small,state.gen,state.sun,state.sun_color,state.sun_energy,state.sun_params,state.raster_shadow_end,state.emission_exposure,state.far_z,state.mirrors_only,state.scene_rt,state.mirror_on,state.local_lights,state.sky,state.ground,state.ambient,quality]
 	var why:="none"
 	if key!=_last_key:
 		why="resolution_scene_or_lighting_changed"
@@ -261,7 +380,7 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	_matrix(args,_last_view_projection if valid else proj)
 	_matrix(args,view)
 	var sun:Vector3=state.sun;var sc:Color=state.sun_color
-	args.append_array(PackedFloat32Array([0,state.far_z,1 if state.mirrors_only else (2 if state.scene_rt else 0),float(state.local_lights.size()/20),sun.x,sun.y,sun.z,state.sun_energy,sc.r,sc.g,sc.b,state.emission_exposure]))
+	args.append_array(PackedFloat32Array([state.raster_shadow_end if state.raster_primary else -1.,state.far_z,1 if state.mirrors_only else (2 if state.scene_rt else 0),float(state.local_lights.size()/20),sun.x,sun.y,sun.z,state.sun_energy,sc.r,sc.g,sc.b,state.emission_exposure]))
 	var sky:Color=state.sky;var ground:Color=state.ground;var ambient:Color=state.ambient
 	args.append_array(PackedFloat32Array([sky.r,sky.g,sky.b,float(state.water.size()/24),ground.r,ground.g,ground.b,1 if state.mirror_on else 0,ambient.r,ambient.g,ambient.b,float(state.special_geometry),1.0 if valid else 0.0,float(_seed),float(cap),1.0 if water_same else 0.0]))
 	args.append_array(state.sun_params)
@@ -277,7 +396,7 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	var mask_store:RID=_edge_mask if edge_on else _global.mask_dummy
 	var n_tex:=normal_texture if has_normal else depth
 	var ru:Array[RDUniform]=[
-		_uniform(RenderingDevice.UNIFORM_TYPE_ACCELERATION_STRUCTURE,0,[_scene.tlas]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_ACCELERATION_STRUCTURE,0,[_scene.tlas]) if native else _uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,0,[_scene.bvh]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,1,[_scene.colors]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,2,[_scene.normals]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER,3,[_global.ubo]),
@@ -287,27 +406,39 @@ func _render_callback(_kind:int,data:RenderData)->void:
 		_uniform(RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER,7,[_global.base_dispatch]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,8,[mask_store]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,9,[edge_store])]
+	var global_pt:bool=state.raster_primary and not state.scene_rt
+	var filter_on:=_prepare_diffuse(small,global_pt)
 	var cu:Array[RDUniform]=[
 		_uniform(RenderingDevice.UNIFORM_TYPE_IMAGE,0,[color]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,1,[current]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE,2,[_global.sampler,depth]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE,3,[_global.sampler,n_tex]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER,4,[_global.ubo]),
-		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,5,[edge_store])]
-	var r:=UniformSetCacheRD.get_cache(_global.rt_shader,0,ru)
+		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,5,[edge_store]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,6,[_diffuse[1] if filter_on else _global.mask_dummy])]
+	var r:=UniformSetCacheRD.get_cache(trace_shader,0,ru)
 	var c:=UniformSetCacheRD.get_cache(_global.compose,0,cu)
-	if not r.is_valid() or not c.is_valid():_note({"backend":"raster","reason":"invalid_bindings"});return
+	if not r.is_valid() or not c.is_valid():
+		if native and not r.is_valid():
+			_native_failed_gen=int(state.gen)
+			_native_failed_reason="native_trace_bindings_unavailable"
+		_last_key=[]
+		_note({"backend":"raster","reason":"invalid_bindings"});return
 	_rd.buffer_update(_global.ubo,0,WORLD_UBO_BYTES,args.to_byte_array())
-	var push:=PackedInt32Array([small.x,small.y,size.x,size.y,int(has_normal),0,0,0]).to_byte_array()
+	var path_samples:int=[2,4,8,12][quality]
+	var push:=PackedInt32Array([small.x,small.y,size.x,size.y,int(has_normal),0,0,path_samples]).to_byte_array()
 	_rd.buffer_update(_global.base_dispatch,0,32,push)
 	if edge_on:
 		_rd.buffer_update(_global.edge_dispatch,0,32,PackedInt32Array([small.x,small.y,size.x,size.y,int(has_normal),1,EDGE_QUALITY_SAMPLES[quality],0]).to_byte_array())
-	var l:=_rd.raytracing_list_begin()
-	if l<0:_note({"backend":"raster","reason":"vulkan_dispatch_unavailable"});return
-	_rd.raytracing_list_bind_raytracing_pipeline(l,_global.rt_pipe);_rd.raytracing_list_bind_uniform_set(l,r,0)
-	# Dispatch uniforms are uploaded outside their ray lists. They remain
-	# immutable for each phase, independent of backend push constant support.
-	_rd.raytracing_list_trace_rays(l,0,_scene.sbt,small.x,small.y,1);_rd.raytracing_list_end()
+	_profile_collect()
+	_profile_mark("before_trace")
+	if not _trace_dispatch(native,r,small):
+		if native:
+			_native_failed_gen=int(state.gen)
+			_native_failed_reason="native_trace_dispatch_unavailable"
+		_last_key=[]
+		_note({"backend":"raster","reason":"trace_dispatch_unavailable"});return
+	_profile_mark("after_trace")
 	var edge_samples:int=EDGE_QUALITY_SAMPLES[quality] if edge_on else 0
 	if edge_on:
 		var mu:Array[RDUniform]=[
@@ -319,22 +450,27 @@ func _render_callback(_kind:int,data:RenderData)->void:
 		var q:=UniformSetCacheRD.get_cache(_global.mask,0,mu)
 		var eu:Array[RDUniform]=ru.duplicate()
 		eu[7]=_uniform(RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER,7,[_global.edge_dispatch])
-		var er:=UniformSetCacheRD.get_cache(_global.rt_shader,0,eu)
+		var er:=UniformSetCacheRD.get_cache(trace_shader,0,eu)
 		if q.is_valid() and er.is_valid():
 			var cl_mask:=_rd.compute_list_begin()
 			_rd.compute_list_bind_compute_pipeline(cl_mask,_global.mask_pipe);_rd.compute_list_bind_uniform_set(cl_mask,q,0)
 			_rd.compute_list_set_push_constant(cl_mask,push,32)
 			_rd.compute_list_dispatch(cl_mask,ceili(size.x/8.0),ceili(size.y/8.0),1);_rd.compute_list_end()
-			var e:=_rd.raytracing_list_begin()
-			if e>=0:
-				_rd.raytracing_list_bind_raytracing_pipeline(e,_global.rt_pipe);_rd.raytracing_list_bind_uniform_set(e,er,0)
-				_rd.raytracing_list_trace_rays(e,0,_scene.sbt,size.x,size.y,1);_rd.raytracing_list_end()
-			else:edge_on=false;edge_samples=0;edge_reason="edge_dispatch_unavailable"
-		else:edge_on=false;edge_samples=0;edge_reason="edge_bindings_unavailable"
+			_profile_mark("after_mask")
+			if not _trace_dispatch(native,er,size):
+				edge_on=false;edge_samples=0;edge_reason="edge_dispatch_unavailable"
+		else:
+			edge_on=false;edge_samples=0;edge_reason="edge_bindings_unavailable"
+			_profile_mark("after_mask")
+	else:_profile_mark("after_mask")
+	_profile_mark("after_edges")
+	if filter_on:filter_on=_filter_diffuse(small,current)
+	_profile_mark("after_filter")
 	var cl:=_rd.compute_list_begin();_rd.compute_list_bind_compute_pipeline(cl,_global.compose_pipe);_rd.compute_list_bind_uniform_set(cl,c,0)
-	push=PackedInt32Array([small.x,small.y,size.x,size.y,int(has_normal),int(edge_on),edge_samples,0]).to_byte_array()
+	push=PackedInt32Array([small.x,small.y,size.x,size.y,int(has_normal),int(edge_on),edge_samples,int(filter_on)]).to_byte_array()
 	_rd.compute_list_set_push_constant(cl,push,32)
 	_rd.compute_list_dispatch(cl,ceili(size.x/8.0),ceili(size.y/8.0),1);_rd.compute_list_end()
+	_profile_mark("after_compose")
 	_ping=1-_ping
 	_seed=(_seed+1)%65536
 	_sequence+=1
@@ -343,10 +479,13 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	_last_camera=camera
 	_last_water=state.water
 	_last_key=key
-	_note({"backend":"software_vulkan_path_view" if state.software else "gpu_vulkan_path_view",
-		"reason":"progressive_camera_composition","reconstruction":"depth_normal_guided_indirect",
+	var backend:="software_vulkan_path_view" if state.software else "gpu_vulkan_path_view"
+	if not native:backend="software_cage_compute_path_view" if state.software else "gpu_cage_compute_path_view"
+	_note({"backend":backend,"native_failure":_native_failed_reason,
+		"reason":"progressive_camera_composition","reconstruction":"geometry_guided_demodulated_atrous_irradiance" if filter_on else "depth_normal_guided_indirect",
+		"diffuse_filter_requested":global_pt,"diffuse_filter_active":filter_on,"diffuse_filter_bytes":small.x*small.y*16 if filter_on else 0,
 		"frames_since_reset":_sequence,"history_reset":why,"history_reprojected":valid,
-		"water_history_allowed":water_same and valid,"samples_per_dispatch":1,
+		"water_history_allowed":water_same and valid,"samples_per_dispatch":1,"max_secondary_strata_per_texel":path_samples,"primary_direct":"authored_forward_plus" if state.raster_primary else "trace","sample_policy":"shared_primary_stratified_secondary","primary_shadows":"native_cascades_and_local_with_traced_directional_extension" if state.raster_primary else "trace","lighting_model":("raster_primary_plus_traced_specular" if state.scene_rt else "raster_primary_plus_path_traced_indirect") if state.raster_primary else "traced_reference_or_mirror",
 		"samples_weight":mini(_sequence,cap),"history_cap":cap,"history_bytes":small.x*small.y*HISTORY_BYTES_PER_SAMPLE*2,
 		"edge_aa":edge_reason,"edge_subsamples":edge_samples,"edge_buffer_bytes":_edge_size.x*_edge_size.y*(EDGE_BYTES_PER_PIXEL+MASK_BYTES_PER_PIXEL),
 		"max_bounces":3,"trace_size":small,"compose_size":size,"output_size":b.get_target_size(),

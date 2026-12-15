@@ -17,7 +17,7 @@ void CagePathTracer3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_max_trace_side"), &CagePathTracer3D::get_max_trace_side);
 	ClassDB::bind_method(D_METHOD("get_status"), &CagePathTracer3D::get_status);
 	ClassDB::bind_method(D_METHOD("_trace_exposure", "camera"), &CagePathTracer3D::trace_exposure);
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Project,Disabled,Vulkan Path"), "set_mode", "get_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Project,Disabled,GPU Auto"), "set_mode", "get_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "max_trace_side", PROPERTY_HINT_RANGE, "0,4096,1"), "set_max_trace_side", "get_max_trace_side");
 }
 void CagePathTracer3D::set_surface_reflections(bool active,bool fallback){
