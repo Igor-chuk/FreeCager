@@ -129,6 +129,8 @@ static func inspect(target, args: Dictionary) -> Dictionary:
 					links.append({"method":str(link.callable.get_method()),"target":str(target.get_path_to(object)) if object is Node else ""})
 			signals[sig.name] = links
 		data["signals"] = signals
+	if target is MeshInstance3D: data["cage_mirror"] = target.get_meta("cage_mirror","inherit")
+	if target is Node: data["cage_scene_trace"] = target.get_meta("_cage_scene_trace",0)
 	if target is AnimationPlayer: data["clips"] = pack(target.get_animation_list())
 	if target is MeshInstance3D and target.mesh:
 		data["surfaces"] = target.mesh.get_surface_count()
@@ -140,11 +142,43 @@ static func inspect(target, args: Dictionary) -> Dictionary:
 static func capture(view: Viewport, width: int) -> Dictionary:
 	if DisplayServer.get_name() == "headless": return error("NO_DISPLAY","Use a graphical editor and open the requested viewport.")
 	if not view or not view.get_texture(): return error("VIEWPORT_UNAVAILABLE")
-	var image = view.get_texture().get_image()
+	return image_result(view.get_texture().get_image(),width)
+
+static func image_result(image:Image,width:int) -> Dictionary:
+	if image and image.is_compressed() and image.decompress() != OK: return error("UNSUPPORTED_TEXTURE")
 	if not image or image.is_empty() or image.get_width() <= 2 or image.get_height() <= 2: return error("NO_FRAME","Switch to this workspace and retry after a rendered frame.")
 	var original = image.get_size()
 	if image.get_width() > width: image.resize(width, maxi(1, roundi(float(width)*original.y/original.x)), Image.INTERPOLATE_BILINEAR)
 	return {"source_size":pack(original), "size":pack(image.get_size()), "_png":Marshalls.raw_to_base64(image.save_png_to_buffer())}
+
+static func layout(n, view):
+	if not n: return error("NODE_NOT_FOUND")
+	if not view: return error("NO_VIEWPORT")
+	var data = {"size":pack(view.get_visible_rect().size)}
+	if n is CanvasItem:
+		var transform = n.get_global_transform_with_canvas()
+		data["visible"] = n.is_visible_in_tree()
+		data["transform"] = pack(transform)
+		data["pixel"] = pack(transform.origin)
+		if n is Control:
+			data["center"] = pack(transform*(n.size/2))
+			data["corners"] = [pack(transform.origin),pack(transform*Vector2(n.size.x,0)),pack(transform*n.size),pack(transform*Vector2(0,n.size.y))]
+			data["focus"] = n.has_focus()
+	elif n is Node3D:
+		data["world"] = pack(n.global_transform)
+		data["visible"] = n.is_visible_in_tree()
+		if n is VisualInstance3D:
+			var bounds = n.global_transform*n.get_aabb()
+			data["bounds"] = {"min":pack(bounds.position),"max":pack(bounds.end)}
+		var camera = view.get_camera_3d()
+		if camera:
+			data["camera"] = {"world":pack(camera.global_transform),"fov":camera.fov,"near":camera.near,"far":camera.far}
+			var behind = camera.is_position_behind(n.global_position)
+			data["behind"] = behind
+			if not behind: data["pixel"] = pack(camera.unproject_position(n.global_position))
+		else: data["hint"] = "No 3D camera in this viewport"
+	else: return error("USE_CANVAS_ITEM_OR_NODE3D")
+	return data
 
 static func rt() -> Dictionary:
 	var data = {"renderer":RenderingServer.get_current_rendering_method(),"driver":RenderingServer.get_current_rendering_driver_name(),"device":RenderingServer.get_video_adapter_name()}

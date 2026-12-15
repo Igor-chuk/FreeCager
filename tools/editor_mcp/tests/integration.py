@@ -37,10 +37,10 @@ async def exercise(session):
             assert reply.is_error and data["error"] == fail, data
         else:
             assert not reply.is_error, data
-        if name == "capture" and not fail:
+        if name in ("capture","preview") and not fail:
             png = base64.b64decode(reply.content[1].data)
             assert png.startswith(b"\x89PNG") and len(png) > 400
-            (out / (args["view"] + ".png")).write_bytes(png)
+            (out / (args.get("view","preview") + ".png")).write_bytes(png)
         return data
 
     state = await invoke("status")
@@ -52,10 +52,14 @@ async def exercise(session):
     assert (await invoke("inspect", path="Welcome"))["total"] > 0
     assert (await invoke("classes"))["total"] > 5
     assert (await invoke("settings"))["total"] > 5
+    assert (await invoke("api",type="Button",section="signals",query="pressed"))["total"] >= 1
+    assert (await invoke("api",type="Label",section="properties",query="text"))["total"] >= 1
+    assert (await invoke("api",type="CageWaterSurface3D",section="methods"))["total"] >= 1
     await invoke("files",action="reimport",paths=["res://icon.svg"])
     await invoke("asset",action="inspect",path="res://icon.svg")
     await invoke("settings",query="rendering/cage/studio/")
     await invoke("source",action="tabs")
+    await invoke("preview",path="res://icon.svg")
     await invoke("folder",path="res://../no",fail="INVALID_OR_EXISTING_FOLDER")
     await invoke("folder",path="res://levels")
     await asyncio.sleep(.8)
@@ -83,6 +87,8 @@ async def exercise(session):
     await invoke("scene", action="save",fail="CONFIRM_REQUIRED")
     await invoke("play", action="current",fail="DIRTY_EDITOR")
     await invoke("select", paths=["Go"])
+    assert (await invoke("clip",path="Anim",name="jump",track=0))["total"] == 2
+    await invoke("layout",path="Go")
     await invoke("history", action="undo")
     assert (await invoke("tree"))["total"] == 2
     await invoke("history", action="redo")
@@ -100,15 +106,23 @@ async def exercise(session):
     await invoke("inspect", path="Mirror", resource_chain=["mesh","material"],query="metallic")
     await invoke("scene",action="save",confirm=True)
     await invoke("dependencies",path="res://world.tscn")
+    await invoke("edit",changes=[{"op":"resource","path":"Mirror","chain":["mesh","material"],"properties":{"metallic":.123}}])
+    assert (await invoke("inspect",path="Mirror",resource_chain=["mesh","material"],query="metallic"))["properties"][0]["value"] < .13
+    assert (await invoke("asset",action="inspect",path="res://gold.tres",query="metallic"))["properties"][0]["value"] > .8
+    await invoke("history",action="undo")
+    await invoke("scene",action="save",confirm=True)
+    await invoke("preview",path="Mirror")
     await invoke("workspace", screen="3D")
     await asyncio.sleep(.8)
     await invoke("capture", view="3d")
+    await invoke("layout",path="Mirror")
     await invoke("logs", errors_only=True)
     await invoke("play",action="current")
     await asyncio.sleep(4)
     game = await invoke("runtime")
     assert game["scene"] == "res://world.tscn"
     await invoke("tree",target="game")
+    assert "pixel" in (await invoke("layout",path="Mirror",target="game"))
     await invoke("graphics",target="game")
     await invoke("input",kind="key",name="A")
     await invoke("capture",view="game")
@@ -142,6 +156,7 @@ async def exercise(session):
     await invoke("play",action="main")
     await asyncio.sleep(4)
     assert (await invoke("runtime"))["scene"] == "res://lab.tscn"
+    assert "center" in (await invoke("layout",path="Go",target="game"))
     await invoke("input",kind="action",name="hit")
     await asyncio.sleep(.5)
     welcome = await invoke("inspect",path="Welcome",target="game",query="text")

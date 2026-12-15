@@ -2,6 +2,7 @@
 extends EditorPlugin
 
 const Bridge = preload("channel.gd")
+const Access = preload("access.gd")
 const Projects = preload("project.gd")
 const PlayService = preload("play.gd")
 const Author = preload("author.gd")
@@ -14,6 +15,7 @@ var transport = Bridge.new()
 var logbook = Log.new()
 var menu: MenuButton
 var rights := {}
+var access
 var projects
 var playing
 var authoring
@@ -53,6 +55,7 @@ func _install_services():
 	authoring = Author.new(self)
 	playing = PlayService.new(self)
 	projects = Projects.new(self)
+	access = Access.new(self)
 
 func _changed(root):
 	if root and not root.get_instance_id() in scene_hashes and root.scene_file_path and C.valid(root.scene_file_path):

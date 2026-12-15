@@ -60,6 +60,9 @@ func dispatch(op:String,a:Dictionary):
 	var root = get_tree().current_scene
 	match op:
 		"tree": return C.tree(root,a)
+		"layout":
+			var n = C.node(root,a.path)
+			return C.layout(n,n.get_viewport() if n else null)
 		"inspect": return C.inspect(C.node(root,a.path),a)
 		"capture": return C.capture(get_viewport(),int(a.width))
 		"graphics": return C.rt()

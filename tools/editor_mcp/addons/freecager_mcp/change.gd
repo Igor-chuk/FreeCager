@@ -122,6 +122,8 @@ func _operation(op:Dictionary):
 			record(n.set.bind(key,value),n.set.bind(key,old))
 			if n.get(key) != value and not is_same(old,value) and n.get(key) == old:
 				return C.error("SET_REJECTED",key)
+	elif kind == "resource":
+		return _resource(n,op)
 	elif kind == "remove":
 		if n == root: return C.error("ROOT_IS_PROTECTED")
 		var parent = n.get_parent()
@@ -192,6 +194,41 @@ func _operation(op:Dictionary):
 		return _animation(n,op)
 	elif kind != "rename": return C.error("UNKNOWN_OPERATION",str(kind))
 	return {"op":kind,"path":str(root.get_path_to(n)),"id":str(n.get_instance_id())}
+
+# Copy every link on the edited path. Do not mutate external or shared assets.
+func _resource(n,op):
+	var chain = op.get("chain",[])
+	var props = op.get("properties",{})
+	if not chain is Array or chain.is_empty() or chain.size()>8 or not props is Dictionary or not props:
+		return C.error("NEED_CHAIN_AND_PROPERTIES")
+	var parent = n
+	var original
+	var first
+	for key in chain:
+		if not key is String or C.private_name(key) or not key in parent or not parent.get(key) is Resource:
+			return C.error("NOT_A_RESOURCE",str(key))
+		var field = parent.get_property_list().filter(func(p):return p.name == key)
+		if not field or not field[0].usage & PROPERTY_USAGE_EDITOR or field[0].usage & PROPERTY_USAGE_READ_ONLY:
+			return C.error("UNWRITABLE_RESOURCE",key)
+		var prev = parent.get(key)
+		if prev is Script or prev.get_script() or prev is PackedScene or prev is Shader or prev is CompressedTexture2D:
+			return C.error("UNSUPPORTED_RESOURCE",key)
+		var cloned = prev.duplicate(false)
+		if not cloned or cloned == prev: return C.error("CANNOT_DUPLICATE_RESOURCE",key)
+		if parent == n:
+			first = cloned
+			original = prev
+		else:
+			parent.set(key,cloned)
+			if parent.get(key) != cloned: return C.error("UNWRITABLE_RESOURCE",key)
+		parent = cloned
+	for key in props:
+		var value = codec.property(parent,key,props[key])
+		if codec.failure: return codec.failure
+		parent.set(key,value)
+	record(n.set.bind(chain[0],first),n.set.bind(chain[0],original))
+	if n.get(chain[0]) != first: return C.error("UNWRITABLE_RESOURCE",chain[0])
+	return {"localized":chain,"class":parent.get_class(),"path":op.path}
 
 func _animation(player,op):
 	if not player is AnimationPlayer: return C.error("NOT_ANIMATION_PLAYER")
