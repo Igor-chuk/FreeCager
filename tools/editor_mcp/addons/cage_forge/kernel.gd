@@ -1,0 +1,575 @@
+@tool
+extends RefCounted
+## Pure, local-space polygon editor. Faces are CCW in document space; only
+## the final fan triangulation for RenderingServer reverses winding.
+const KEY = &"_cage_forge_v1"
+const MAX_PARTS = 192
+const MAX_VERTICES = 16384
+const MAX_FACES = 16384
+const EPS = 0.00001
+const FINISH = {
+	"slate": ["778391", 0.48, 0.42],
+	"graphite": ["303640", 0.54, 0.38],
+	"steel": ["a9b5b9", 0.82, 0.27],
+	"bronze": ["bd885a", 0.65, 0.36],
+	"rubber": ["1b2028", 0.05, 0.8],
+	"ceramic": ["e5e3d9", 0.04, 0.32],
+	"oxide": ["bd482d", 0.32, 0.4],
+	"teal": ["2b919a", 0.38, 0.3],
+	"ice": ["b7f4ff", 0.0, 0.2, 2.4],
+	"signal": ["ff3f2a", 0.0, 0.2, 2.2],
+}
+const CREATE = ["box", "cylinder", "loft"]
+const BASE = ["op", "part"]
+const OPTIONS = {
+	"box": ["size", "at", "rotate", "finish", "chamfer"],
+	"cylinder": ["length", "radius", "sides", "at", "rotate", "finish"],
+	"loft": ["rings", "sides", "chamfer", "at", "rotate", "finish"],
+	"extrude": ["face", "distance", "inset", "finish"],
+	"inset": ["face", "inset", "finish"],
+	"bevel": ["edge", "width", "finish"],
+	"transform": ["delta", "rotate", "scale", "pivot", "face", "edge", "vertex"],
+	"duplicate": ["as", "delta", "rotate", "scale", "pivot", "mirror", "finish"],
+	"finish": ["face", "finish"],
+	"delete": [],
+}
+
+
+static func empty():
+	return {"format": 1, "parts": {}}
+
+
+static func fail(message: String):
+	return {"error": "FORGE_INVALID", "hint": message}
+
+
+static func number(n, low = -10000.0, high = 10000.0):
+	return (n is float or n is int) and is_finite(n) and n >= low and n <= high
+
+
+static func index(n, count):
+	return number(n, 0, count - 1) and int(n) == n
+
+
+static func vector(a, low = -10000.0):
+	return (
+		a is Array
+		and a.size() == 3
+		and number(a[0], low)
+		and number(a[1], low)
+		and number(a[2], low)
+	)
+
+
+static func vec(a):
+	return Vector3(a[0], a[1], a[2])
+
+
+static func xyz(v):
+	return [v.x, v.y, v.z]
+
+
+static func identifier(name):
+	return name is String and name.length() <= 48 and name.is_valid_ascii_identifier()
+
+
+static func center(p, ids):
+	var c = Vector3.ZERO
+	for i in ids:
+		c += p.v[i]
+	return c / ids.size()
+
+
+static func normal(p, f):
+	var n = Vector3.ZERO
+	for i in range(1, f.size() - 1):
+		n += (p.v[f[i]] - p.v[f[0]]).cross(p.v[f[i + 1]] - p.v[f[0]])
+	return n.normalized()
+
+
+static func add_face(p, f, mat):
+	p.f.append(f)
+	p.m.append(mat)
+
+
+static func edge_of(p, ij):
+	if (
+		not ij is Array
+		or ij.size() != 2
+		or not index(ij[0], p.v.size())
+		or not index(ij[1], p.v.size())
+	):
+		return []
+	var result = []
+	for i in p.f.size():
+		var f = p.f[i]
+		var at = f.find(int(ij[0]))
+		if at >= 0 and (f[at - 1] == int(ij[1]) or f[(at + 1) % f.size()] == int(ij[1])):
+			result.append(i)
+	return result
+
+
+static func verify(p) -> String:
+	# Bounded loops, valid indices and finite storage, including on reload.
+	if (
+		not p is Dictionary
+		or not p.get("v") is Array
+		or not p.get("f") is Array
+		or not p.get("m") is Array
+	):
+		return "Missing shell data."
+	if (
+		p.v.size() < 4
+		or p.f.size() < 4
+		or p.m.size() != p.f.size()
+		or p.v.size() > MAX_VERTICES
+		or p.f.size() > MAX_FACES
+	):
+		return "Invalid shell size."
+	for v in p.v:
+		if (
+			not v is Vector3
+			or not v.is_finite()
+			or v.abs().max_axis_index() < 0
+			or v.abs()[v.abs().max_axis_index()] > 10000.0
+		):
+			return "Position outside the workspace."
+	var edges = {}
+	var used = {}
+	var volume = 0.0
+	for k in p.f.size():
+		var f = p.f[k]
+		if (
+			not f is Array
+			or f.size() < 3
+			or f.size() > 128
+			or not p.m[k] is String
+			or not FINISH.has(p.m[k])
+		):
+			return "Face %d has invalid material or size." % k
+		var seen = {}
+		for i in f:
+			if not i is int or i < 0 or i >= p.v.size() or seen.has(i):
+				return "Invalid or repeated vertex on face %d." % k
+			seen[i] = true
+			used[i] = true
+		var n = normal(p, f)
+		if n == Vector3.ZERO:
+			return "Collapsed face %d." % k
+		for j in f.size():
+			var a = p.v[f[j - 1]]
+			var b = p.v[f[j]]
+			var c = p.v[f[(j + 1) % f.size()]]
+			var edge = Vector2i(f[j - 1], f[j])
+			if edges.has(edge):
+				return "Edge has more than one front face."
+			edges[edge] = true
+			if a.distance_to(b) < EPS or (b - a).cross(c - b).dot(n) < 0.000000001:
+				return "Face %d folds over or has coincident corners." % k
+			if abs((a - p.v[f[0]]).dot(n)) > EPS * 4:
+				return "Face %d is not planar." % k
+		var base = p.v[f[0]] - p.v[0]
+		for j in range(1, f.size() - 1):
+			volume += base.dot((p.v[f[j]] - p.v[0]).cross(p.v[f[j + 1]] - p.v[0]))
+	if used.size() != p.v.size() or p.v.size() + p.f.size() - edges.size() / 2 != 2:
+		return "Expected a single closed shell without loose vertices."
+	for e in edges:
+		if not edges.has(Vector2i(e.y, e.x)):
+			return "Open boundary at %s." % e
+	if volume <= 0.000000001:
+		return "Inverted or flat shell."
+	return ""
+
+
+static func valid(doc):
+	if not doc is Dictionary or doc.get("format") != 1 or not doc.get("parts") is Dictionary:
+		return false
+	if doc.parts.size() > MAX_PARTS or doc.parts.is_empty():
+		return false
+	var nv = 0
+	var nf = 0
+	for id in doc.parts:
+		var p = doc.parts[id]
+		if not identifier(id) or not verify(p).is_empty():
+			return false
+		nv += p.v.size()
+		nf += p.f.size()
+		if nv > MAX_VERTICES or nf > MAX_FACES:
+			return false
+	return true
+
+
+static func split_warped(p):
+	# A component move can twist a side quad. Keep the first triangle's
+	# original face number and assign new IDs only to the extra triangles.
+	for i in p.f.size():
+		var f = p.f[i]
+		if f.size() < 4:
+			continue
+		var n = normal(p, f)
+		for j in f:
+			if abs((p.v[j] - p.v[f[0]]).dot(n)) > EPS * 2:
+				p.f[i] = [f[0], f[1], f[2]]
+				for k in range(2, f.size() - 1):
+					add_face(p, [f[0], f[k], f[k + 1]], p.m[i])
+				break
+
+
+static func build(p, a, mat):
+	var rings = []
+	var chamfer = a.get("chamfer", 0.0)
+	var sides = a.get("sides", 24 if a.op == "cylinder" else 0)
+	if (
+		not number(chamfer, 0, 0.98)
+		or not index(sides, 65)
+		or (sides != 0 and (sides < 3 or chamfer != 0))
+	):
+		return "Use 3–64 sides OR a corner fraction 0–0.98."
+	sides = int(sides)
+	if a.op == "loft":
+		rings = a.get("rings")
+		if not rings is Array or rings.size() < 2 or rings.size() > 64:
+			return "Loft expects 2–64 sections [x, y, z, halfHeight, halfDepth]."
+	elif a.op == "cylinder":
+		if not number(a.get("length"), EPS) or not number(a.get("radius"), EPS) or sides < 3:
+			return "Cylinder needs positive length, radius and 3–64 sides."
+		for sign_ in [-1, 1]:
+			rings.append([sign_ * a.length / 2.0, 0, 0, a.radius, a.radius])
+	else:
+		var size = a.get("size", [1, 1, 1])
+		if not vector(size, EPS):
+			return "Positive box size [x, y, z] required."
+		for sign_ in [-1, 1]:
+			rings.append([sign_ * size[0] / 2.0, 0, 0, size[1] / 2.0, size[2] / 2.0])
+	var profile = [[-1, -1], [1, -1], [1, 1], [-1, 1]]
+	if sides:
+		profile = []
+		for i in sides:
+			profile.append([cos(TAU * i / sides), sin(TAU * i / sides)])
+	elif chamfer:
+		var t = 1.0 - chamfer
+		profile = [[-1, -t], [-t, -1], [t, -1], [1, -t], [1, t], [t, 1], [-t, 1], [-1, t]]
+	var count = profile.size()
+	var x = -INF
+	for r in rings:
+		if (
+			not r is Array
+			or r.size() != 5
+			or not number(r[0])
+			or not number(r[1])
+			or not number(r[2])
+			or not number(r[3], EPS)
+			or not number(r[4], EPS)
+			or r[0] <= x + EPS
+		):
+			return "Ordered stations along +X and positive half extents required."
+		x = r[0]
+		for q in profile:
+			p.v.append(Vector3(x, r[1] + q[0] * r[3], r[2] + q[1] * r[4]))
+	var start = range(count)
+	start.reverse()
+	add_face(p, start, mat)
+	add_face(p, range(p.v.size() - count, p.v.size()), mat)
+	for k in rings.size() - 1:
+		for i in count:
+			var j = (i + 1) % count + k * count
+			var h = i + k * count
+			add_face(p, [h, j, j + count, h + count], mat)
+	return ""
+
+
+static func change(p, a, ids):
+	var delta = a.get("at", a.get("delta", [0, 0, 0]))
+	var rotate = a.get("rotate", [0, 0, 0])
+	var scale = a.get("scale", [1, 1, 1])
+	if (
+		not vector(delta)
+		or not vector(rotate)
+		or not vector(scale, EPS)
+		or (a.has("pivot") and not vector(a.pivot))
+	):
+		return "Invalid XYZ transform or non-positive scale."
+	var pivot = Vector3.ZERO if a.op in CREATE else center(p, ids)
+	if a.has("pivot"):
+		pivot = vec(a.pivot)
+	var basis = Basis.from_euler(vec(rotate) * PI / 180.0)
+	var factor = vec(scale)
+	if a.has("mirror"):
+		var axis = ["x", "y", "z"].find(a.mirror)
+		if axis < 0:
+			return "Mirror axis must be x/y/z."
+		if not a.has("pivot"):
+			pivot = Vector3.ZERO
+		factor[axis] *= -1
+		for f in p.f:
+			f.reverse()
+	for id in ids:
+		p.v[id] = pivot + basis * ((p.v[id] - pivot) * factor) + vec(delta)
+	return ""
+
+
+static func extrude(p, a):
+	var distance = a.get("distance", 0.0)
+	var amount = a.get("inset", 0.0)
+	if (
+		not number(distance, 0.0)
+		or not number(amount, 0.0, 0.98)
+		or (a.op == "extrude" and distance < EPS)
+		or (a.op == "inset" and amount < EPS)
+	):
+		return "Use positive extrusion or fractional inset 0–0.98."
+	var n = int(a.face)
+	var f = p.f[n]
+	var c = center(p, f)
+	var off = normal(p, f) * distance
+	var cap = []
+	for j in f:
+		cap.append(p.v.size())
+		p.v.append(p.v[j].lerp(c, amount) + off)
+	p.f[n] = cap
+	for i in f.size():
+		add_face(p, [f[i - 1], f[i], cap[i], cap[i - 1]], a.get("finish", p.m[n]))
+	return ""
+
+
+static func bevel(p, a):
+	var adj = edge_of(p, a.edge)
+	if adj.size() != 2 or not number(a.get("width"), EPS):
+		return "Bevel needs an existing edge pair and positive plane offset."
+	var direction = (normal(p, p.f[adj[0]]) + normal(p, p.f[adj[1]])).normalized()
+	var origin = p.v[int(a.edge[0])]
+	if direction.is_zero_approx():
+		return "Opposed normals."
+	var outside = {}
+	for i in p.v.size():
+		var d = direction.dot(p.v[i] - origin) + a.width
+		if d > EPS:
+			outside[i] = true
+		elif d >= -EPS:
+			return "Bevel reaches another corner; decrease width."
+	if outside.size() != 2 or not outside.has(int(a.edge[0])) or not outside.has(int(a.edge[1])):
+		return "Use an isolated convex edge or a smaller bevel."
+	var links = {}
+	var cut = []
+	var verts = []
+	var map = {}
+	for i in p.v.size():
+		if not outside.has(i):
+			map[i] = verts.size()
+			verts.append(p.v[i])
+	for j in p.f.size():
+		var f = p.f[j]
+		var next = []
+		for h in f.size():
+			var u = f[h - 1]
+			var v = f[h]
+			if outside.has(u) != outside.has(v):
+				var key = Vector2i(mini(u, v), maxi(u, v))
+				if not links.has(key):
+					var t = (
+						-(direction.dot(p.v[u] - origin) + a.width) / direction.dot(p.v[v] - p.v[u])
+					)
+					links[key] = verts.size()
+					cut.append(verts.size())
+					verts.append(p.v[u].lerp(p.v[v], t))
+				next.append(links[key])
+			if not outside.has(v):
+				next.append(map[v])
+		p.f[j] = next
+	p.v = verts
+	var c = center(p, cut)
+	var right = (p.v[cut[0]] - c).normalized()
+	var up = direction.cross(right)
+	var theta = func(i): return atan2((p.v[i] - c).dot(up), (p.v[i] - c).dot(right))
+	cut.sort_custom(func(i, j): return theta.call(i) < theta.call(j))
+	add_face(p, cut, a.get("finish", p.m[adj[0]]))
+	return ""
+
+
+static func step(doc, a):
+	if (
+		not a is Dictionary
+		or not a.get("op") is String
+		or not OPTIONS.has(a.op)
+		or not identifier(a.get("part"))
+	):
+		return "Expected a Forge operation and an ASCII identifier for part."
+	var options = BASE + OPTIONS[a.op]
+	for k in a:
+		if not k in options:
+			return "Unexpected field '%s' for %s." % [k, a.op]
+	var mat = a.get("finish", "slate")
+	if not mat is String or not FINISH.has(mat):
+		return "Unknown finish."
+	var id = a.part
+	var parts = doc.parts
+	var err = ""
+	if a.op in CREATE:
+		if parts.has(id):
+			return "Part '%s' already exists." % id
+		var new = {"v": [], "f": [], "m": []}
+		err = build(new, a, mat)
+		if not err:
+			err = change(new, a, range(new.v.size()))
+		if err:
+			return err
+		parts[id] = new
+	elif not parts.has(id):
+		return "Unknown part '%s'." % id
+	else:
+		var p = parts[id]
+		if (a.has("face") or a.op in ["inset", "extrude"]) and not index(a.get("face"), p.f.size()):
+			return "Select a valid face."
+		if (a.has("edge") or a.op == "bevel") and edge_of(p, a.get("edge")).size() != 2:
+			return "Select a valid edge."
+		if a.has("vertex") and not index(a.vertex, p.v.size()):
+			return "Select a valid vertex."
+		if int(a.has("vertex")) + int(a.has("edge")) + int(a.has("face")) > 1:
+			return "Use one component selector."
+		match a.op:
+			"delete":
+				parts.erase(id)
+				return "" if not parts.is_empty() else "Keep one part or delete the model node."
+			"duplicate":
+				if not identifier(a.get("as")) or parts.has(a["as"]):
+					return "Duplicate requires a new identifier in 'as'."
+				id = a["as"]
+				p = p.duplicate(true)
+				parts[id] = p
+				if a.has("finish"):
+					p.m.fill(mat)
+				err = change(p, a, range(p.v.size()))
+			"transform":
+				if not a.has("delta") and not a.has("rotate") and not a.has("scale"):
+					return "Transform requires delta, rotate, or scale."
+				var ids = range(p.v.size())
+				if a.has("face"):
+					ids = p.f[int(a.face)]
+				elif a.has("edge"):
+					ids = [int(a.edge[0]), int(a.edge[1])]
+				elif a.has("vertex"):
+					ids = [int(a.vertex)]
+				err = change(p, a, ids)
+			"finish":
+				if not a.has("finish"):
+					return "Choose a finish."
+				if a.has("face"):
+					p.m[int(a.face)] = mat
+				else:
+					p.m.fill(mat)
+			"extrude", "inset":
+				err = extrude(p, a)
+			"bevel":
+				err = bevel(p, a)
+	if err:
+		return err
+	split_warped(parts[id])
+	err = verify(parts[id])
+	if err:
+		return err
+	var nv = 0
+	var nf = 0
+	for p in parts.values():
+		nv += p.v.size()
+		nf += p.f.size()
+	if parts.size() > MAX_PARTS or nv > MAX_VERTICES or nf > MAX_FACES:
+		return "Document budget exceeded."
+	return ""
+
+
+static func plan(doc, ops):
+	if not ops is Array or ops.size() < 1 or ops.size() > 128:
+		return fail("Use 1–128 operations.")
+	var next = doc.duplicate(true)
+	var last = ""
+	for i in ops.size():
+		var why = step(next, ops[i])
+		if why:
+			var result = fail(why)
+			result["failed_index"] = i
+			return result
+		last = ops[i].get("as", ops[i].part)
+	if not next.parts.has(last):
+		last = next.parts.keys()[-1]
+	return {"doc": next, "part": last}
+
+
+static func material(key):
+	var data = FINISH[key]
+	var m = StandardMaterial3D.new()
+	m.resource_name = key
+	m.albedo_color = Color.from_string(data[0], Color.WHITE)
+	m.metallic = data[1]
+	m.roughness = data[2]
+	if data.size() == 4:
+		m.emission_enabled = true
+		m.emission = m.albedo_color
+		m.emission_energy_multiplier = data[3]
+	return m
+
+
+static func bake(doc, editable = true):
+	var mesh = ArrayMesh.new()
+	var groups = {}
+	for p in doc.parts.values():
+		for i in p.f.size():
+			var f = p.f[i]
+			var mat = p.m[i]
+			if not groups.has(mat):
+				groups[mat] = [[], [], [], []]
+			var g = groups[mat]
+			var n = normal(p, f)
+			var u = (Vector3.RIGHT if abs(n.y) > 0.9 else Vector3.UP.cross(n)).normalized()
+			u = (u - n * u.dot(n)).normalized()
+			var v = n.cross(u)
+			var offset = g[0].size()
+			for id in f:
+				g[0].append(p.v[id])
+				g[1].append(n)
+				g[2].append(Vector2(p.v[id].dot(u), p.v[id].dot(v)))
+			for k in range(1, f.size() - 1):
+				g[3].append_array([offset, offset + k + 1, offset + k])
+	for mat in groups:
+		var g = groups[mat]
+		var arrays = []
+		arrays.resize(Mesh.ARRAY_MAX)
+		arrays[Mesh.ARRAY_VERTEX] = PackedVector3Array(g[0])
+		arrays[Mesh.ARRAY_NORMAL] = PackedVector3Array(g[1])
+		arrays[Mesh.ARRAY_TEX_UV] = PackedVector2Array(g[2])
+		arrays[Mesh.ARRAY_INDEX] = PackedInt32Array(g[3])
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		var surface = mesh.get_surface_count() - 1
+		mesh.surface_set_material(surface, material(mat))
+		mesh.surface_set_name(surface, mat)
+	if editable:
+		mesh.set_meta(KEY, doc)
+	return mesh
+
+
+static func summary(doc):
+	var result = {"vertices": 0, "polygons": 0, "triangles": 0, "parts": []}
+	var whole = AABB()
+	for id in doc.parts:
+		var p = doc.parts[id]
+		var box = AABB(p.v[0], Vector3.ZERO)
+		for v in p.v:
+			box = box.expand(v)
+		whole = box if result.parts.is_empty() else whole.merge(box)
+		var tris = 0
+		for f in p.f:
+			tris += f.size() - 2
+		result.vertices += p.v.size()
+		result.polygons += p.f.size()
+		result.triangles += tris
+		result.parts.append(
+			{
+				"part": id,
+				"vertices": p.v.size(),
+				"polygons": p.f.size(),
+				"min": xyz(box.position),
+				"max": xyz(box.end)
+			}
+		)
+	result["min"] = xyz(whole.position)
+	result["max"] = xyz(whole.end)
+	return result
