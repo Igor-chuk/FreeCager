@@ -13,6 +13,7 @@ func reject(why):
 static func allowed_node(kind: String) -> bool:
 	if not ClassDB.class_exists(kind) or not ClassDB.is_parent_class(kind,"Node") or not ClassDB.can_instantiate(kind):
 		return false
+	if ClassDB.class_get_api_type(kind) != ClassDB.API_CORE: return false
 	if kind.begins_with("Editor") or kind.ends_with("Plugin") or kind.begins_with("ScriptEditor") or kind == "Window":
 		return false
 	for base in ["Node3D","Node2D","Control","CanvasLayer","AnimationMixer","AnimationTree","AudioStreamPlayer","Timer","SubViewport","WorldEnvironment","NavigationAgent2D","NavigationAgent3D","CanvasModulate","MultiplayerSynchronizer","Tween","Node"]:
@@ -45,7 +46,7 @@ func resource(value: Dictionary, depth := 0):
 	return asset
 
 func property(target,key,value,depth := 0):
-	if not key is String or C.private_name(key) or key in ["name","owner","scene_file_path","script","resource_path","resource_local_to_scene","multiplayer"] or key.begins_with("_"):
+	if not key is String or C.private_name(key) or key in ["name","owner","scene_file_path","script","text_editor","current_dir","current_path","current_file","root_subfolder","resource_path","resource_local_to_scene","multiplayer"] or key.begins_with("_"):
 		return reject("Not a writable inspector property: " + str(key))
 	for p in target.get_property_list():
 		if p.name != key: continue

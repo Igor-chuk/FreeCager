@@ -6,6 +6,10 @@ from mcp import types as t
 from pydantic import BaseModel, ConfigDict, Field
 
 
+Offset = Annotated[int, Field(ge=0)]
+Limit = Annotated[int, Field(ge=1,le=300)]
+
+
 class Operation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     op: Literal["add", "set", "instance", "copy", "move", "rename", "remove", "script",
@@ -58,13 +62,13 @@ def register(server, call):
 
     @server.tool()
     async def snapshot(action: Literal["record","diff"], name: str = "before",
-                       offset: int = 0, limit: int = 80) -> t.CallToolResult:
+                       offset: Offset = 0, limit: Limit = 80) -> t.CallToolResult:
         """Record a named in-memory scene baseline, or compare current nodes and stored Inspector fields against it."""
         return await call("snapshot", locals())
 
     @server.tool()
     async def asset(action: Literal["inspect","create"], path: str, type: str = "StandardMaterial3D",
                     properties: dict = {}, resource_chain: list[str] = [], query: str = "",
-                    offset: int = 0, limit: int = 70) -> t.CallToolResult:
+                    offset: Offset = 0, limit: Limit = 70) -> t.CallToolResult:
         """Inspect a project resource or create a NEW res://*.tres. Assign via edit {resource:'res://…'}. Resource creation persists immediately."""
         return await call("asset", locals())

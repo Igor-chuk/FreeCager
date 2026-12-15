@@ -112,7 +112,7 @@ func source(_root,a):
 		for script in editor.get_open_scripts():
 			if script and C.valid(script.resource_path,SOURCE): tabs.append(script.resource_path)
 		var active = editor.get_current_script()
-		var result = {"open":tabs,"unsaved":editor.get_unsaved_files(),"breakpoints":editor.get_breakpoints(),"current":null}
+		var result = {"open":tabs,"unsaved":C.pack(editor.get_unsaved_files()),"breakpoints":C.pack(editor.get_breakpoints()),"current":null}
 		if active and C.valid(active.resource_path,SOURCE):
 			result.current = active.resource_path
 			var base = editor.get_current_editor().get_base_editor()
@@ -136,7 +136,7 @@ func source(_root,a):
 		result["sha256"] = sha
 		result["unsaved_editor_buffer"] = dirty
 		return result
-	var denied = _write("code" if a.action != "open" else "edit")
+	var denied = _write("edit" if a.action in ["open","close_clean","breakpoint"] else "code")
 	if denied: return denied
 	if a.action == "open":
 		if not exists or not ext in ["gd","cager"]: return C.error("USE_EXISTING_SCRIPT")
@@ -145,16 +145,35 @@ func source(_root,a):
 		EditorInterface.edit_script(script,int(a.line),1)
 		return {"opened":path}
 	if dirty: return C.error("UNSAVED_SCRIPT","Review active buffer via source tabs; save or close in editor")
+	if a.action in ["close_clean","breakpoint"]:
+		var active = editor.get_current_script()
+		if not active or active.resource_path != path: return C.error("OPEN_SCRIPT_FIRST")
+		var base = editor.get_current_editor().get_base_editor()
+		if not base is CodeEdit: return C.error("NOT_CODE_EDITOR")
+		if a.action == "breakpoint":
+			if a.line > base.get_line_count() or not a.enabled is bool: return C.error("NEED_LINE_AND_ENABLED")
+			base.set_line_as_breakpoint(int(a.line)-1,a.enabled)
+			return {"breakpoints":C.pack(editor.get_breakpoints()),"line":a.line,"enabled":base.is_line_breakpointed(int(a.line)-1)}
+		if not exists or sha != a.expected_sha256 or base.text.replace("\r\n","\n") != current.replace("\r\n","\n"):
+			return C.error("BUFFER_OR_FILE_CHANGED","Only an identical saved tab with the disk hash can be closed")
+		if editor.close_file(path) != OK: return C.error("CLOSE_FAILED")
+		return {"closed":path}
+	if a.action == "replace":
+		if not exists or not a.match_text or current.count(a.match_text)!=1: return C.error("NEED_ONE_EXACT_MATCH")
+		if C.private_name(a.match_text): return C.error("PROTECTED_SOURCE")
+		a.text = current.replace(a.match_text,a.text)
+	elif a.action == "write" and C.private_name(current):
+		return C.error("PROTECTED_SOURCE","The file contains redactions. Use replace on a unique non-sensitive segment.")
 	if path.begins_with("res://addons/") or "@tool" in current or "@tool" in a.text or "_static_init" in a.text or "_static_init" in current:
 		return C.error("PROTECTED_SOURCE","No plugin, tool or static initializer authoring")
 	if a.action == "validate":
 		if not ext in ["gd","cager"]: return C.error("VALIDATION_REQUIRES_GD_OR_CAGER")
 		return _syntax(a.text if a.text else current,path)
-	if a.action != "write" or not a.text.strip_edges(): return C.error("EXPECTED_SOURCE")
+	if not a.action in ["write","replace"] or not a.text.strip_edges(): return C.error("EXPECTED_SOURCE")
 	if exists and (not a.expected_sha256 or sha != a.expected_sha256): return C.error("STALE_SOURCE","Read again and supply expected_sha256")
 	if not exists and a.expected_sha256: return C.error("NOT_FOUND")
 	for script in editor.get_open_scripts():
-		if script and script.resource_path == path: return C.error("OPEN_SCRIPT","Close the script tab before replacing the disk version")
+		if script and script.resource_path == path: return C.error("OPEN_SCRIPT","Use close_clean on a saved active script with expected_sha256, or close the tab manually")
 	if ext in ["gd","cager"]:
 		var check = _syntax(a.text,path)
 		if not check.valid: return C.error("PARSE_ERROR","No change; use logs(errors_only=true)")

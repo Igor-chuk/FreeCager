@@ -14,6 +14,7 @@ const RIGHTS = ["edit","play","code"]
 var transport = Bridge.new()
 var logbook = Log.new()
 var menu: MenuButton
+var debugger_view = EditorDebuggerPlugin.new()
 var rights := {}
 var access
 var projects
@@ -42,6 +43,7 @@ func _enter_tree() -> void:
 	options.index_pressed.connect(_toggle)
 	_update_label()
 	OS.add_logger(logbook)
+	add_debugger_plugin(debugger_view)
 	scene_changed.connect(_changed)
 	scene_saved.connect(_saved)
 	_changed(EditorInterface.get_edited_scene_root())
@@ -80,6 +82,7 @@ func _update_label():
 func _exit_tree() -> void:
 	if playing: playing.revoke()
 	transport.stop()
+	remove_debugger_plugin(debugger_view)
 	OS.remove_logger(logbook)
 	remove_control_from_container(CONTAINER_TOOLBAR,menu)
 	menu.queue_free()
@@ -95,11 +98,20 @@ func _status(root) -> Dictionary:
 	var history = EditorInterface.get_editor_undo_redo()
 	var state = history.get_history_undo_redo(history.get_object_history_id(root)) if root else null
 	var fs = EditorInterface.get_resource_filesystem()
+	var debugger_sessions = []
+	for session in debugger_view.get_sessions():
+		if session.is_active():
+			debugger_sessions.append({"debuggable":session.is_debuggable(),"at_breakpoint":session.is_breaked()})
+	var selected_files = []
+	for path in EditorInterface.get_selected_paths():
+		if C.valid(path): selected_files.append(path)
+	var inspected = EditorInterface.get_inspector().get_edited_object()
+	var inspected_resource = C.pack(inspected) if inspected is Resource and C.valid(inspected.resource_path.get_slice("::",0)) else null
 	return {"name":ProjectSettings.get_setting("application/config/name",""),"editor":Engine.get_version_info().string,
 		"permissions":rights,"open":EditorInterface.get_open_scenes(),"unsaved":EditorInterface.get_unsaved_scenes(),
 		"scene":root.scene_file_path if root else null, "root":str(root.name) if root else null,
 		"scene_id":str(root.get_instance_id()) if root else null, "version":state.get_version() if state else null,
-		"selected":selected,"playing":EditorInterface.is_playing_scene(),"playing_scene":EditorInterface.get_playing_scene(),
+		"inspected_resource":inspected_resource,"selected_files":selected_files,"debugger_sessions":debugger_sessions,"selected":selected,"playing":EditorInterface.is_playing_scene(),"playing_scene":EditorInterface.get_playing_scene(),
 		"import_progress":fs.get_scanning_progress() if fs.is_scanning() else null,"rt":C.rt()}
 
 func dispatch(op: String, a: Dictionary) -> Dictionary:

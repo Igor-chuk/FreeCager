@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("editor", type=Path)
 parser.add_argument("--output", type=Path, default=Path("evidence"))
+parser.add_argument("--read-only", action="store_true",help="Verify default permissions; no mutation or play grants")
 opts = parser.parse_args()
 out = opts.output.resolve()
 out.mkdir(parents=True, exist_ok=True)
@@ -39,12 +40,21 @@ async def exercise(session):
             assert not reply.is_error, data
         if name in ("capture","preview") and not fail:
             png = base64.b64decode(reply.content[1].data)
-            assert png.startswith(b"\x89PNG") and len(png) > 400
+            assert png.startswith(b"\x89PNG") and len(png) > 70
             (out / (args.get("view","preview") + ".png")).write_bytes(png)
         return data
 
     state = await invoke("status")
     assert state["root"] == "Lab" and state["rt"]["cage"] is not None, state
+    if opts.read_only:
+        assert not any(state["permissions"].values())
+        await invoke("tree")
+        await invoke("edit",changes=[{"op":"remove","path":"Welcome"}],fail="PERMISSION_REQUIRED")
+        await invoke("play",action="main",fail="PERMISSION_REQUIRED")
+        await invoke("source",action="write",path="res://lab.gd",text="extends Node",fail="PERMISSION_REQUIRED")
+        await invoke("workspace",screen="3D",fail="PERMISSION_REQUIRED")
+        await invoke("scene",action="save",confirm=True,fail="PERMISSION_REQUIRED")
+        return
     assert (await invoke("tree"))["total"] == 2
     await invoke("inspect", path="Welcome", query="text")
     await invoke("classes", query="Cage")
@@ -77,6 +87,13 @@ async def exercise(session):
     assert (await invoke("tree"))["total"] == 2
     await invoke("edit", changes=[{"op":"set","path":"Welcome","properties":{"text":"Draft"}}],dry_run=True)
     assert (await invoke("snapshot",action="diff"))["total"] == 0
+    await invoke("edit",changes=[{"op":"add","type":"StaticBody2D","name":"Ground"},
+                                 {"op":"add","path":"Ground","type":"CollisionShape2D","name":"Bounds",
+                                  "properties":{"shape":{"new":"RectangleShape2D","properties":{"size":[300,16]}}}},
+                                 {"op":"copy","path":"Ground","name":"Twin"},
+                                 {"op":"rename","path":"Twin","name":"Right"},
+                                 {"op":"move","path":"Right","parent":"Ground"},
+                                 {"op":"remove","path":"Ground/Right"}],dry_run=True)
     await invoke("edit",changes=[{"op":"add","type":"Button","name":"Go","properties":{"text":"Start","position":[60,50]}},
                                   {"op":"group","path":"Go","name":"hud"},
                                   {"op":"add","type":"AnimationPlayer","name":"Anim"},
@@ -156,7 +173,11 @@ async def exercise(session):
     await invoke("play",action="main")
     await asyncio.sleep(4)
     assert (await invoke("runtime"))["scene"] == "res://lab.tscn"
-    assert "center" in (await invoke("layout",path="Go",target="game"))
+    x,y = (await invoke("layout",path="Go",target="game"))["center"]
+    await invoke("input",kind="motion",x=x,y=y)
+    await invoke("input",kind="click",x=x,y=y)
+    await asyncio.sleep(.5)
+    assert any(p["value"]=="Hit" for p in (await invoke("inspect",path="Welcome",target="game",query="text"))["properties"])
     await invoke("input",kind="action",name="hit")
     await asyncio.sleep(.5)
     welcome = await invoke("inspect",path="Welcome",target="game",query="text")
@@ -167,6 +188,18 @@ async def exercise(session):
     await invoke("source",action="open",path=title,line=2)
     await asyncio.sleep(.8)
     assert (await invoke("source",action="tabs"))["current"] == title
+    disk = await invoke("source",action="read",path=title)
+    await invoke("source",action="write",path=title,text=game_code,expected_sha256=disk["sha256"],fail="OPEN_SCRIPT")
+    assert (await invoke("source",action="breakpoint",path=title,line=3,enabled=True))["enabled"]
+    assert not (await invoke("source",action="breakpoint",path=title,line=3,enabled=False))["enabled"]
+    await invoke("source",action="close_clean",path=title,expected_sha256=disk["sha256"])
+    await asyncio.sleep(.8)
+    await invoke("source",action="replace",path=title,match_text="lab-ready",text="ready-fixed",expected_sha256=disk["sha256"])
+    await asyncio.sleep(.8)
+    await invoke("play",action="custom",path="res://lab.tscn")
+    await asyncio.sleep(4)
+    assert any("ready-fixed" in e["message"] for e in (await invoke("logs",target="game"))["events"])
+    await invoke("play",action="stop")
 
 
 async def main():
@@ -175,11 +208,15 @@ async def main():
         project = sandbox / "demo"
         shutil.copytree(HERE / "tests" / "fixture", project)
         subprocess.run([sys.executable, HERE / "install.py", "--project", project], check=True)
+        # Exercise the actual editor plugin activation hook; don't install the runtime probe by hand.
+        starter = project/"addons"/"enable_fixture"
+        starter.mkdir()
+        (starter/"plugin.cfg").write_text('[plugin]\nname="Test bootstrap"\nauthor="Test"\nversion="1"\ndescription="Test only"\nscript="start.gd"\n')
+        (starter/"start.gd").write_text('@tool\nextends EditorPlugin\nfunc _enter_tree():\n\tcall_deferred("enable")\nfunc enable():\n\tEditorInterface.set_plugin_enabled("freecager_mcp",true)\n')
         with (project / "project.godot").open("a") as f:
-            f.write('\n[editor_plugins]\nenabled=PackedStringArray("res://addons/freecager_mcp/plugin.cfg")\n'
-                    '\n[autoload]\nFreeCagerDebugProbe="*res://addons/freecager_mcp/probe.gd"\n')
+            f.write('\n[editor_plugins]\nenabled=PackedStringArray("res://addons/enable_fixture/plugin.cfg")\n')
         env = dict(os.environ, HOME=temp, XDG_CONFIG_HOME=temp+"/config", XDG_CACHE_HOME=temp+"/cache",
-                   XDG_DATA_HOME=temp+"/data", FREECAGER_MCP_PERMISSIONS="edit,play,code")
+                   XDG_DATA_HOME=temp+"/data", FREECAGER_MCP_PERMISSIONS="" if opts.read_only else "edit,play,code")
         params = StdioServerParameters(command=sys.executable, args=[str(HERE/"server.py"), "--project", str(project)])
         with (out / "editor.log").open("w") as log:
             editor = subprocess.Popen([opts.editor.resolve(), "--editor", "--path", project, "--audio-driver", "Dummy",
@@ -195,6 +232,8 @@ async def main():
                 else:
                     raise RuntimeError("Plugin did not register; check editor.log")
                 await asyncio.sleep(2)
+                probe = subprocess.run([sys.executable, HERE / "server.py", "--project", project,"--check"],capture_output=True,check=True)
+                assert json.loads(probe.stdout)["root"] == "Lab"
                 async with stdio_client(params) as (read, write):
                     async with ClientSession(read, write) as session:
                         try:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 from typing import Annotated, Literal
 
 from mcp import types as t
@@ -95,7 +96,13 @@ def main():
     global project
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--project", required=True, help="Trusted project opened in FreeCager")
-    project = Project(cli.parse_args().project)
+    cli.add_argument("--check", action="store_true", help="Probe editor status and exit before starting stdio")
+    args = cli.parse_args()
+    project = Project(args.project)
+    if args.check:
+        reply = asyncio.run(project.call("status", {}))
+        print(reply.content[0].text)
+        raise SystemExit(1 if reply.is_error else 0)
     server.run(transport="stdio")
 
 

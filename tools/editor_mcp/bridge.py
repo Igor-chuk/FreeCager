@@ -22,7 +22,7 @@ def result(data: dict) -> t.CallToolResult:
 class Project:
     def __init__(self, path: str):
         self.root = Path(path).expanduser().resolve(strict=True)
-        if not (self.root / "project.godot").is_file():
+        if not (self.root / "project.godot").is_file() or (self.root / "project.godot").is_symlink():
             raise ValueError("--project must name a project directory containing project.godot")
         self.lock = asyncio.Lock()
 

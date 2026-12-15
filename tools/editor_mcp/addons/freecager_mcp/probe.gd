@@ -89,7 +89,7 @@ func dispatch(op:String,a:Dictionary):
 				if not paused_by_probe: return C.error("NOT_PAUSED_BY_MCP")
 				paused_by_probe = false
 				get_tree().paused = false
-			return {"scene":root.scene_file_path if root else null, "paused":get_tree().paused,"frame":Engine.get_process_frames(),"viewport":C.pack(get_viewport().get_visible_rect().size),"actions":C.pack(InputMap.get_actions())}
+			return {"scene":root.scene_file_path if root else null, "paused":get_tree().paused,"frame":Engine.get_process_frames(),"viewport":C.pack(get_viewport().get_visible_rect().size),"actions":C.pack(InputMap.get_actions().filter(func(action):return not action.begins_with("ui_"))),"builtins":C.pack(InputMap.get_actions().filter(func(action):return action.begins_with("ui_")))}
 		"input": return _input_event(a)
 	return C.error("UNKNOWN_GAME_OPERATION",op)
 

@@ -101,7 +101,7 @@ static func tree(root: Node, args: Dictionary) -> Dictionary:
 static func inspect(target, args: Dictionary) -> Dictionary:
 	if not target: return error("NOT_FOUND")
 	for field in args.get("resource_chain",[]):
-		if not field is String or private_name(field) or not field in target or not target.get(field) is Resource:
+		if not field is String or private_name(field) or field == "script" or not field in target or not target.get(field) is Resource or target.get(field) is Script:
 			return error("NOT_A_RESOURCE", str(field))
 		target = target.get(field)
 	var items = []

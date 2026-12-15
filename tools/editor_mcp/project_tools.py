@@ -5,11 +5,15 @@ from mcp import types as t
 from pydantic import Field
 
 
+Offset = Annotated[int, Field(ge=0)]
+Limit = Annotated[int, Field(ge=1,le=300)]
+
+
 def register(server, call):
     @server.tool()
     async def files(action: Literal["list","search","rescan","reimport"] = "list", query: str = "",
-                    base: str = "res://", paths: list[str] = [], offset: int = 0, limit: int = 80,
-                    file_offset: int = 0) -> t.CallToolResult:
+                    base: str = "res://", paths: list[str] = [], offset: Offset = 0, limit: Limit = 80,
+                    file_offset: Offset = 0) -> t.CallToolResult:
         """Browse EditorFileSystem by path/type, search project source text by substring, rescan, or reimport existing paths. Search pages use next_offset; after a chunk, use next_file_offset with offset=0."""
         return await call("files",locals(), timeout=60)
 
@@ -24,16 +28,16 @@ def register(server, call):
         return await call("dependencies",locals())
 
     @server.tool()
-    async def source(action: Literal["tabs","read","open","validate","write"], path: str = "",
-                     text: str = "", expected_sha256: str = "",
+    async def source(action: Literal["tabs","read","open","validate","write","replace","close_clean","breakpoint"], path: str = "",
+                     text: str = "", expected_sha256: str = "", match_text: str = "", enabled: bool | None = None,
                      line: Annotated[int, Field(ge=1)] = 1,
                      count: Annotated[int, Field(ge=1,le=500)] = 120) -> t.CallToolResult:
-        """Active CodeEdit buffer, disk source, jump to a line, check .gd/.cager, or explicitly write trusted game source. No shell/eval. Existing files require a hash from read and closed tabs. GDScript/Cager/shader/native source; no native build. Check logs after import."""
+        """Active CodeEdit buffer, disk source, jump to a line, check .gd/.cager, or explicitly write trusted game source. No shell/eval. Existing files require a hash from read and closed tabs. replace changes just one match_text to text. close_clean closes only a matching active saved tab with its hash. breakpoint uses active file, 1-based line and enabled. GDScript/Cager/shader/native source; no native build. Check logs after import."""
         return await call("source",locals())
 
     @server.tool()
     async def settings(action: Literal["list","set"] = "list", query: str = "", key: str = "",
-                       value: Any = None, offset: int = 0, limit: int = 80,
+                       value: Any = None, offset: Offset = 0, limit: Limit = 80,
                        expected_sha256: str = "", confirm: bool = False) -> t.CallToolResult:
         """Browse game/RT/physics/display/InputMap settings. To set one, read settings first and confirm saving the WHOLE project config with its SHA. Some changes take effect after restart."""
         return await call("settings",locals())

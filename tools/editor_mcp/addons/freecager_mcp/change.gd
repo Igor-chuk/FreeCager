@@ -79,6 +79,7 @@ func _operation(op:Dictionary):
 	if not path is String: return C.error("INVALID_PATH")
 	var n = C.node(root,path)
 	if not n: return C.error("NODE_NOT_FOUND",path)
+	if n.get_script() and n.get_script().is_tool(): return C.error("TOOL_NODE","Edit tool-script nodes manually")
 	if n != root and n.owner != root: return C.error("INSTANCE_CHILD","Edit the source scene instead")
 	if kind in ["add","instance","copy","rename"]:
 		var title = op.get("name","")
@@ -142,7 +143,7 @@ func _operation(op:Dictionary):
 		if parent == n.get_parent():
 			record(parent.move_child.bind(n,int(index)),parent.move_child.bind(n,n.get_index()))
 		else:
-			if parent.has_node(n.name): return C.error("NAME_CONFLICT")
+			if parent.has_node(NodePath(str(n.name))): return C.error("NAME_CONFLICT")
 			var members = _owned_descendants(n)
 			record(_move.bind(n,parent,int(index),members),_move.bind(n,n.get_parent(),n.get_index(),members))
 	elif kind in ["group","ungroup"]:
