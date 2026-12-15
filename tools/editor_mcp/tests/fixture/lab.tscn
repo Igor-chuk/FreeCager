@@ -1,0 +1,6 @@
+[gd_scene format=3]
+
+[node name="Lab" type="Node2D"]
+
+[node name="Welcome" type="Label" parent="."]
+text = "FreeCager MCP test project"

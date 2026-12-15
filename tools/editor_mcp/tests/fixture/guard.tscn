@@ -1,0 +1,34 @@
+[gd_scene load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://guard.gd" id="1"]
+
+[node name="Guard" type="Control"]
+script = ExtResource("1")
+[node name="Harbor" type="Node2D" parent="."]
+[node name="East" type="Marker2D" parent="Harbor"]
+[node name="West" type="Marker2D" parent="Harbor"]
+[node name="Beacon" type="Marker2D" parent="Harbor"]
+
+[node name="Tabs" type="TabContainer" parent="."]
+offset_right = 400.0
+offset_bottom = 240.0
+current_tab = 1
+
+[node name="Sailings" type="Control" parent="Tabs"]
+visible = false
+metadata/_tab_index = 0
+
+[node name="Freight" type="Control" parent="Tabs"]
+metadata/_tab_index = 1
+
+[node name="Dropdown" type="OptionButton" parent="."]
+item_count = 3
+popup/item_0/text = "North"
+popup/item_1/text = "South"
+popup/item_2/text = "East"
+selected = 2
+
+[node name="Manifest" type="ItemList" parent="."]
+item_count = 2
+item_0/text = "Crate A"
+item_1/text = "Crate B"

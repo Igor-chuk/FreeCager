@@ -6,7 +6,7 @@
 
 [English](README.md) · [Русский](README.ru.md)
 
-[Quick start](#quick-start) · [Capabilities](#capabilities) · [Build and export](#build-and-export) · [Current limits](#current-limits) · [License](#license-and-provenance)
+[Quick start](#quick-start) · [Editor MCP](tools/editor_mcp/README.md) · [Capabilities](#capabilities) · [Build and export](#build-and-export) · [Current limits](#current-limits) · [License](#license-and-provenance)
 
 <strong>Source edition</strong> · Linux x86_64 verified · Godot-based · MIT engine core
 

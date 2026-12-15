@@ -1,0 +1,9 @@
+__pycache__/
+.venv/
+.ruff_cache/
+evidence/
+*.pyc
+tests/fixture/.godot/
+tests/fixture/addons/
+tests/fixture/*.import
+tests/fixture/*.uid
