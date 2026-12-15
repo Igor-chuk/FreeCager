@@ -1,12 +1,12 @@
 """Local request channel for the editor and its debug instance. No network listener."""
+
 from __future__ import annotations
 
 import asyncio
 import json
-import os
-from pathlib import Path
 import secrets
 import time
+from pathlib import Path
 
 from mcp import types as t
 
@@ -44,8 +44,11 @@ class Project:
             try:
                 box = self.channel(target)
                 if not (box / "session").is_file():
-                    hint = ("Enable FreeCager MCP in Project Settings → Plugins and check --project."
-                            if target == "editor" else "Start a debug play session from the MCP editor; wait for its probe.")
+                    hint = (
+                        "Enable FreeCager MCP in Project Settings → Plugins and check --project."
+                        if target == "editor"
+                        else "Start a debug play session from the MCP editor; wait for its probe."
+                    )
                     return result({"error": "OFFLINE", "target": target, "hint": hint})
                 session = self.request_path(box / "session")
                 if time.time() - session["updated"] > 10:
@@ -54,8 +57,11 @@ class Project:
                 reply = box / (key + ".out")
                 temp = box / (key + ".tmp")
                 request = box / (key + ".in")
-                payload = json.dumps(dict(session=session["session"], expires=time.time() + timeout,
-                                          op=operation, args=arguments), ensure_ascii=False, allow_nan=False)
+                payload = json.dumps(
+                    dict(session=session["session"], expires=time.time() + timeout, op=operation, args=arguments),
+                    ensure_ascii=False,
+                    allow_nan=False,
+                )
                 if len(payload.encode()) > 1_000_000:
                     return result({"error": "REQUEST_TOO_LARGE", "hint": "Split this operation into smaller units."})
                 with temp.open("x", encoding="utf-8") as file:
@@ -66,12 +72,18 @@ class Project:
                     while time.monotonic() < deadline:
                         if reply.is_file():
                             return result(self.request_path(reply))
-                        await asyncio.sleep(.035)
-                    return result({"error": "TIMEOUT", "operation": operation,
-                                   "hint": "Inspect status before retrying; an in-flight command may have completed."})
+                        await asyncio.sleep(0.035)
+                    return result({
+                        "error": "TIMEOUT",
+                        "operation": operation,
+                        "hint": "Inspect status before retrying; an in-flight command may have completed.",
+                    })
                 finally:
                     request.unlink(missing_ok=True)
                     reply.unlink(missing_ok=True)
             except (OSError, KeyError, ValueError, TypeError) as exc:
-                return result({"error": "BRIDGE_UNAVAILABLE", "detail": str(exc),
-                               "hint": "Check the project, editor, MCP toolbar and debug session."})
+                return result({
+                    "error": "BRIDGE_UNAVAILABLE",
+                    "detail": str(exc),
+                    "hint": "Check the project, editor, MCP toolbar and debug session.",
+                })

@@ -12,6 +12,7 @@ var callback: Callable
 var busy := false
 var launch_id := ""
 
+
 func start(target: String, dispatch: Callable) -> bool:
 	var path := "res://"
 	for segment in [".godot", "freecager_mcp", target]:
@@ -27,11 +28,16 @@ func start(target: String, dispatch: Callable) -> bool:
 	callback = dispatch
 	session = Crypto.new().generate_random_bytes(16).hex_encode()
 	var old = read(folder + "/session")
-	if old and old.get("launch","") == launch_id and Time.get_unix_time_from_system() - old.get("updated", 0) < 10:
+	if (
+		old
+		and old.get("launch", "") == launch_id
+		and Time.get_unix_time_from_system() - old.get("updated", 0) < 10
+	):
 		folder = ""
 		return false
 	beat()
 	return true
+
 
 static func read(path: String) -> Dictionary:
 	if not FileAccess.file_exists(path):
@@ -45,6 +51,7 @@ static func read(path: String) -> Dictionary:
 	var value = JSON.parse_string(file.get_as_text())
 	return value if value is Dictionary else {}
 
+
 func send(name: String, value: Dictionary) -> void:
 	var tmp = folder.path_join(Crypto.new().generate_random_bytes(16).hex_encode() + ".part")
 	var file = FileAccess.open(tmp, FileAccess.WRITE)
@@ -57,9 +64,11 @@ func send(name: String, value: Dictionary) -> void:
 	file.close()
 	DirAccess.rename_absolute(tmp, folder.path_join(name))
 
+
 func beat() -> void:
 	last_beat = Time.get_unix_time_from_system()
 	send("session", {"session": session, "updated": last_beat, "launch": launch_id})
+
 
 func tick() -> void:
 	if busy or folder == "" or Time.get_ticks_msec() - last_poll < 24:
@@ -71,7 +80,11 @@ func tick() -> void:
 			return
 		beat()
 	for filename in DirAccess.get_files_at(folder):
-		if not filename.ends_with(".in") or filename.length() != 35 or not filename.left(32).is_valid_hex_number():
+		if (
+			not filename.ends_with(".in")
+			or filename.length() != 35
+			or not filename.left(32).is_valid_hex_number()
+		):
 			continue
 		var request = read(folder.path_join(filename))
 		DirAccess.remove_absolute(folder.path_join(filename))
@@ -81,8 +94,12 @@ func tick() -> void:
 			busy = true
 			var response = callback.call(request.op, request.args)
 			busy = false
-			send(filename.left(32) + ".out", response if response is Dictionary else {"error": "INTERNAL_ERROR"})
+			send(
+				filename.left(32) + ".out",
+				response if response is Dictionary else {"error": "INTERNAL_ERROR"}
+			)
 		break
+
 
 func stop() -> void:
 	if folder != "" and read(folder + "/session").get("session") == session:
