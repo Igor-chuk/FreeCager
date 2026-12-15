@@ -184,7 +184,7 @@ async def exercise(session, project, phase):
         assert (await invoke("forge_inspect"))["polygons"] == 6
         desktop.inputs("Control_L+Shift_L+z")
         assert (await invoke("forge_inspect"))["polygons"] == 10
-        desktop.inputs("2", (616, 486), "i")
+        desktop.inputs("2", (716, 542), "i")
         await invoke("history", action="undo", fail="HISTORY_CHANGED")
     else:
         await invoke(
@@ -196,6 +196,9 @@ async def exercise(session, project, phase):
         )
     final = await invoke("forge_inspect", part="Box1", limit=4)
     assert final["polygons"] == 14 and final["geometry"]["next_offset"] == 4, final
+    panel = await invoke("forge_inspect", part="Box1")
+    assert panel["geometry"]["faces"][4]["indices"] == [12, 13, 14, 15], panel
+    (out / "panel.json").write_text(json.dumps(panel["geometry"], indent=2))
     await invoke("capture", view="editor", width=1500, shot="03-human-resumed")
     await invoke("forge_view", **stamp(final), part="Box1", edge=[0, 2], fail="FORGE_INVALID")
     await invoke("forge_view", **stamp(final), part="Box1", vertex=4)
