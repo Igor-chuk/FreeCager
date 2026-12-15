@@ -28,6 +28,14 @@ bool same_target(uvec4 a,uvec4 b,float ratio) {
  float ta=uintBitsToFloat(a.y),tb=uintBitsToFloat(b.y);
  return abs(ta-tb)<.08+ratio*max(ta,tb);
 }
+// For ordinary diffuse path receivers target.w additionally stores gamma-encoded
+// albedo RGB. This lets the spatial passes average irradiance, not wood grain.
+vec3 bounce_albedo(PixelSample p){
+ if((p.target.w>>24)==0u)return vec3(1);
+ vec3 a=unpackUnorm4x8(p.target.w).rgb;
+ return max(a*a,vec3(.001));
+}
+vec3 unpack_bounce(uvec2 a){return vec3(unpackHalf2x16(a.x),unpackHalf2x16(a.y).x);}
 """
 const CAMERA_BLOCK := """
 mat4 inv; mat4 pv; mat4 previous; mat4 view;
@@ -71,8 +79,20 @@ bool best_anchor(vec2 pos,float z,vec3 n,out ivec2 ref_xy,out PixelSample ref){
 }
 """
 
-const RAYGEN := HDR+SURFACE_HISTORY+"""
+# Native and portable GPU tracing share the complete integrator. Only intersection
+# and launch coordinates differ; material, direct lighting, mirror rays, water,
+# indirect sampling, temporal reconstruction and subpixel AA use identical source.
+const TRACE_BODY := SURFACE_HISTORY+"""
+#ifdef CAGE_NATIVE
 layout(set=0,binding=0) uniform accelerationStructureEXT scene;
+#define CAGE_PIXEL gl_LaunchIDEXT.xy
+#define CAGE_DIMS gl_LaunchSizeEXT.xy
+#else
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0,std430) readonly buffer BVH { uvec4 data[]; } tree;
+#define CAGE_PIXEL gl_GlobalInvocationID.xy
+#define CAGE_DIMS uvec2(sz.flags.y!=0 ? sz.dst : sz.src)
+#endif
 layout(set=0,binding=1,std430) readonly buffer Faces { vec4 albedo[]; } face;
 layout(set=0,binding=2,std430) readonly buffer Frames { vec4 normal[]; } geom;
 layout(set=0,binding=3,std140) uniform Camera {"""+CAMERA_BLOCK+"""} cam;
@@ -82,15 +102,123 @@ layout(set=0,binding=6,std430) readonly buffer Previous { PixelSample samples[];
 layout(set=0,binding=7,std140) uniform Dispatch{ivec2 src;ivec2 dst;ivec4 flags;} sz;
 layout(set=0,binding=8,std430) readonly buffer CoverageMask {uvec2 data[];} coverage_mask;
 layout(set=0,binding=9,std430) writeonly buffer EdgeCoverage {uvec4 data[];} edge;
+#ifdef CAGE_NATIVE
 layout(location=0) rayPayloadEXT vec4 info;
+void scene_query(vec3 o,vec3 d,float tmin,float tmax,bool is_shadow,bool filtered,uint mask) {
+ uint flags=(is_shadow?gl_RayFlagsTerminateOnFirstHitEXT:0u)|(filtered?gl_RayFlagsNoOpaqueEXT:gl_RayFlagsOpaqueEXT);
+ info=is_shadow?vec4(-2.,-1.,float(mask),-1.):vec4(-1.);
+ traceRayEXT(scene,flags,255,0,0,0,o,tmin,d,tmax,0);
+}
+#else
+vec4 info;
+// Stackless, preorder BVH as in the standalone Arc compute prototype.
+// The CPU packs only when scene generation changes. No CPU ray test/readback.
+bool cage_box(vec3 lo,vec3 hi,vec3 o,vec3 d,float tmin,float tmax) {
+ for(int k=0;k<3;++k) {
+  if(d[k]==0.) { if(o[k]<lo[k]||o[k]>hi[k])return false; }
+  else {
+   float ta=(lo[k]-o[k])/d[k],tb=(hi[k]-o[k])/d[k];
+   float a=min(ta,tb),b=max(ta,tb);
+   // Expand only broad-phase rounding. Avoid inf-inf for subnormal directions.
+   tmin=max(tmin,a-abs(clamp(a,-1e30,1e30))*4e-7);
+   tmax=min(tmax,b+abs(clamp(b,-1e30,1e30))*4e-7);
+  }
+  if(tmin>tmax)return false;
+ }
+ return true;
+}
+// Compute finite reciprocal direction once per ray, not once per bound.
+// Keep the original scalar path for parallel/subnormal directions. The pad
+// remains conservative (including reciprocal rounding) before triangle tests.
+bool cage_box_finite(vec3 lo,vec3 hi,vec3 o,vec3 inv_d,float tmin,float tmax) {
+ vec3 ta=(lo-o)*inv_d,tb=(hi-o)*inv_d;
+ if(any(isnan(ta))||any(isnan(tb)))return true;
+ vec3 a=min(ta,tb),b=max(ta,tb);
+ a-=abs(clamp(a,vec3(-1e30),vec3(1e30)))*5e-7;
+ b+=abs(clamp(b,vec3(-1e30),vec3(1e30)))*5e-7;
+ return max(tmin,max(a.x,max(a.y,a.z)))<=min(tmax,min(b.x,min(b.y,b.z)));
+}
+bool cage_triangle(vec3 a,vec3 b,vec3 c,vec3 d,float tmin,float tmax,out vec3 hit) {
+ int z=0;if(abs(d.y)>abs(d.x))z=1;if(abs(d.z)>abs(d[z]))z=2;
+ int x=(z+1)%3,y=(x+1)%3;if(d[z]<0.){int tmp=x;x=y;y=tmp;}
+ vec2 sh=vec2(d[x],d[y])/d[z];
+ vec2 aa=vec2(a[x],a[y])-sh*a[z],bb=vec2(b[x],b[y])-sh*b[z],cc=vec2(c[x],c[y])-sh*c[z];
+ vec3 uvw=vec3(bb.x*cc.y-bb.y*cc.x,cc.x*aa.y-cc.y*aa.x,aa.x*bb.y-aa.y*bb.x);
+ if(any(lessThan(uvw,vec3(0))) && any(greaterThan(uvw,vec3(0))))return false;
+ float det=uvw.x+uvw.y+uvw.z;if(det==0.)return false;
+ vec3 bary=uvw/det;float t=dot(bary,vec3(a[z],b[z],c[z]))/d[z];
+ if(!(t>=tmin && t<=tmax))return false;
+ hit=vec3(t,bary.y,bary.z);return true;
+}
+void scene_query(vec3 o,vec3 d,float tmin,float tmax,bool is_shadow,bool filtered,uint mask) {
+ info=vec4(-1.);
+ uvec4 header=tree.data[0];uint i=0u,best_id=0xffffffffu;
+ vec3 inv_d=1./d;
+ bool finite_inv=!any(isinf(inv_d))&&!any(isnan(inv_d));
+ while(i<header.x){
+  uvec4 lo=tree.data[1u+2u*i],hi=tree.data[2u+2u*i];
+  vec3 bmin=uintBitsToFloat(lo.xyz),bmax=uintBitsToFloat(hi.xyz);
+  if(!(finite_inv ? cage_box_finite(bmin,bmax,o,inv_d,tmin,tmax) : cage_box(bmin,bmax,o,d,tmin,tmax))){i=lo.w;continue;}
+  uint count=hi.w>>29u,first=hi.w&0x1fffffffu;
+  for(uint j=0u;j<count;j++){
+   uint k=header.y+3u*(first+j);uvec4 a=tree.data[k];uint id=a.w;
+   if(filtered){
+    int mode=int(geom.normal[id*8u+1u].w);
+    if(is_shadow ? (mode==0||(uint(geom.normal[id*8u].w)&mask)==0u) : mode==3)continue;
+   }
+   vec3 hit;
+   if(cage_triangle(uintBitsToFloat(a.xyz)-o,uintBitsToFloat(tree.data[k+1u].xyz)-o,uintBitsToFloat(tree.data[k+2u].xyz)-o,d,tmin,tmax,hit)
+     && (hit.x<tmax || id<best_id)) {
+    info=vec4(float(id),hit);if(is_shadow)return;
+    tmax=hit.x;best_id=id;
+   }
+  }
+  i++;
+ }
+}
+#endif
 vec3 swatch(int layer,ivec2 p,bool repeat_uv){p=repeat_uv?ivec2((p.x%128+128)%128,(p.y%128+128)%128):clamp(p,ivec2(0),ivec2(127));vec3 c=unpackUnorm4x8(tex.rgba[layer*16384+p.y*128+p.x]).rgb;return mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),greaterThan(c,vec3(.04045)));}
 vec3 pigment(int id,vec2 bary){vec3 rgb=face.albedo[id].rgb;vec4 a=geom.normal[id*8+4],b=geom.normal[id*8+5];int layer=int(b.z);if(layer<0)return rgb;vec2 uv=a.xy*(1.-bary.x-bary.y)+a.zw*bary.x+b.xy*bary.y;vec2 pos=(b.w>.5?fract(uv):clamp(uv,vec2(0),vec2(1)))*128.-.5;ivec2 p=ivec2(floor(pos));vec2 f=fract(pos);bool rep=b.w>.5;return rgb*mix(mix(swatch(layer,p,rep),swatch(layer,p+ivec2(1,0),rep),f.x),mix(swatch(layer,p+ivec2(0,1),rep),swatch(layer,p+ivec2(1),rep),f.x),f.y);}
 
 uint uhash(uint v){v^=v>>16;v*=0x7feb352du;v^=v>>15;v*=0x846ca68bu;return v^(v>>16);}
 float draw(inout uint state){state=uhash(state+0x9e3779b9u);return float(state>>8)*(1./16777216.);}
-vec3 cosine_dir(vec3 n,inout uint rng){float a=draw(rng);float b=draw(rng)*6.28318530718;
+// A stratified cosine lobe, not one unrelated RNG direction per pixel. The
+// glossy Scene RT quadrature is surface-coherent, so a resting image does not
+// sparkle. Diffuse PT changes its scrambled strata across frames for convergence.
+vec3 cosine_lobe(vec3 n,vec2 xi){float a=xi.x;float b=xi.y*6.28318530718;
  vec3 t=normalize(cross(abs(n.z)<.9?vec3(0,0,1):vec3(1,0,0),n));
  return sqrt(a)*(t*cos(b)+cross(n,t)*sin(b))+n*sqrt(1.-a);}
+vec2 path_stratum(uint j,uint count,uint scramble,int bounce){
+ uint st=uhash(scramble+uint(bounce)*0x9e3779b9u);vec2 shift=vec2(draw(st),draw(st));
+ return fract(vec2((float(j)+.5)/float(count),float(bitfieldReverse(j))*2.3283064365386963e-10)+shift);
+}
+// Stratify across both one pixel and neighboring pixels. A fixed sequence in
+// screen space avoids static-camera sparkle; front-surface-aware composition
+// gathers adjacent complementary strata only on the same rough receiver.
+vec2 glossy_stratum(ivec2 px,uint j,uint count){
+ uint k=uint((px.x&1)+2*(px.y&1));uint index=j+count*k;
+ return vec2((float(j)+(.5+float(k))*.25)/float(count),
+             fract(float(bitfieldReverse(index))*2.3283064365386963e-10+.25*float(k)+.1027));
+}
+// Isotropic GGX visible-normal sampling. The old linear blend with a cosine
+// direction made even broad dielectrics reproduce crisp copies of the scene.
+// Return the bounded Smith G2/G1 throughput for a sampled visible normal.
+vec3 glossy_direction(vec3 n,vec3 v,float rough,vec2 xi,out float vh,out float visibility) {
+ vec3 t=normalize(cross(abs(n.z)<.9?vec3(0,0,1):vec3(1,0,0),n));
+ vec3 b=cross(n,t);mat3 basis=mat3(t,b,n);vec3 ve=transpose(basis)*v;
+ float alpha=max(.001,rough*rough);
+ vec3 h=normalize(vec3(ve.xy*alpha,max(ve.z,.0001)));
+ vec3 t1=h.z<.99999?normalize(vec3(-h.y,h.x,0)):vec3(1,0,0),t2=cross(h,t1);
+ vec2 p=sqrt(xi.x)*vec2(cos(6.28318530718*xi.y),sin(6.28318530718*xi.y));
+ p.y=mix(sqrt(max(0.,1.-p.x*p.x)),p.y,.5+.5*h.z);
+ h=p.x*t1+p.y*t2+sqrt(max(0.,1.-dot(p,p)))*h;
+ vec3 m=basis*normalize(vec3(alpha*h.xy,max(h.z,0.)));
+ vec3 l=reflect(-v,m);vh=clamp(dot(v,m),0.,1.);
+ float nv=max(dot(n,v),.0001),nl=max(dot(n,l),0.),a2=alpha*alpha;
+ float v1=sqrt(a2+(1.-a2)*nv*nv)/nv;
+ visibility=nl<=0.?0.:(1.+v1)/(v1+sqrt(a2+(1.-a2)*nl*nl)/max(nl,.00001));
+ return l;
+}
 vec3 world(vec2 uv,float z){vec4 p=cam.inv*vec4(uv*2.-1.,z,1.);return p.xyz/p.w;}
 // Separate analytic water intersections: ripples do not rebuild TLAS or reset the whole scene's accumulation.
 float wave(vec2 p,vec4 config,float phase,out vec2 grad){
@@ -128,7 +256,7 @@ void reuse_indirect(vec3 point,vec3 n,uint primary,uvec4 target,vec3 direct,inou
  if(old_clip.w<=0.)return;
  vec3 old_ndc=old_clip.xyz/old_clip.w;
  if(any(greaterThan(abs(old_ndc.xy),vec2(1.))) || old_ndc.z<=0. || old_ndc.z>1.)return;
- ivec2 dims=ivec2(gl_LaunchSizeEXT.xy);
+ ivec2 dims=ivec2(CAGE_DIMS);
  vec2 p=(old_ndc.xy*.5+.5)*vec2(dims)-.5;
  ivec2 base=ivec2(floor(p));
  vec2 f=fract(p);
@@ -186,9 +314,7 @@ vec3 direct_brdf(vec3 base,vec2 mat,float specular,int styles,vec3 n,vec3 v,vec3
 float shadow_visibility(vec3 origin,vec3 dir,float ray_length,float opacity,uint caster_mask) {
  if(opacity<=.001 || caster_mask==0u)return 1.;
  bool filtered=(int(cam.ambient.w)&1)!=0 || caster_mask!=1048575u;
- uint flags=gl_RayFlagsTerminateOnFirstHitEXT|(filtered?gl_RayFlagsNoOpaqueEXT:gl_RayFlagsOpaqueEXT);
- info=vec4(-2.,-1.,float(caster_mask),-1.);
- traceRayEXT(scene,flags,255,0,0,0,origin,.0005,dir,ray_length,0);
+ scene_query(origin,dir,.0005,ray_length,true,filtered,caster_mask);
  return info.x<0.?1.:1.-opacity;
 }
 
@@ -201,20 +327,25 @@ struct Traced {
  uvec4 target;
  vec3 direct;
  vec3 indirect;
+ bool sampled;
 };
-Traced trace_sample(vec2 uv,vec2 dims,uint rng,bool direct_only){
+vec4 cached_primary_hit; // per invocation, shared by every secondary stratum
+Traced trace_sample(vec2 uv,vec2 dims,uint seed,uint j,uint spp,bool direct_only){
+ uint rng=uhash(seed+j);bool sampled=false;uint demodulator=0u;
  vec3 o=world(uv,1.0),farP=world(uv,.00001),d=normalize(farP-o);
  float depth=-1.,eps=.0005,far_t=distance(farP,o);
  vec2 slope=vec2(0);
  uint primary=0u;
  vec3 first_point=vec3(0),first_normal=vec3(0,0,1);
  uvec4 target=uvec4(0);
- bool first_reflect=false,deterministic=true;
+ bool first_reflect=false,deterministic=true,delta_primary=false,rough_target=false;
  vec3 direct=vec3(0),indirect=vec3(0),wt=vec3(1);
  for(int b=0;b<3;b++){
-  info=vec4(-1.);
-  uint visibility_flags=(int(cam.ambient.w)&2)!=0?gl_RayFlagsNoOpaqueEXT:gl_RayFlagsOpaqueEXT;
-  traceRayEXT(scene,visibility_flags,255,0,0,0,o,eps,d,far_t,0);
+  if(b==0 && j>0u)info=cached_primary_hit;
+  else {
+   scene_query(o,d,eps,far_t,false,(int(cam.ambient.w)&2)!=0,0u);
+   if(b==0)cached_primary_hit=info;
+  }
   int id=int(info.x);
   if(b==0 && cam.ground.w>.5){
    float t=id<0?far_t:info.y;int best=-1;vec3 wn=vec3(0,1,0);
@@ -229,9 +360,15 @@ Traced trace_sample(vec2 uv,vec2 dims,uint rng,bool direct_only){
     d=reflect(d,wn);o=hit+wn*eps;far_t=cam.limits.y;first_reflect=true;continue;
    }
   }
-  if(b==1 && first_reflect)target=uvec4(id<0?0u:surface_key(id),floatBitsToUint(max(info.y,0.)),1u,0u);
+  if(b==1 && first_reflect){
+   // A changing sampled rough-reflection target is not a disocclusion of the
+   // receiver. Temporal/spatial reuse belongs to its integrated lobe.
+   target=rough_target?uvec4(0u,0u,2u,uint(delta_primary)):uvec4(id<0?0u:surface_key(id),floatBitsToUint(max(info.y,0.)),1u,uint(delta_primary));
+  }
   if(id<0){
-   if(b>0)accumulate_flux(wt*mix(cam.ground.rgb,cam.sky.rgb,clamp(.5+d.y*.5,0.,1.)),deterministic,direct,indirect);
+   if(b>0 && !delta_primary)accumulate_flux(wt*mix(cam.ground.rgb,cam.sky.rgb,clamp(.5+d.y*.5,0.,1.)),deterministic,direct,indirect);
+   // Ordinary primary pixels already contain raster environment/IBL. A miss
+   // must preserve that existing lighting, not add the sky a second time.
    break;
   }
   bool mirror=face.albedo[id].a>.5;
@@ -244,25 +381,47 @@ Traced trace_sample(vec2 uv,vec2 dims,uint rng,bool direct_only){
   if(b==0){
    vec4 p=cam.pv*vec4(hit,1.);depth=p.z/p.w;primary=surface_key(id);
    slope=depth_gradient(gn,hit,vec2(dims));first_point=hit;first_normal=n;
+   delta_primary=cam.limits.x>=0. && !mirror;
+   target.w=uint(delta_primary);
   }
   o=hit+gn*eps;far_t=cam.limits.y;
-  accumulate_flux(wt*geom.normal[id*8+6].rgb*cam.sunColor.w,deterministic,direct,indirect);
+  if(b!=0 || !delta_primary)accumulate_flux(wt*geom.normal[id*8+6].rgb*cam.sunColor.w,deterministic,direct,indirect);
   if(mirror){if(b==0)first_reflect=true;if(cam.limits.z==2. && b>0){direct+=wt*cam.sky.rgb;break;}d=reflect(d,n);continue;}
   vec3 base=pigment(id,info.zw);
   vec2 material=clamp(geom.normal[id*8+7].rg,vec2(0),vec2(1));
   float diffuse=1.-material.y;
+  if(b==0 && delta_primary && cam.limits.z<.5 && (material.y<.001 || material.x>=.18)){
+   // Both secondary lobes of this integrator are tinted by the primary base.
+   // Rough conductors keep a narrower footprint than diffuse receivers so thin
+   // glossy reflected features are not blurred into a diffuse patch. Sharp
+   // conductors retain the conservative native resolver.
+   float tag=material.y<.001?1.:(material.x<.42?253./255.:254./255.);
+   demodulator=packUnorm4x8(vec4(sqrt(clamp(base,vec3(0),vec3(1))),tag));
+  }
   // Direct light is deterministic. Use the authored light's shape, spectrum,
   // shadow opacity and layer masks; do not make an unshadowed fill cast shadows.
   vec3 lit=vec3(0);
   uint receiver=uint(geom.normal[id*8].w);
   float specular=geom.normal[id*8+2].w;
   int styles=int(geom.normal[id*8+3].w);
-  if(b==0 || (b==1 && first_reflect))lit+=base*diffuse*cam.ambient.rgb;
+  bool primary_raster=b==0 && delta_primary;
+  if((b==0 && !primary_raster) || (b==1 && first_reflect))lit+=base*diffuse*cam.ambient.rgb;
   if(dot(n,cam.sun.xyz)>.00001 && cam.sun.w!=0. && (receiver&uint(cam.sun_policy.y))!=0u){
-   float shadow=shadow_visibility(o,cam.sun.xyz,far_t,cam.sun_policy.x,uint(cam.sun_policy.z));
-   lit+=shadow*cam.sun.w*cam.sunColor.rgb*direct_brdf(base,material,specular,styles,n,-d,cam.sun.xyz,cam.sun_policy.w);
+   // Do not apply a second shadow on top of a raster shadow. Inside its
+   // cascades keep the authored Forward+ directional light, including contact
+   // filtering and penumbra; outside apply only the missing visibility delta.
+   float eye_z=-(cam.view*vec4(hit,1.)).z;
+   if(!primary_raster || (cam.limits.x>0. && eye_z>cam.limits.x)){
+    float shadow=shadow_visibility(o,cam.sun.xyz,far_t,cam.sun_policy.x,uint(cam.sun_policy.z));
+    float extension=smoothstep(cam.limits.x,cam.limits.x+max(.5,cam.limits.x*.05),eye_z);
+    float change=primary_raster?(shadow-1.)*extension:shadow;
+    lit+=change*cam.sun.w*cam.sunColor.rgb*direct_brdf(base,material,specular,styles,n,-d,cam.sun.xyz,cam.sun_policy.w);
+   }
   }
-  for(int li=0;li<int(cam.limits.w);li++){
+  // The native material, lightmap, probes, local lights, and local shadow
+  // maps are already in the primary camera color (not in this truncated
+  // secondary-hit light list). Never rebuild primary light from this table.
+  for(int li=0;!primary_raster && li<int(cam.limits.w);li++){
    vec4 lp=cam.lamps[li*5],lc=cam.lamps[li*5+1],axis=cam.lamps[li*5+2],rules=cam.lamps[li*5+3],lod=cam.lamps[li*5+4];
    if((receiver&uint(rules.z))==0u)continue;
    vec3 to=lp.xyz-hit;float r=length(to);if(r>=lp.w||r<.0001)continue;
@@ -289,24 +448,33 @@ Traced trace_sample(vec2 uv,vec2 dims,uint rng,bool direct_only){
   // reflection from authored PBR surfaces. Do not silently run the diffuse path tracer.
   if(cam.limits.z==2.) {
    if(b>0 || cam.ground.w<.5)break;
+   if(((styles>>2)&3)==2)break; // BaseMaterial3D.SPECULAR_DISABLED
    vec3 f0=mix(vec3(.16*specular*specular),base,material.y);
-   vec3 F=f0+(vec3(1.)-f0)*fifth(1.-clamp(dot(n,-d),0.,1.));
-   float weight=1.-material.x*material.x;
-   wt*=F*weight*weight;
-   if(max(wt.x,max(wt.y,wt.z))<.003)break;
-   first_reflect=true;d=reflect(d,n);
-   if(material.x>.04){d=normalize(mix(d,cosine_dir(n,rng),material.x*material.x));deterministic=false;}
+   vec3 view_dir=-d;
+   float vh=clamp(dot(view_dir,n),0.,1.),visibility=1.;
+   first_reflect=true;
+   if(material.x>.04){
+    rough_target=true;target=uvec4(0u,0u,2u,uint(delta_primary));
+    if(direct_only)break;
+    sampled=true;deterministic=false;
+    d=glossy_direction(n,view_dir,material.x,glossy_stratum(ivec2(uv*dims),j,spp),vh,visibility);
+   } else d=reflect(d,n);
+   float f90=clamp(dot(f0,vec3(16.5)),material.y,1.);
+   wt*=visibility*(f0+(vec3(f90)-f0)*fifth(1.-vh));
+   if(max(wt.x,max(wt.y,wt.z))<.0005)break;
    continue;
   }
   if(b>=2 || direct_only)break;
   wt*=base;
+  if(material.y>.001 && material.y<.9999)sampled=true;
   if(material.y>=.9999 || (material.y>.001 && draw(rng)<material.y)){
    vec3 spec=reflect(d,n);
    if(material.x<=.002){d=spec;deterministic=deterministic&&(material.y>=.9999);}
-   else{d=normalize(mix(spec,cosine_dir(n,rng),material.x*material.x));deterministic=false;}
-  }else{d=cosine_dir(n,rng);deterministic=false;}
+   else{sampled=true;d=normalize(mix(spec,cosine_lobe(n,path_stratum(j,spp,seed,b)),material.x*material.x));deterministic=false;}
+  }else{sampled=true;d=cosine_lobe(n,path_stratum(j,spp,seed,b));deterministic=false;}
  }
- return Traced(depth,slope,primary,first_point,first_normal,target,direct,indirect);
+ if(demodulator!=0u)target.w=demodulator;
+ return Traced(depth,slope,primary,first_point,first_normal,target,direct,indirect,sampled);
 }
 // Fixed, symmetric rotated-grid strata. All samples belong to the current
 // output pixel and frame, including when a reflection target is moving.
@@ -376,7 +544,8 @@ void refine_pixel(ivec2 px) {
  int kept=0,center_indirect=0;
  for(int j=0;j<count;j++){
   vec2 offset=EDGE_TAPS[j],uv=(vec2(px)+.5+offset)/vec2(sz.dst);
-  Traced t=trace_sample(uv,vec2(sz.dst),0u,true);
+  Traced t=trace_sample(uv,vec2(sz.dst),0u,0u,1u,true);
+  if((t.target.w==0u)!=(ref.target.w==0u))continue;
   if(!subpixel_visibly_supported(t,px,offset,ref,mask))continue;
   kept++;
   direct+=t.direct;
@@ -393,10 +562,23 @@ void refine_pixel(ivec2 px) {
   packHalf2x16(other_indirect.rg),packHalf2x16(vec2(other_indirect.b,float(kept)*inv)));
 }
 void main() {
- if(sz.flags.y!=0){refine_pixel(ivec2(gl_LaunchIDEXT.xy));return;}
- uvec2 px=gl_LaunchIDEXT.xy,dims=gl_LaunchSizeEXT.xy;uint i=px.y*dims.x+px.x;
+ uvec2 px=CAGE_PIXEL,dims=CAGE_DIMS;
+ if(any(greaterThanEqual(px,dims)))return;
+ if(sz.flags.y!=0){refine_pixel(ivec2(px));return;}
+ uint i=px.y*dims.x+px.x;
  uint rng=uhash(i+2593u+uint(cam.temporal.y)*8581u);
- Traced t=trace_sample((vec2(px)+.5)/vec2(dims),vec2(dims),rng,false);
+ vec2 uv=(vec2(px)+.5)/vec2(dims);
+ uint spp=uint(clamp(sz.flags.w,1,16));
+ Traced t=trace_sample(uv,vec2(dims),rng,0u,spp,false);
+ if(t.sampled && spp>1u){
+  vec3 dsum=t.direct,isum=t.indirect;
+  for(uint j=1u;j<spp;j++){
+   Traced tap=trace_sample(uv,vec2(dims),rng,j,spp,false);
+   dsum+=tap.direct;isum+=tap.indirect;
+  }
+  t.direct=dsum/float(spp);t.indirect=isum/float(spp);
+ }
+
  float count=1.;
  if(t.primary>0u)reuse_indirect(t.first_point,t.first_normal,t.primary,t.target,t.direct,t.indirect,count);
  t.direct=clamp(t.direct,vec3(-60000),vec3(60000));
@@ -405,6 +587,8 @@ void main() {
   uvec4(packHalf2x16(t.direct.rg),packHalf2x16(vec2(t.direct.b,count)),packHalf2x16(t.indirect.rg),packHalf2x16(vec2(t.indirect.b,0.))),t.target);
 }
 """
+const RAYGEN := HDR+"#define CAGE_NATIVE 1\n"+TRACE_BODY
+const COMPUTE_TRACE := "#version 450\n"+TRACE_BODY
 const MISS := HDR+"layout(location=0) rayPayloadInEXT vec4 info;void main(){info=vec4(-1.);}"
 const HIT := HDR+"layout(location=0) rayPayloadInEXT vec4 info;hitAttributeEXT vec2 bary;void main(){info=vec4(float(gl_PrimitiveID),gl_HitTEXT,bary);}"
 const ANY_HIT := HDR+"""
@@ -460,6 +644,77 @@ void main(){
  coverage_mask.data[i]=uvec2(anchor,floatBitsToUint(z));
 }
 """
+# 4 edge-aware à-trous passes in the trace domain. The unfiltered irradiance
+# history remains unbiased by the reconstruction and never feeds back the blur.
+const DIFFUSE := "#version 450\n"+SURFACE_HISTORY+"""
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0,std430) readonly buffer Current {PixelSample sample_data[];} buf;
+layout(set=0,binding=1,std430) readonly buffer Source {uvec2 flux[];} src;
+layout(set=0,binding=2,std430) writeonly buffer Dest {uvec2 flux[];} dst;
+layout(push_constant,std430) uniform K {ivec2 dims;int step_size;int first;} k;
+bool eligible(PixelSample p){
+ return p.position.z!=0u && ((p.target.w>>24)!=0u || p.target.z==1u);
+}
+vec3 signal_at(int idx,PixelSample p){
+ return k.first!=0?indirect_color(p)/bounce_albedo(p):unpack_bounce(src.flux[idx]);
+}
+void save_flux(int idx,vec3 c,float variance){
+ c=clamp(c,vec3(-60000),vec3(60000));
+ dst.flux[idx]=uvec2(packHalf2x16(c.rg),packHalf2x16(vec2(c.b,clamp(variance,0.,60000.))));
+}
+void main(){
+ ivec2 xy=ivec2(gl_GlobalInvocationID.xy);if(any(greaterThanEqual(xy,k.dims)))return;
+ int idx=xy.y*k.dims.x+xy.x;PixelSample p=buf.sample_data[idx];
+ vec3 center=signal_at(idx,p);
+ uint type=p.target.w>>24;
+ bool beyond_lobe=(type==253u && k.step_size>2) || (type==254u && k.step_size>4);
+ if(!eligible(p) || beyond_lobe){save_flux(idx,center,k.first==0?unpackHalf2x16(src.flux[idx].y).y:0.);return;}
+ vec3 sum=vec3(0),n=decode_normal(p.position.w),peak=vec3(0);
+ float total=0.,second=0.,propagated=0.,z=uintBitsToFloat(p.position.x),py=luma(center),peak_y=0.,peak_w=0.;
+ float pv=k.first==0?unpackHalf2x16(src.flux[idx].y).y:0.;
+ int count=0;
+ for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){
+  ivec2 offset=k.step_size*ivec2(x,y),q=xy+offset;
+  if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,k.dims)))continue;
+  int i=q.y*k.dims.x+q.x;PixelSample a=buf.sample_data[i];
+  if(a.position.z!=p.position.z || !same_target(p.target,a.target,.04) || (p.target.w>>24)!=(a.target.w>>24))continue;
+  float n_dot=dot(n,decode_normal(a.position.w));if(n_dot<.91)continue;
+  float err=abs(plane_depth(a,-vec2(offset))-z);
+  if(err>max(2e-6,.003*z))continue;
+  if(k.step_size>=4){
+   ivec2 middle=xy+offset/2;PixelSample m=buf.sample_data[middle.y*k.dims.x+middle.x];
+   if(m.position.z!=p.position.z || !same_target(p.target,m.target,.05))continue;
+  }
+  vec3 c=signal_at(i,a);float cy=luma(c);
+  float w=(x==0?2.:1.)*(y==0?2.:1.)*pow(max(0.,n_dot),16.);
+  float av=k.first==0?unpackHalf2x16(src.flux[i].y).y:0.;
+  // The initial neighborhood estimates variance BEFORE applying a radiometric
+  // gate. A lone cold sample cannot declare itself an edge and freeze the noise.
+  if(k.first==0){
+   float sigma=.006+.12*max(py,cy)+2.5*sqrt(max(pv,av));
+   w*=exp(-abs(cy-py)/sigma);
+  }
+  // Direct light is an edge guide on a traced mirror, never a filtered signal.
+  if(p.target.z==1u){
+   float da=luma(direct_color(a)),dp=luma(direct_color(p));
+   w*=exp(-abs(da-dp)/(.015+.15*max(da,dp)));
+  }
+  sum+=w*c;total+=w;second+=w*cy*cy;propagated+=w*w*av;count++;
+  if(cy>peak_y){peak_y=cy;peak_w=w;peak=c;}
+ }
+ if(total<.001){save_flux(idx,center,pv);return;}
+ if(k.first!=0 && count>=6 && total-peak_w>1.){
+  float other=luma((sum-peak*peak_w)/(total-peak_w));
+  float bound=.04+5.*other;
+  if(peak_y>bound)sum-=peak*peak_w*(1.-max(.25,bound/peak_y));
+ }
+ vec3 avg=sum/total;float v=max(0.,second/total-luma(avg)*luma(avg));
+ // Retain genuine illumination boundaries at coarser strides; do not broaden
+ // a converged, stable (low variance) indirect shadow edge indiscriminately.
+ float mix_in=k.first!=0?1.:clamp(.65+3.5*sqrt(max(pv,0.))/(.04+py),.65,1.);
+ save_flux(idx,mix(center,avg,mix_in),max(propagated/(total*total),v*.32));
+}
+"""
 const COMPOSE := "#version 450\n"+SURFACE_HISTORY+"""
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0,rgba16f) uniform image2D hdr;
@@ -468,6 +723,7 @@ layout(set=0,binding=2) uniform sampler2D depth;
 layout(set=0,binding=3) uniform sampler2D raster_normal;
 layout(set=0,binding=4,std140) uniform Camera {"""+CAMERA_BLOCK+"""} cam;
 layout(set=0,binding=5,std430) readonly buffer EdgeCoverage {uvec4 data[];} edge;
+layout(set=0,binding=6,std430) readonly buffer ReconstructedBounce {uvec2 flux[];} reconstructed;
 layout(push_constant,std430) uniform Dims{ivec2 src;ivec2 dst;ivec4 flags;} sz;
 """+EDGE_GUIDE+"""
 void main() {
@@ -510,7 +766,8 @@ void main() {
   if(!target_match)continue; // never reuse indirect light across reflected objects
   float pen=abs(luma(lit)-lum)/(.025+.24*max(luma(lit),lum));
   float w=exp(-d2*mix(.31,.77,clamp(confidence/14.,0.,1.))-pen);
-  vec3 gi=indirect_color(p);
+  vec3 gi=(sz.flags.w!=0 && ((p.target.w>>24)!=0u || p.target.z==1u))
+   ?unpack_bounce(reconstructed.flux[sz.flags.w!=0?q.y*sz.src.x+q.x:0])*bounce_albedo(p):indirect_color(p);
   indirect+=w*gi;iw+=w;
   float lum_i=luma(gi);
   if(w>.075){
@@ -536,9 +793,12 @@ void main() {
   vec2 w=unpackHalf2x16(aa.w);
   if(w.y>0.){
    vec2 d=unpackHalf2x16(aa.y);
-   result=vec3(unpackHalf2x16(aa.x),d.x)+vec3(unpackHalf2x16(aa.z),w.x)+d.y*bounce+(1.-w.y)*old.rgb;
+   result=vec3(unpackHalf2x16(aa.x),d.x)+vec3(unpackHalf2x16(aa.z),w.x)+d.y*bounce+(1.-w.y)*(ref.target.w==0u?old.rgb:vec3(0));
   }
  }
+ // Preserve native primary direct lighting at the original pixel resolution.
+ // For regular surfaces the ray pass stores only measured lighting corrections.
+ if(ref.target.w!=0u)result+=old.rgb;
  imageStore(hdr,px,vec4(clamp(result,vec3(0),vec3(65000)),old.a));
 }
 """

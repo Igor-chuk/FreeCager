@@ -1,0 +1,10 @@
+config_version=5
+[application]
+config/name="FreeCager Particle Distribution"
+run/main_scene="res://lab.tscn"
+[display]
+window/size/viewport_width=960
+window/size/viewport_height=540
+[rendering]
+renderer/rendering_method="forward_plus"
+environment/defaults/default_clear_color=Color(0.028, 0.06, 0.095, 1)

@@ -88,6 +88,7 @@ public:
 		EMISSION_SHAPE_POINTS,
 		EMISSION_SHAPE_DIRECTED_POINTS,
 		EMISSION_SHAPE_RING,
+		EMISSION_SHAPE_UNIFORM_SPHERE,
 		EMISSION_SHAPE_MAX
 	};
 
@@ -148,6 +149,8 @@ private:
 			return memcmp(this, &p_key, sizeof(MaterialKey)) < 0;
 		}
 	};
+
+	static_assert(EMISSION_SHAPE_MAX <= (1 << 3), "MaterialKey emission_shape is too narrow.");
 
 	struct ShaderData {
 		RID shader;

@@ -88,7 +88,7 @@ void Particles3DEmissionShapeGizmoPlugin::redraw(EditorNode3DGizmo *p_gizmo) {
 			const Ref<Material> material = get_material("particles_emission_shape_material", p_gizmo);
 			const Ref<Material> handles_material = get_material("handles");
 
-			if (shape == ParticleProcessMaterial::EMISSION_SHAPE_SPHERE || shape == ParticleProcessMaterial::EMISSION_SHAPE_SPHERE_SURFACE) {
+			if (shape == ParticleProcessMaterial::EMISSION_SHAPE_SPHERE || shape == ParticleProcessMaterial::EMISSION_SHAPE_SPHERE_SURFACE || shape == ParticleProcessMaterial::EMISSION_SHAPE_UNIFORM_SPHERE) {
 				const Vector3 offset = mat->get_emission_shape_offset();
 				const Vector3 scale = mat->get_emission_shape_scale();
 
@@ -218,7 +218,7 @@ void Particles3DEmissionShapeGizmoPlugin::redraw(EditorNode3DGizmo *p_gizmo) {
 		const Ref<Material> material = get_material("particles_emission_shape_material", p_gizmo);
 		const Ref<Material> handles_material = get_material("handles");
 
-		if (shape == CPUParticles3D::EMISSION_SHAPE_SPHERE || shape == CPUParticles3D::EMISSION_SHAPE_SPHERE_SURFACE) {
+		if (shape == CPUParticles3D::EMISSION_SHAPE_SPHERE || shape == CPUParticles3D::EMISSION_SHAPE_SPHERE_SURFACE || shape == CPUParticles3D::EMISSION_SHAPE_UNIFORM_SPHERE) {
 			const float r = particles->get_emission_sphere_radius();
 			Vector<Vector3> points;
 			for (int i = 0; i <= 120; i++) {

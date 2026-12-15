@@ -3,7 +3,10 @@ extends CompositorEffect
 # No viewport color/depth readback, local RD, submit() or sync() in the frame path.
 const S = preload("shaders.gd")
 const MAX_WALKERS := 16384
-const MAX_PIXELS := 2100000
+# Bound work as for the path pass; storage is sized to the actual receiver.
+const MAX_PIXELS := 8388608
+const LIGHT_BYTES := 1216
+var _last_light_params:=PackedFloat32Array()
 var _lock := Mutex.new()
 var _state := {}
 var _status := {"backend":"off","reason":"not_configured","receiver":0,"ssr":0,"miss":0,"traced":0,"hit":0,"overflow":0}
@@ -13,8 +16,15 @@ var _scene: Dictionary = {}
 var _result := RID()
 var _queue := RID()
 var _dims := Vector2i.ZERO
+var _result_capacity := 0
+var _queue_capacity := 0
+var _oversized_frames := 0
 var _generation := -1
 var _counter := 0
+# Bound asynchronous telemetry to the receiver/mode/viewport it came from.
+var _telemetry_epoch := 0
+var _telemetry_key := []
+var _prepare_failed := false
 var _dead := false
 
 func _init()->void:
@@ -24,6 +34,9 @@ func _init()->void:
 
 func commit(state:Dictionary)->void:
 	_lock.lock()
+	if _state.get("mode","off") != state.get("mode","off"):
+		_telemetry_epoch+=1
+		_status={"backend":"raster","reason":"warming_reflections"}
 	_state=state
 	_lock.unlock()
 
@@ -35,8 +48,21 @@ func status()->Dictionary:
 
 func _note(v:Dictionary)->void:
 	_lock.lock()
+	if _status.get("reason","")!=v.get("reason",""):
+		_telemetry_epoch+=1
+	_telemetry_key=[]
 	_status=v
 	_lock.unlock()
+
+func _frame_epoch(size:Vector2i)->int:
+	_lock.lock()
+	if _telemetry_key!=[size]:
+		_telemetry_key=[size]
+		_telemetry_epoch+=1
+		_status={"backend":"raster","reason":"warming_reflections"}
+	var epoch:=_telemetry_epoch
+	_lock.unlock()
+	return epoch
 
 func _keep(d:Dictionary,key:String,rid:RID)->RID:
 	if rid.is_valid(): d[key]=rid
@@ -60,9 +86,37 @@ func _dispose_gpu()->void:
 		_free(_scene)
 		if _result.is_valid(): _rd.free_rid(_result)
 		_result=RID()
-		if _queue.is_valid(): _rd.free_rid(_queue)
-		_queue=RID()
+		_release_queue()
 		_free(_global)
+
+func _release_queue()->void:
+	if _queue.is_valid():_rd.free_rid(_queue)
+	_queue=RID();_queue_capacity=0
+
+func _sized_buffer(old:RID, old_capacity:int, requested:int, stride:int, resized:bool)->RID:
+	if old_capacity>=requested and (not resized or old_capacity<=requested*2):return old
+	return _rd.storage_buffer_create(requested*stride)
+
+func _prepare_crop(pixels:int, viewport:Vector2i, want_rt:bool)->int:
+	# Grow geometrically, not on each one-pixel change from camera movement.
+	# Never allocate more than a full viewport. Release oversized storage after
+	# a resize, or once the camera settles on a much smaller receiver.
+	var capacity:=mini(viewport.x*viewport.y,nearest_po2(pixels))
+	_oversized_frames=_oversized_frames+1 if _result_capacity>capacity*4 else 0
+	var reclaim:=_dims!=viewport or _oversized_frames>=30
+	var result:=_sized_buffer(_result,_result_capacity,capacity,16,reclaim)
+	if not result.is_valid():return 0
+	if result!=_result:
+		if _result.is_valid():_rd.free_rid(_result)
+		_result=result;_result_capacity=capacity
+	if want_rt:
+		var queue:=_sized_buffer(_queue,_queue_capacity,capacity,4,reclaim)
+		if queue.is_valid():
+			if queue!=_queue:
+				_release_queue();_queue=queue;_queue_capacity=capacity
+			return 2
+	_release_queue()
+	return 1
 
 func _uniform(kind:int,slot:int,items:Array)->RDUniform:
 	var u:=RDUniform.new()
@@ -81,37 +135,41 @@ func _compute(source:String,name:String)->RID:
 	return _keep(_global,name+"_pipe",_rd.compute_pipeline_create(shader))
 
 func _prepare()->bool:
-	if _global.has("compose_pipe"):return true
-	if not _global.is_empty():return false
-	if not _compute(S.CLASSIFY,"classify").is_valid() or not _compute(S.COMPOSE,"compose").is_valid():return false
-	_keep(_global,"sampler",_rd.sampler_create(RDSamplerState.new()))
-	_keep(_global,"ubo",_rd.uniform_buffer_create(256))
-	_keep(_global,"counts",_rd.storage_buffer_create(32))
-	return _global.has_all(["sampler","ubo","counts"])
+	if _global.has_all(["compose_pipe","classify_pipe","sampler","ubo","counts","queue_dummy"]):return true
+	if _prepare_failed:return false
+	if _compute(S.CLASSIFY,"classify").is_valid() and _compute(S.COMPOSE,"compose").is_valid():
+		_keep(_global,"sampler",_rd.sampler_create(RDSamplerState.new()))
+		_keep(_global,"ubo",_rd.uniform_buffer_create(256))
+		_keep(_global,"counts",_rd.storage_buffer_create(32))
+		_keep(_global,"queue_dummy",_rd.storage_buffer_create(4))
+		if _global.has_all(["sampler","ubo","counts","queue_dummy"]):return true
+	_free(_global)
+	_prepare_failed=true
+	return false
 
 func _rt_pipeline()->bool:
 	if _global.has("rt_pipe"):return true
 	if _global.has("rt_shader"):return false
 	var sh:=RDShaderSource.new()
-	sh.source_raygen=S.RAYGEN;sh.source_miss=S.MISS;sh.source_closest_hit=S.HIT
+	sh.source_raygen=S.RAYGEN;sh.source_miss=S.MISS;sh.source_closest_hit=S.HIT;sh.source_any_hit=S.ANY_HIT
 	var c:=_rd.shader_compile_spirv_from_source(sh)
-	for stage in [RenderingDevice.SHADER_STAGE_RAYGEN,RenderingDevice.SHADER_STAGE_MISS,RenderingDevice.SHADER_STAGE_CLOSEST_HIT]:
+	for stage in [RenderingDevice.SHADER_STAGE_RAYGEN,RenderingDevice.SHADER_STAGE_MISS,RenderingDevice.SHADER_STAGE_CLOSEST_HIT,RenderingDevice.SHADER_STAGE_ANY_HIT]:
 		if not c.get_stage_compile_error(stage).is_empty():
 			push_error("Live mirror RT: "+c.get_stage_compile_error(stage));return false
 	var shader:=_keep(_global,"rt_shader",_rd.shader_create_from_spirv(c))
 	if not shader.is_valid():return false
 	var st:=RDPipelineShader.new();st.shader=shader
-	var group:=RDHitGroup.new();group.closest_hit_shader=st
+	var group:=RDHitGroup.new();group.closest_hit_shader=st;group.any_hit_shader=st
 	var pipe:=_keep(_global,"rt_pipe",_rd.raytracing_pipeline_create([st],[st],[group],1))
 	return pipe.is_valid()
 
 func _geometry(data:Dictionary)->bool:
-	if _generation==int(data.gen):return _scene.has("tlas") and _scene.has("colors")
+	if _generation==int(data.gen):return _scene.has("tlas") and _scene.has("materials")
 	_generation=data.gen
 	_free(_scene)
 	var v:PackedFloat32Array=data.vertices
-	var color:PackedFloat32Array=data.colors
-	if v.is_empty() or v.size()%9!=0 or color.size()!=int(v.size()/9.0)*4:return false
+	var material:PackedFloat32Array=data.materials
+	if v.is_empty() or v.size()%9!=0 or material.size()!=int(v.size()/9.0)*24:return false
 	var vb:=_keep(_scene,"vb",_rd.vertex_buffer_create(v.size()*4,v.to_byte_array(),RenderingDevice.BUFFER_CREATION_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT))
 	if not vb.is_valid():return false
 	var geom:=RDAccelerationStructureGeometry.new();geom.vertex_count=int(v.size()/3.0);geom.vertex_stride=12
@@ -126,7 +184,15 @@ func _geometry(data:Dictionary)->bool:
 	if not tlas.is_valid():return false
 	var ins:=RDAccelerationStructureInstance.new();ins.blas=blas;ins.hit_sbt_range=slot
 	if _rd.tlas_build(tlas,[ins])!=OK:return false
-	return _keep(_scene,"colors",_rd.storage_buffer_create(color.size()*4,color.to_byte_array())).is_valid()
+	return _keep(_scene,"materials",_rd.storage_buffer_create(material.size()*4,material.to_byte_array())).is_valid()
+
+func _prepare_lights(params:PackedFloat32Array)->bool:
+	if params.size()*4!=LIGHT_BYTES:return false
+	if not _global.has("lights") and not _keep(_global,"lights",_rd.uniform_buffer_create(LIGHT_BYTES)).is_valid():return false
+	if params!=_last_light_params:
+		if _rd.buffer_update(_global.lights,0,LIGHT_BYTES,params.to_byte_array())!=OK:return false
+		_last_light_params=params
+	return true
 
 func _matrix(dst:PackedFloat32Array,p:Projection)->void:
 	for col in [p.x,p.y,p.z,p.w]:
@@ -193,20 +259,6 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	var fmt:=_rd.texture_get_format(color)
 	if fmt.format!=RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT or not (fmt.usage_bits&RenderingDevice.TEXTURE_USAGE_STORAGE_BIT):
 		_note({"backend":"raster","reason":"unsupported_color_format_or_storage"});return
-	if not _prepare():
-		_note({"backend":"raster","reason":"compute_pipeline_unavailable"});return
-	var pixels:=size.x*size.y
-	var walkers:=mini(MAX_WALKERS,pixels)
-	if _dims!=size or not _result.is_valid() or not _queue.is_valid():
-		var buf:=_rd.storage_buffer_create(pixels*16)
-		var queue:=_rd.storage_buffer_create(pixels*4)
-		if not buf.is_valid() or not queue.is_valid():
-			if buf.is_valid():_rd.free_rid(buf)
-			if queue.is_valid():_rd.free_rid(queue)
-			_note({"backend":"raster","reason":"buffer_allocation_failed"});return
-		if _result.is_valid():_rd.free_rid(_result)
-		if _queue.is_valid():_rd.free_rid(_queue)
-		_dims=size;_result=buf;_queue=queue
 	var sd:=data.get_render_scene_data()
 	var proj:=sd.get_cam_projection()*Projection(sd.get_cam_transform().affine_inverse())
 	var mv:Transform3D=state.mirror
@@ -215,15 +267,23 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	var crop:=_receiver_rect(proj,proj_inv,mv,state.extent,size)
 	if not crop.has_area():
 		_note({"backend":"raster","reason":"receiver_outside_view","receiver":0,"ssr":0,"miss":0,"traced":0,"hit":0,"overflow":0});return
-	walkers=mini(walkers,crop.get_area())
+	if not _prepare():
+		_note({"backend":"raster","reason":"compute_pipeline_unavailable"});return
+	var pixels:=crop.get_area()
+	var walkers:=mini(MAX_WALKERS,pixels)
 	var rt:bool=state.mode=="hybrid" and state.rt_allowed and _rd.has_feature(RenderingDevice.SUPPORTS_RAYTRACING_PIPELINE) and _rd.has_feature(RenderingDevice.SUPPORTS_BUFFER_DEVICE_ADDRESS)
-	if rt:rt=_rt_pipeline() and _geometry(state)
+	if rt:rt=_rt_pipeline() and _geometry(state) and _prepare_lights(state.lights)
+	var storage:=_prepare_crop(pixels,size,rt)
+	if storage==0:
+		_note({"backend":"raster","reason":"buffer_allocation_failed"});return
+	_dims=size
+	rt=storage==2
 	var args:=PackedFloat32Array()
 	_matrix(args,proj_inv);_matrix(args,proj);_matrix(args,Projection(mv.affine_inverse()))
 	args.append_array(PackedFloat32Array([n.x,n.y,n.z,0, state.extent.x,state.extent.y,state.mix,48, pixels,int(rt),.005,0,crop.position.x,crop.position.y,crop.end.x,crop.end.y]))
 	var base:Array[RDUniform]=[
 		_uniform(RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER,3,[_global.ubo]),
-		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,4,[_queue]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,4,[_queue if rt else _global.queue_dummy]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,5,[_global.counts]),
 		_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,6,[_result])]
 	var u:Array[RDUniform]=base.duplicate()
@@ -237,8 +297,9 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	if rt:
 		var ru:Array[RDUniform]=base.duplicate()
 		ru.append(_uniform(RenderingDevice.UNIFORM_TYPE_ACCELERATION_STRUCTURE,0,[_scene.tlas]))
-		ru.append(_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,1,[_scene.colors]))
+		ru.append(_uniform(RenderingDevice.UNIFORM_TYPE_STORAGE_BUFFER,1,[_scene.materials]))
 		ru.append(_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE,2,[_global.sampler,depth]))
+		ru.append(_uniform(RenderingDevice.UNIFORM_TYPE_UNIFORM_BUFFER,7,[_global.lights]))
 		r=UniformSetCacheRD.get_cache(_global.rt_shader,0,ru)
 		if not r.is_valid():
 			rt=false;args[57]=0.0
@@ -255,15 +316,22 @@ func _render_callback(_kind:int,data:RenderData)->void:
 		else:rt=false
 	_compute_run(_global.compose_pipe,c,crop.size,PackedInt32Array([crop.position.x,crop.position.y,crop.end.x,crop.end.y]).to_byte_array())
 	_counter+=1
+	var epoch:=_frame_epoch(size)
 	if _counter%8==1 or state.debug_every_frame:
 		var backend:String=("ssr+software_vulkan_rt" if state.software else "ssr+vulkan_rt") if rt else "ssr"
 		var reason:String="bounded_same_device_rt" if rt else ("ssr_only" if state.mode=="ssr" else "rt_unavailable_or_disallowed")
-		var result:=_rd.buffer_get_data_async(_global.counts,_on_counts.bind(_counter,backend,reason,size,state.mode,state.gen,walkers if rt else 0,crop))
+		var stats:={"backend":backend,"reason":reason,"frame":_counter,"size":size,"capacity":pixels,"pixels_scanned":pixels,
+			"compute_threads_per_pass":ceili(crop.size.x/8.0)*ceili(crop.size.y/8.0)*64,"raygen_invocations":walkers if rt else 0,
+			"queue_bytes":_queue_capacity*4+4,"result_bytes":_result_capacity*16,"single_view":true,"live_viewport":true,
+			"directional_lights":int(state.lights[4]) if rt else 0,"local_lights":int(state.lights[5]) if rt else 0,"geometry_generation":int(state.gen)}
+		var result:=_rd.buffer_get_data_async(_global.counts,_on_counts.bind(epoch,state.mode,state.gen,stats))
 		if result!=OK:_note({"backend":backend,"reason":"telemetry_unavailable"})
 
-func _on_counts(bytes:PackedByteArray,frame:int,backend:String,reason:String,size:Vector2i,mode:String,gen:int,walkers:int,crop:Rect2i)->void:
+func _on_counts(bytes:PackedByteArray,epoch:int,mode:String,gen:int,stats:Dictionary)->void:
 	if bytes.size()!=32:return
 	_lock.lock()
-	if _state.get("mode","off")==mode and _state.get("gen",-1)==gen and frame>=int(_status.get("frame",0)):
-		_status={"backend":backend,"reason":reason,"frame":frame,"receiver":bytes.decode_u32(0),"ssr":bytes.decode_u32(4),"miss":bytes.decode_u32(8),"traced":bytes.decode_u32(12),"hit":bytes.decode_u32(16),"overflow":bytes.decode_u32(20),"size":size,"capacity":size.x*size.y,"pixels_scanned":crop.get_area(),"compute_threads_per_pass":ceili(crop.size.x/8.0)*ceili(crop.size.y/8.0)*64,"raygen_invocations":walkers,"queue_bytes":size.x*size.y*4,"single_view":true,"live_viewport":true}
+	if epoch==_telemetry_epoch and _state.get("mode","off")==mode and _state.get("gen",-1)==gen and int(stats.frame)>=int(_status.get("frame",0)):
+		stats["receiver"]=bytes.decode_u32(0);stats["ssr"]=bytes.decode_u32(4);stats["miss"]=bytes.decode_u32(8)
+		stats["traced"]=bytes.decode_u32(12);stats["hit"]=bytes.decode_u32(16);stats["overflow"]=bytes.decode_u32(20)
+		_status=stats
 	_lock.unlock()

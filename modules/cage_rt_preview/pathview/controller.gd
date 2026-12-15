@@ -1,7 +1,7 @@
 extends Node
 ## Opt-in experimental camera pass. Project default is OFF. Rendering never falls back to CPU path tracing.
 const Effect = preload("effect.gd")
-var mode:int=0 # 0 project, 1 disabled, 2 explicit Vulkan (guard still applies).
+var mode:int=0 # 0 project, 1 disabled, 2 explicit RT (runtime GPU selection still applies).
 var max_side:int=0
 var quality:int=1
 var surface_reflections:=true
@@ -36,15 +36,23 @@ var _tex_ids:Dictionary={}
 var _generation:=0
 var _skipped:=0
 var _overflow:=false
+var _lighting_bounds:Array[AABB]=[]
+var _lighting_layers:=PackedInt32Array()
+var _lighting_all_bounds:=AABB()
+var _light_distances:Dictionary={}
+const LOCAL_LIGHT_LIMIT:=8
 
 func get_status()->Dictionary:
 	if not _effect or not _reason.is_empty():
 		return {"backend":"raster_probe_reflections" if not _fallback.is_empty() else "raster","reason":_reason,"camera_color_composed":false,"scene_meshes":_meshes.size(),"probes":_fallback.size(),"mirrors":_mirrors,"skipped_surfaces":_skipped}
 	var r:Dictionary=_effect.status()
-	if global_scope==3:
-		r["backend"]="software_vulkan_scene_rt" if str(r.get("backend","")).begins_with("software") else "vulkan_scene_rt"
-		r["max_bounces"]=1;r["diffuse_bounces"]=0;r["reason"]="scene_shadow_and_specular_rays"
-	r["skipped_surfaces"]=_skipped;r["skipped_instances"]=_skipped_instances;r["scene_meshes"]=_seen;r["mirrors"]=_mirrors;r["scope"]=global_scope;r["scene_rt_shadows"]=global_scope==3;r["scene_rt_reflections"]=global_scope==3;r["local_lights_budget"]=8;r["water_surfaces"]=_water_count;r["surface_reflections"]="traced" if surface_reflections and not auto_use_probes else ("raster_probe" if not _fallback.is_empty() else "raster")
+	if global_scope==3 and r.get("camera_color_composed",false):
+		var raw_backend:=str(r.get("backend",""))
+		var prefix:="software_" if raw_backend.begins_with("software") else ""
+		r["backend"]=prefix+("cage_compute_scene_rt" if "compute" in raw_backend else "vulkan_scene_rt")
+		r["max_bounces"]=1;r["diffuse_bounces"]=0
+		if str(r.get("reason","")).is_empty():r["reason"]="scene_shadow_and_specular_rays"
+	r["skipped_surfaces"]=_skipped;r["skipped_instances"]=_skipped_instances;r["scene_meshes"]=_seen;r["mirrors"]=_mirrors;r["scope"]=global_scope;r["scene_rt_shadows"]=global_scope==3 and r.get("camera_color_composed",false);r["scene_rt_reflections"]=global_scope==3 and r.get("camera_color_composed",false);r["local_lights_budget"]=8;r["water_surfaces"]=_water_count;r["surface_reflections"]="traced" if surface_reflections and not auto_use_probes else ("raster_probe" if not _fallback.is_empty() else "raster")
 	return r
 func _detach()->void:
 	if is_instance_valid(_pending_camera) and _pending_camera.get_meta("_cage_requested_path",0)==get_instance_id():
@@ -82,7 +90,7 @@ func _track(n:Node)->void:
 	elif n is Light3D:_lights[n.get_instance_id()]=true
 func _untrack(n:Node)->void:
 	var i:=n.get_instance_id()
-	_meshes.erase(i);_lights.erase(i)
+	_meshes.erase(i);_lights.erase(i);_light_distances.erase(i)
 	if _fallback.has(i):_release_fallback(i)
 func _start_tracking()->void:
 	if _tracking:return
@@ -178,7 +186,7 @@ func _update_badge(dt:float)->void:
 	var b:=""
 	if s.get("camera_color_composed",false):
 		b=("Зеркала" if ru else "Mirrors") if global_scope==2 else (("RT-тени и отражения" if ru else "Scene RT shadows and reflections") if global_scope==3 else ("Трассировка путей" if ru else "Scene path tracing"))
-		b+="  ·  Vulkan RT";b+=(" (программный)" if ru else " (software)") if backend.begins_with("software") else ""
+		b+="  ·  "+("CAGE GPU Compute" if "compute" in backend else "Vulkan RT");b+=(" (программный)" if ru else " (software)") if backend.begins_with("software") else ""
 		var dim:Vector2i=s.get("trace_size",Vector2i.ZERO)
 		b+="  ·  %d×%d"%[dim.x,dim.y]
 	else:
@@ -186,7 +194,7 @@ func _update_badge(dt:float)->void:
 		match why:
 			"physical_gpu_not_reported":b+=("  ·  программный/неопознанный адаптер" if ru else "  ·  software or unrecognized adapter")
 			"no_vulkan_rt_pipeline":b+=("  ·  драйвер не предоставляет Vulkan RT" if ru else "  ·  driver has no Vulkan RT")
-			"forward_plus_vulkan_required":b+=("  ·  нужен Forward+ / Vulkan" if ru else "  ·  requires Forward+ / Vulkan")
+			"forward_plus_required":b+=("  ·  нужен Forward+" if ru else "  ·  requires Forward+")
 			"no_geometry_selected","no_supported_triangles":b+=("  ·  нет подходящих поверхностей" if ru else "  ·  no supported surfaces")
 			"waiting_for_camera":b+=("  ·  добавь Camera3D" if ru else "  ·  add a Camera3D")
 			"disabled":b+=("  ·  трассировка выключена" if ru else "  ·  tracing switched off")
@@ -210,15 +218,20 @@ func _process(_delta:float)->void:
 	if (_effect and _camera!=camera) or (is_instance_valid(_pending_camera) and _pending_camera!=camera):_detach()
 	if global_scope:_start_tracking()
 	var rd:=RenderingServer.get_rendering_device()
-	if not rd or RenderingServer.get_current_rendering_method()!="forward_plus" or RenderingServer.get_current_rendering_driver_name()!="vulkan":
-		_probe_fallback(camera,_delta);_reason="forward_plus_vulkan_required";return
+	if not rd or RenderingServer.get_current_rendering_method()!="forward_plus":
+		if _effect:_detach()
+		_probe_fallback(camera,_delta);_reason="forward_plus_required";return
+	var driver:=RenderingServer.get_current_rendering_driver_name()
+	if driver not in ["vulkan","metal","d3d12"]:
+		if _effect:_detach()
+		_probe_fallback(camera,_delta);_reason="unsupported_rendering_driver";return
 	var adapter:=RenderingServer.get_video_adapter_type()
 	var soft:=adapter==RenderingDevice.DEVICE_TYPE_CPU
 	var gpu:=adapter in [RenderingDevice.DEVICE_TYPE_DISCRETE_GPU,RenderingDevice.DEVICE_TYPE_INTEGRATED_GPU]
 	if not gpu and not (soft and "--allow-software-lab" in OS.get_cmdline_user_args()):
 		_probe_fallback(camera,_delta);_reason="physical_gpu_not_reported";return
-	if not rd.has_feature(RenderingDevice.SUPPORTS_RAYTRACING_PIPELINE) or not rd.has_feature(RenderingDevice.SUPPORTS_BUFFER_DEVICE_ADDRESS):
-		_probe_fallback(camera,_delta);_reason="no_vulkan_rt_pipeline";return
+	var prefer_vulkan_rt:=driver=="vulkan" and rd.has_feature(RenderingDevice.SUPPORTS_RAYTRACING_PIPELINE) and rd.has_feature(RenderingDevice.SUPPORTS_BUFFER_DEVICE_ADDRESS)
+	if "--cage-force-compute-rt" in OS.get_cmdline_user_args():prefer_vulkan_rt=false
 	if auto_use_probes and global_scope==2:
 		if _effect:_detach()
 		_probe_fallback(camera,_delta);_reason="auto_frame_budget";return
@@ -252,7 +265,7 @@ func _process(_delta:float)->void:
 		_effect=Effect.new();fx.append(_effect);_composite.compositor_effects=fx;_camera.compositor=_composite
 		_camera.set_meta("_cage_path_controller",get_instance_id())
 	var selected:Array[MeshInstance3D]=[]
-	var sig:Array=[_change_epoch,global_scope]
+	var sig:Array=[_change_epoch,global_scope,false]
 	_seen=0;_mirrors=0;_skipped_instances=0;_water_count=0
 	var water:=PackedFloat32Array()
 	var scene_meshes:Array=_objects(_meshes) if global_scope else get_tree().get_nodes_in_group("cage_path_geometry")
@@ -283,6 +296,8 @@ func _process(_delta:float)->void:
 			sig.append(m.get_instance_id() if m else 0)
 			if m is BaseMaterial3D:sig.append_array([m.albedo_color,m.transparency,m.albedo_texture,m.next_pass,m.metallic,m.roughness,m.metallic_specular,m.diffuse_mode,m.specular_mode,m.uv1_scale,m.uv1_offset,m.texture_repeat,m.emission_enabled,m.emission,m.emission_energy_multiplier,m.emission_intensity,m.emission_texture,m.normal_enabled])
 	_reason=""
+	# The placeholder acceleration geometry belongs only to a scene with visible water.
+	sig[2]=_water_count>0
 	if sig!=_sig:
 		_sig=sig;_snapshot(selected);_generation+=1
 	if _vertices.is_empty() and _water_count>0:
@@ -306,7 +321,9 @@ func _process(_delta:float)->void:
 		elif env.ambient_light_source==Environment.AMBIENT_SOURCE_BG and env.background_mode==Environment.BG_COLOR:
 			ambient=env.background_color.srgb_to_linear()*env.background_energy_multiplier
 	var sun:=Vector3.UP;var sc:=Color.WHITE;var power:=0.;var locals:=PackedFloat32Array()
+	var candidates:Array[Dictionary]=[]
 	var sun_params:=PackedFloat32Array([0.,0.,0.,0.])
+	var raster_shadow_end:float=0.
 	var picked_sun:=false
 	var scene_lights:Array=_objects(_lights) if global_scope else get_tree().get_nodes_in_group("cage_path_sun")
 	for l in scene_lights:
@@ -319,22 +336,50 @@ func _process(_delta:float)->void:
 		var receivers:=int(l.light_cull_mask)&0xfffff
 		var casters:=int(l.shadow_caster_mask)&0xfffff
 		if l is DirectionalLight3D and not picked_sun:
+			if l.sky_mode==DirectionalLight3D.SKY_MODE_SKY_ONLY:continue
+			raster_shadow_end=l.directional_shadow_max_distance
 			picked_sun=true;sun=l.global_transform.basis.z.normalized();sc=linear
 			power=strength*(l.light_intensity_lux/PI if physical else 1.0)
 			sun_params=PackedFloat32Array([shadow,receivers,casters,l.light_specular])
-		elif (l is OmniLight3D or l is SpotLight3D) and locals.size()<8*20:
+		elif l is OmniLight3D or l is SpotLight3D:
 			var lp:Vector3=l.global_position
 			var intensity:float=(l.light_intensity_lumens/(PI*PI*(4.0 if l is OmniLight3D else 1.0))) if physical else 1.0
 			var lc:=linear*(strength*intensity)
 			var radius:float=l.omni_range if l is OmniLight3D else l.spot_range
+			var id:int=l.get_instance_id()
+			var distance2:=_light_distance_to_geometry(id,lp,radius,receivers)
+			if distance2>=radius*radius:continue
 			var att:float=l.omni_attenuation if l is OmniLight3D else l.spot_attenuation
+			var normalized_distance2:=distance2/(radius*radius)
+			var fade:=1.-normalized_distance2*normalized_distance2
+			var rank:=absf(lc.get_luminance())*fade*fade*pow(maxf(distance2,1.),-.5*att)
 			var dir:Vector3=-l.global_transform.basis.z.normalized()
 			var cone:float=cos(deg_to_rad(l.spot_angle)) if l is SpotLight3D else -2.
 			var cone_exp:float=1./maxf(.0001,l.spot_angle_attenuation) if l is SpotLight3D else 1.
-			locals.append_array(PackedFloat32Array([lp.x,lp.y,lp.z,radius,lc.r,lc.g,lc.b,att,dir.x,dir.y,dir.z,cone,
-				cone_exp,shadow,receivers,casters,l.light_specular*2.0,l.distance_fade_begin,l.distance_fade_shadow,l.distance_fade_length if l.distance_fade_enabled else 0.]))
-	_effect.commit({"on":true,"mirrors_only":global_scope==2,"scene_rt":global_scope==3,"mirror_on":surface_reflections and not auto_use_probes,"gen":_generation,"vertices":_vertices,"colors":_colors,"normals":_normals,"texels":_texels,"local_lights":locals,"water":water,"sun":sun,"sun_color":sc,"sun_energy":power,"sun_params":sun_params,"emission_exposure":exposure,"sky":sky,"ground":ground,"ambient":ambient,"max_side":max_side,"quality":quality,"far_z":camera.far,"software":soft,"special_geometry":_special_geometry,
+			candidates.append({"rank":rank,"id":id,"data":PackedFloat32Array([lp.x,lp.y,lp.z,radius,lc.r,lc.g,lc.b,att,dir.x,dir.y,dir.z,cone,
+				cone_exp,shadow,receivers,casters,l.light_specular*2.0,l.distance_fade_begin,l.distance_fade_shadow,l.distance_fade_length if l.distance_fade_enabled else 0.])})
+	candidates.sort_custom(func(a:Dictionary,b:Dictionary)->bool: return a.rank>b.rank if a.rank!=b.rank else a.id<b.id)
+	for i in mini(LOCAL_LIGHT_LIMIT,candidates.size()):locals.append_array(candidates[i].data)
+	_effect.commit({"on":true,"prefer_vulkan_rt":prefer_vulkan_rt,"mirrors_only":global_scope==2,"scene_rt":global_scope==3,"mirror_on":surface_reflections and not auto_use_probes,"gen":_generation,"vertices":_vertices,"colors":_colors,"normals":_normals,"texels":_texels,"local_lights":locals,"water":water,"sun":sun,"sun_color":sc,"sun_energy":power,"sun_params":sun_params,"raster_shadow_end":raster_shadow_end,"raster_primary":global_scope==1 or global_scope==3,"emission_exposure":exposure,"sky":sky,"ground":ground,"ambient":ambient,"max_side":max_side,"quality":quality,"far_z":camera.far,"software":soft,"special_geometry":_special_geometry,
 		"edge_aa":ProjectSettings.get_setting("rendering/cage/studio/trace_edge_aa",true)})
+
+# Restrict the secondary-light budget to lamps whose range and cull mask
+# intersect actual captured geometry. Distant lamps must not steal a slot
+# from a reflected hit. Cache stationary light bounds between scene snapshots.
+func _light_distance_to_geometry(id:int,pos:Vector3,radius:float,layers:int)->float:
+	var limit:=radius*radius
+	if _lighting_bounds.is_empty() or pos.distance_squared_to(pos.clamp(_lighting_all_bounds.position,_lighting_all_bounds.end))>=limit:return limit
+	var key:=[pos,radius,layers]
+	var previous:Dictionary=_light_distances.get(id,{})
+	if previous.get("key")==key:return previous.distance2
+	var best:=limit
+	for i in _lighting_bounds.size():
+		if (_lighting_layers[i]&layers)==0:continue
+		var b:=_lighting_bounds[i]
+		best=minf(best,pos.distance_squared_to(pos.clamp(b.position,b.end)))
+		if best<=0.:break
+	_light_distances[id]={"key":key,"distance2":best}
+	return best
 
 # Bounded atlas: never read a runtime ViewportTexture or GPU-only procedural texture;
 # standard imported albedo images and ImageTexture are cached, up to 16 x 128x128 per capture.
@@ -354,10 +399,12 @@ func _atlas_index(t:Texture2D)->int:
 
 func _snapshot(selected:Array[MeshInstance3D])->void:
 	_vertices=PackedFloat32Array();_colors=PackedFloat32Array();_normals=PackedFloat32Array();_skipped=0;_overflow=false;_texels=PackedByteArray();_tex_ids.clear();_special_geometry=0
+	_lighting_bounds.clear();_lighting_layers.clear();_light_distances.clear()
 	var surface_tag:=0
 	var physical:bool=ProjectSettings.get_setting("rendering/lights_and_shadows/use_physical_light_units",false)
 	for n in selected:
 		var mesh:=n.mesh
+		var before_vertex_count:=_vertices.size()
 		if n.skin or n.material_overlay or n.transparency!=0 or (mesh is ArrayMesh and mesh.get_blend_shape_count()>0):
 			_skipped+=mesh.get_surface_count();continue
 		for s in mesh.get_surface_count():
@@ -370,7 +417,8 @@ func _snapshot(selected:Array[MeshInstance3D])->void:
 				_skipped+=1;continue
 			var a:=mesh.surface_get_arrays(s)
 			if a.size()!=Mesh.ARRAY_MAX:continue
-			var vv:PackedVector3Array=a[Mesh.ARRAY_VERTEX];var ii:PackedInt32Array=a[Mesh.ARRAY_INDEX]
+			var vv:PackedVector3Array=a[Mesh.ARRAY_VERTEX] if a[Mesh.ARRAY_VERTEX]!=null else PackedVector3Array()
+			var ii:PackedInt32Array=a[Mesh.ARRAY_INDEX] if a[Mesh.ARRAY_INDEX]!=null else PackedInt32Array()
 			var count:=vv.size() if ii.is_empty() else ii.size()
 			if global_scope and int(_vertices.size()/3.0)+count>393216:
 				_skipped+=1;continue
@@ -417,3 +465,8 @@ func _snapshot(selected:Array[MeshInstance3D])->void:
 				var u1:Vector2=uv[i1]*uv_scale+uv_off if idx>=0 else Vector2.ZERO
 				var u2:Vector2=uv[i2]*uv_scale+uv_off if idx>=0 else Vector2.ZERO
 				_normals.append_array(PackedFloat32Array([u0.x,u0.y,u1.x,u1.y,u2.x,u2.y,idx,1 if not mat or mat.texture_repeat else 0,emit.r,emit.g,emit.b,0,mat.roughness if mat else 1.,mat.metallic if mat else 0.,surface_tag,0]))
+		if _vertices.size()>before_vertex_count and int(n.cast_shadow)!=3:
+			var bounds:=n.global_transform*n.get_aabb()
+			_lighting_all_bounds=bounds if _lighting_bounds.is_empty() else _lighting_all_bounds.merge(bounds)
+			_lighting_bounds.append(bounds)
+			_lighting_layers.append(int(n.layers)&0xfffff)

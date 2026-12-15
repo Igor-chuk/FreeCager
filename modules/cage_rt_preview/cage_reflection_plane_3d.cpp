@@ -7,7 +7,10 @@
 #include "scene/3d/camera_3d.h"
 #include "scene/main/scene_tree.h"
 #include "scene/main/viewport.h"
+#include "scene/main/window.h"
 #include "scene/resources/material.h"
+#include "scene/resources/camera_attributes.h"
+#include "scene/resources/3d/world_3d.h"
 #include "scene/resources/3d/primitive_meshes.h"
 #include "servers/rendering/rendering_server.h"
 
@@ -37,6 +40,7 @@ void CageReflectionPlane3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_debug_counters"), &CageReflectionPlane3D::get_debug_counters);
 	ClassDB::bind_method(D_METHOD("refresh_targets"), &CageReflectionPlane3D::refresh_targets);
 	ClassDB::bind_method(D_METHOD("get_status"), &CageReflectionPlane3D::get_status);
+	ClassDB::bind_method(D_METHOD("_trace_exposure", "camera"), &CageReflectionPlane3D::trace_exposure);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "mode", PROPERTY_HINT_ENUM, "Project,Disabled,Screen Space,Auto Hybrid"), "set_mode", "get_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "reflectance", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_reflectance", "get_reflectance");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "debug_counters"), "set_debug_counters", "get_debug_counters");
@@ -55,6 +59,15 @@ void CageReflectionPlane3D::refresh_targets() { refresh_elapsed = 1.0; }
 Dictionary CageReflectionPlane3D::get_status() const {
 	if (controller) { return controller->call("get_status"); }
 	Dictionary d; d["backend"] = "raster"; d["reason"] = reason; d["traced"] = 0; return d;
+}
+float CageReflectionPlane3D::trace_exposure(Camera3D *p_camera) const {
+	if (!p_camera) { return 1.0f; }
+	Ref<CameraAttributes> attributes = p_camera->get_attributes();
+	if (attributes.is_null() && p_camera->get_world_3d().is_valid()) {
+		attributes = p_camera->get_world_3d()->get_camera_attributes();
+	}
+	if (attributes.is_null()) { return 1.0f; }
+	return attributes->get_exposure_multiplier() * (GLOBAL_GET("rendering/lights_and_shadows/use_physical_light_units") ? attributes->calculate_exposure_normalization() : 1.0f);
 }
 void CageReflectionPlane3D::detach() {
 	Camera3D *old = ObjectDB::get_instance<Camera3D>(camera_id);
@@ -96,15 +109,26 @@ void CageReflectionPlane3D::synchronize(bool p_force) {
 		}
 	}
 	const String wanted = effective == 1 ? "ssr" : "hybrid";
-	if (controller && ids == targets && !p_force) {
+	if (controller) {
+		if (ids != targets || p_force) {
+			controller->call("set_targets", list);
+			targets = ids;
+		}
 		if (wanted != active_mode) { controller->call("set_mode", wanted); active_mode = wanted; }
 		return;
 	}
-	if (controller) { detach(); }
-	Ref<Script> logic = Object::cast_to<Script>(ClassDB::instantiate("GDScript"));
-	if (logic.is_null()) { reason = "embedded_script_language_unavailable"; return; }
-	logic->set_source_code(String::utf8(CAGE_PLANAR_SOURCE));
-	if (logic->reload() != OK || !logic->can_instantiate()) { reason = "embedded_planar_pass_invalid"; return; }
+	// Keep one compiled embedded controller for this window's lifetime, like the
+	// path-view controller. A new receiver still gets its own effect and buffers.
+	static ObjectID compiled;
+	Ref<Script> logic(ObjectDB::get_instance<Script>(compiled));
+	if (logic.is_null()) {
+		logic = Object::cast_to<Script>(ClassDB::instantiate("GDScript"));
+		if (logic.is_null()) { reason = "embedded_script_language_unavailable"; return; }
+		logic->set_source_code(String::utf8(CAGE_PLANAR_SOURCE));
+		if (logic->reload() != OK || !logic->can_instantiate()) { reason = "embedded_planar_pass_invalid"; return; }
+		compiled = logic->get_instance_id();
+	}
+	get_tree()->get_root()->set_meta(SNAME("_freecager_planar_controller_script"), logic);
 	controller = memnew(Node);
 	controller->set_script(logic);
 	controller->set("reflectance", reflectance);

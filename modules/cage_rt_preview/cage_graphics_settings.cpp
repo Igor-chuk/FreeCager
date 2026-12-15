@@ -2,6 +2,7 @@
 #include "cage_scene_policy.h"
 #include "cage_render_bridge.h"
 #include "cage_settings_menu_source.gen.h"
+#include "pathview/cage_compute_bvh.h"
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/io/config_file.h"
@@ -23,7 +24,9 @@ bool CageGraphicsSettings::is_local_tracing_allowed(Node *controller) const {
  SceneTree *t=SceneTree::get_singleton();
  return !t || controller->get_viewport()!=t->get_root();
 }
+PackedByteArray CageGraphicsSettings::build_compute_bvh(const PackedFloat32Array &p_vertices) const { return cage_build_compute_bvh(p_vertices); }
 void CageGraphicsSettings::_bind_methods(){
+ ClassDB::bind_method(D_METHOD("build_compute_bvh","vertices"),&CageGraphicsSettings::build_compute_bvh);
  ClassDB::bind_method(D_METHOD("is_local_tracing_allowed", "controller"), &CageGraphicsSettings::is_local_tracing_allowed, DEFVAL(Variant()));
  ClassDB::bind_method(D_METHOD("set_reflections_policy","policy"),&CageGraphicsSettings::set_reflections_policy);
  ClassDB::bind_method(D_METHOD("set_path_policy","policy"),&CageGraphicsSettings::set_path_policy);
@@ -52,10 +55,13 @@ int CageGraphicsSettings::get_quality() const {
 }
 bool CageGraphicsSettings::is_hardware_capable() const {
  RenderingServer *rs=RenderingServer::get_singleton();
- if(!rs||rs->get_current_rendering_method()!="forward_plus"||rs->get_current_rendering_driver_name()!="vulkan"){return false;}
- RenderingDevice *rd=rs->get_rendering_device(); if(!rd){return false;}
- const auto t=rd->get_device_type();
- return (t==RenderingDeviceEnums::DEVICE_TYPE_INTEGRATED_GPU||t==RenderingDeviceEnums::DEVICE_TYPE_DISCRETE_GPU) && rd->has_feature(RenderingDevice::SUPPORTS_RAYTRACING_PIPELINE) && rd->has_feature(RenderingDevice::SUPPORTS_BUFFER_DEVICE_ADDRESS);
+ if (!rs || rs->get_current_rendering_method() != "forward_plus") return false;
+ const String driver = rs->get_current_rendering_driver_name();
+ if (driver != "vulkan" && driver != "metal" && driver != "d3d12") return false;
+ RenderingDevice *rd = rs->get_rendering_device();
+ if (!rd) return false;
+ const auto type = rd->get_device_type();
+ return type == RenderingDeviceEnums::DEVICE_TYPE_INTEGRATED_GPU || type == RenderingDeviceEnums::DEVICE_TYPE_DISCRETE_GPU;
 }
 bool CageGraphicsSettings::mirrors_requested() const {return get_reflections_policy()!=OFF;}
 int CageGraphicsSettings::effective_mode() const {
@@ -86,6 +92,14 @@ Dictionary CageGraphicsSettings::get_status() const {
  d["project_mode"]=effective_mode(); d["mode"]=scene_policy?scene_policy->request:effective_mode(); d["physical_rt_capable"]=is_hardware_capable();d["mean_frame_ms"]=mean_ms;d["target_ms"]=double(GLOBAL_GET("rendering/cage/player/frame_budget_ms"));d["auto_rt"]=auto_rt;d["auto_pt"]=auto_pt;d["trace_side"]=trace_side();
  SceneTree *t=SceneTree::get_singleton();Node *n=t?t->get_first_node_in_group("_cage_live_rendering"):nullptr;
  Dictionary b;if(n){b=n->call("get_status");}else{b["backend"]="raster";b["reason"]=(get_path_policy()==AUTO||get_reflections_policy()==AUTO)?"auto_raster_budget_or_device":"effects_off";}
+ const RenderingServer *rs = RenderingServer::get_singleton();
+ const String driver = rs ? rs->get_current_rendering_driver_name() : String();
+ const RenderingDevice *rd = rs ? rs->get_rendering_device() : nullptr;
+ d["rendering_driver"] = driver;
+ d["gpu_compute_candidate"] = is_hardware_capable();
+ d["native_vulkan_rt_capable"] = is_hardware_capable() && driver == "vulkan" && rd &&
+		rd->has_feature(RenderingDevice::SUPPORTS_RAYTRACING_PIPELINE) &&
+		rd->has_feature(RenderingDevice::SUPPORTS_BUFFER_DEVICE_ADDRESS);
  d["runtime"]=b;return d;
 }
 void CageGraphicsSettings::show_menu(){

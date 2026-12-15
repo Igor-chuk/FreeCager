@@ -838,6 +838,7 @@ void GPUParticles2D::_draw_emission_gizmo() {
 			break;
 		}
 		case ParticleProcessMaterial::EmissionShape::EMISSION_SHAPE_SPHERE:
+		case ParticleProcessMaterial::EmissionShape::EMISSION_SHAPE_UNIFORM_SPHERE:
 		case ParticleProcessMaterial::EmissionShape::EMISSION_SHAPE_SPHERE_SURFACE: {
 			draw_circle(Vector2(), pm->get_emission_sphere_radius(), emission_ring_color, false);
 			break;

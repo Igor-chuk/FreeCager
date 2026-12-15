@@ -1,0 +1,14 @@
+config_version=5
+[application]
+config/name="FreeCager GPU RT Runtime Acceptance"
+run/main_scene="res://main.tscn"
+[display]
+window/size/viewport_width=640
+window/size/viewport_height=360
+window/vsync/vsync_mode=0
+[rendering]
+renderer/rendering_method="forward_plus"
+cage/studio/play_status=false
+cage/optimization/profile=-1
+cage/studio/auto_nested_scenes=true
+cage/studio/trace_edge_aa=false

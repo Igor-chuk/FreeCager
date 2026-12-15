@@ -926,7 +926,7 @@ void GameGraphicsPane::_populate_worlds() {
 
 void GameGraphicsPane::_world_chosen(int p_index) {
 	world_picker->set_tooltip_text(p_index > 0 ? world_picker->get_item_tooltip(p_index) : world_picker->get_item_text(0));
-	explicit_world = p_index > 0 ? ObjectID(world_picker->get_item_metadata(p_index)) : ObjectID();
+	explicit_world = p_index > 0 ? world_picker->get_item_metadata(p_index).operator ObjectID() : ObjectID();
 	_sync_target();
 }
 

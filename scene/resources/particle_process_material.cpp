@@ -286,7 +286,8 @@ void ParticleProcessMaterial::_update_shader() {
 		case EMISSION_SHAPE_POINT: {
 			//do none
 		} break;
-		case EMISSION_SHAPE_SPHERE: {
+		case EMISSION_SHAPE_SPHERE:
+		case EMISSION_SHAPE_UNIFORM_SPHERE: {
 			code += "uniform float emission_sphere_radius;\n";
 		} break;
 		case EMISSION_SHAPE_SPHERE_SURFACE: {
@@ -700,12 +701,19 @@ void ParticleProcessMaterial::_update_shader() {
 	if (emission_shape == EMISSION_SHAPE_POINT) {
 		code += "	 	pos = vec3(0.0);\n";
 	}
-	if (emission_shape == EMISSION_SHAPE_SPHERE) {
+	if (emission_shape == EMISSION_SHAPE_SPHERE || emission_shape == EMISSION_SHAPE_UNIFORM_SPHERE) {
 		code += "		float s = rand_from_seed(alt_seed) * 2.0 - 1.0;\n";
 		code += "		float t = rand_from_seed(alt_seed) * 2.0 * pi;\n";
 		code += "		float p = rand_from_seed(alt_seed);\n";
-		code += "		float radius = emission_sphere_radius * sqrt(1.0 - s * s);\n";
-		code += "		pos = mix(vec3(0.0, 0.0, 0.0), vec3(radius * cos(t), radius * sin(t), emission_sphere_radius * s), p);\n";
+		if (emission_shape == EMISSION_SHAPE_UNIFORM_SPHERE && particle_flags[PARTICLE_FLAG_DISABLE_Z]) {
+			code += "		pos = vec3(cos(t), sin(t), 0.0) * (emission_sphere_radius * sqrt(p));\n";
+		} else {
+			if (emission_shape == EMISSION_SHAPE_UNIFORM_SPHERE) {
+				code += "		p = pow(p, 1.0 / 3.0);\n";
+			}
+			code += "		float radius = emission_sphere_radius * sqrt(1.0 - s * s);\n";
+			code += "		pos = mix(vec3(0.0, 0.0, 0.0), vec3(radius * cos(t), radius * sin(t), emission_sphere_radius * s), p);\n";
+		}
 	}
 
 	if (emission_shape == EMISSION_SHAPE_SPHERE_SURFACE) {
@@ -2147,7 +2155,7 @@ RID ParticleProcessMaterial::get_shader_rid() const {
 
 void ParticleProcessMaterial::_validate_property(PropertyInfo &p_property) const {
 	if (p_property.name == "emission_sphere_radius") {
-		if (emission_shape != EMISSION_SHAPE_SPHERE && emission_shape != EMISSION_SHAPE_SPHERE_SURFACE) {
+		if (emission_shape != EMISSION_SHAPE_SPHERE && emission_shape != EMISSION_SHAPE_SPHERE_SURFACE && emission_shape != EMISSION_SHAPE_UNIFORM_SPHERE) {
 			p_property.usage = PROPERTY_USAGE_NONE;
 		}
 	} else if (p_property.name == "emission_box_extents") {
@@ -2575,7 +2583,7 @@ void ParticleProcessMaterial::_bind_methods() {
 	ADD_SUBGROUP("Position", "");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "emission_shape_offset"), "set_emission_shape_offset", "get_emission_shape_offset");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "emission_shape_scale"), "set_emission_shape_scale", "get_emission_shape_scale");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "emission_shape", PROPERTY_HINT_ENUM, "Point,Sphere,Sphere Surface,Box,Points,Directed Points,Ring"), "set_emission_shape", "get_emission_shape");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "emission_shape", PROPERTY_HINT_ENUM, "Point,Sphere,Sphere Surface,Box,Points,Directed Points,Ring,Uniform Sphere"), "set_emission_shape", "get_emission_shape");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "emission_sphere_radius", PROPERTY_HINT_RANGE, "0.01,128,0.01,or_greater"), "set_emission_sphere_radius", "get_emission_sphere_radius");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR3, "emission_box_extents"), "set_emission_box_extents", "get_emission_box_extents");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "emission_point_texture", PROPERTY_HINT_RESOURCE_TYPE, Texture2D::get_class_static()), "set_emission_point_texture", "get_emission_point_texture");
@@ -2723,6 +2731,7 @@ void ParticleProcessMaterial::_bind_methods() {
 	BIND_ENUM_CONSTANT(EMISSION_SHAPE_POINTS);
 	BIND_ENUM_CONSTANT(EMISSION_SHAPE_DIRECTED_POINTS);
 	BIND_ENUM_CONSTANT(EMISSION_SHAPE_RING);
+	BIND_ENUM_CONSTANT(EMISSION_SHAPE_UNIFORM_SPHERE);
 	BIND_ENUM_CONSTANT(EMISSION_SHAPE_MAX);
 
 	BIND_ENUM_CONSTANT(PARAM_TURB_VEL_INFLUENCE);
