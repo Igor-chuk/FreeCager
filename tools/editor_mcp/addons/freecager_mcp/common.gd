@@ -1,0 +1,156 @@
+@tool
+extends RefCounted
+
+static func error(code: String, hint: String = "") -> Dictionary:
+	return {"error": code, "hint": hint}
+
+# Paths are strictly project-local, canonical, visible and free of links.
+static func valid(path: String, extensions: Array = []) -> bool:
+	if not path.begins_with("res://") or path.length() > 512 or "\\" in path or "::" in path:
+		return false
+	if not extensions.is_empty() and not path.get_extension().to_lower() in extensions:
+		return false
+	var base = "res://"
+	for segment in path.substr(6).split("/"):
+		if not segment.is_valid_filename() or segment.begins_with(".") or private_name(segment):
+			return false
+		var folder = DirAccess.open(base)
+		if not folder or folder.is_link(segment):
+			return false
+		base = base.path_join(segment)
+	return not path.to_lower().begins_with("res://addons/freecager_mcp/")
+
+static func private_name(key: String) -> bool:
+	for term in ["password","credential","secret","api_key","private_key","access_token","auth_token","export_presets.cfg","override.cfg"]:
+		if key.to_lower().contains(term):
+			return true
+	return false
+
+static func node(root: Node, path: String):
+	if not root or path.is_empty() or path.begins_with("/") or ":" in path or "%" in path or ".." in path or path.length() > 1024:
+		return null
+	var found = root.get_node_or_null(NodePath(path))
+	if found and (found == root or root.is_ancestor_of(found)):
+		return found
+	return null
+
+static func pack(value, depth := 0):
+	if depth > 5:
+		return "[depth]"
+	match typeof(value):
+		TYPE_NIL, TYPE_BOOL, TYPE_INT, TYPE_FLOAT: return value
+		TYPE_STRING, TYPE_STRING_NAME, TYPE_NODE_PATH:
+			return "[redacted]" if private_name(str(value)) else str(value).left(4096)
+		TYPE_VECTOR2, TYPE_VECTOR2I: return [value.x, value.y]
+		TYPE_VECTOR3, TYPE_VECTOR3I: return [value.x, value.y, value.z]
+		TYPE_VECTOR4, TYPE_VECTOR4I: return [value.x, value.y, value.z, value.w]
+		TYPE_RECT2, TYPE_RECT2I: return [value.position.x,value.position.y,value.size.x,value.size.y]
+		TYPE_COLOR: return [value.r, value.g, value.b, value.a]
+		TYPE_TRANSFORM3D: return [pack(value.basis.x),pack(value.basis.y),pack(value.basis.z),pack(value.origin)]
+		TYPE_TRANSFORM2D: return [pack(value.x),pack(value.y),pack(value.origin)]
+		TYPE_OBJECT:
+			if not is_instance_valid(value): return null
+			var data = {"class":value.get_class(),"id":str(value.get_instance_id())}
+			if value is Resource:
+				data["resource"] = value.resource_path if value.resource_path.begins_with("res://") else ""
+				data["name"] = value.resource_name
+			if value is InputEvent: data["input"] = value.as_text()
+			return data
+		TYPE_DICTIONARY:
+			var data = {}
+			for key in value:
+				if data.size() == 100: break
+				if not private_name(str(key)): data[str(key)] = pack(value[key],depth+1)
+			return data
+		TYPE_ARRAY, TYPE_PACKED_STRING_ARRAY, TYPE_PACKED_INT32_ARRAY, TYPE_PACKED_FLOAT32_ARRAY, TYPE_PACKED_VECTOR3_ARRAY, TYPE_PACKED_VECTOR2_ARRAY, TYPE_PACKED_COLOR_ARRAY:
+			var items = []
+			for item in value:
+				if items.size() == 80: break
+				items.append(pack(item, depth+1))
+			return items
+		TYPE_PACKED_BYTE_ARRAY: return {"bytes":value.size()}
+	return str(value).left(256)
+
+static func tree(root: Node, args: Dictionary) -> Dictionary:
+	var start = node(root, args.get("path", "."))
+	if not start: return error("NODE_NOT_FOUND","Use '.' for the active root, or a child path relative to it.")
+	var offset = int(args.get("offset",0))
+	var limit = clampi(int(args.get("limit",100)),1,500)
+	var depth = int(args.get("depth",64))
+	var query = args.get("query","").to_lower()
+	var stack = [[start,0]]
+	var out = []
+	var count := 0
+	while stack.size() > 0:
+		var pair = stack.pop_back()
+		var n = pair[0]
+		var path = str(root.get_path_to(n))
+		if query.is_empty() or query in path.to_lower() or query in n.get_class().to_lower():
+			if count >= offset and out.size() < limit:
+				var entry = {"path":path,"type":n.get_class(),"id":str(n.get_instance_id()),"children":n.get_child_count()}
+				if n.scene_file_path: entry["source"] = n.scene_file_path
+				if n.get_script(): entry["script"] = n.get_script().resource_path
+				if n is CanvasItem or n is Node3D: entry["visible"] = n.visible
+				if n is Node3D or n is Node2D or n is Control: entry["position"] = pack(n.position)
+				out.append(entry)
+			count += 1
+		if pair[1] < depth:
+			for i in range(n.get_child_count()-1,-1,-1): stack.append([n.get_child(i),pair[1]+1])
+	return {"nodes":out,"total":count,"next_offset":offset+limit if count > offset+limit else null}
+
+static func inspect(target, args: Dictionary) -> Dictionary:
+	if not target: return error("NOT_FOUND")
+	for field in args.get("resource_chain",[]):
+		if not field is String or private_name(field) or not field in target or not target.get(field) is Resource:
+			return error("NOT_A_RESOURCE", str(field))
+		target = target.get(field)
+	var items = []
+	var offset = int(args.get("offset",0))
+	var limit = clampi(int(args.get("limit",70)),1,300)
+	var count = 0
+	var query = args.get("query","").to_lower()
+	for p in target.get_property_list():
+		if not p.usage & PROPERTY_USAGE_EDITOR or not query in p.name.to_lower() or private_name(p.name): continue
+		if count >= offset and items.size() < limit:
+			var item = {"name":p.name,"type":type_string(p.type),"value":pack(target.get(p.name)),"read_only":bool(p.usage & PROPERTY_USAGE_READ_ONLY)}
+			if p.hint_string: item["hint"] = p.hint_string.left(800)
+			items.append(item)
+		count += 1
+	var data = {"object":pack(target),"properties":items,"total":count,"next_offset":offset+limit if count > offset+limit else null}
+	if target is Node:
+		data["groups"] = pack(target.get_groups())
+		data["warnings"] = pack(target.get_configuration_warnings()) if target.has_method("get_configuration_warnings") else []
+		var signals = {}
+		for sig in target.get_signal_list():
+			var links = []
+			for link in target.get_signal_connection_list(sig.name):
+				if link.flags & Object.CONNECT_PERSIST:
+					var object = link.callable.get_object()
+					links.append({"method":str(link.callable.get_method()),"target":str(target.get_path_to(object)) if object is Node else ""})
+			signals[sig.name] = links
+		data["signals"] = signals
+	if target is AnimationPlayer: data["clips"] = pack(target.get_animation_list())
+	if target is MeshInstance3D and target.mesh:
+		data["surfaces"] = target.mesh.get_surface_count()
+		data["aabb"] = str(target.get_aabb())
+	if target.has_method("get_status") and target.get_class() in ["CagePathTracer3D","CageReflectionPlane3D"]:
+		data["status"] = pack(target.call("get_status"))
+	return data
+
+static func capture(view: Viewport, width: int) -> Dictionary:
+	if DisplayServer.get_name() == "headless": return error("NO_DISPLAY","Use a graphical editor and open the requested viewport.")
+	if not view or not view.get_texture(): return error("VIEWPORT_UNAVAILABLE")
+	var image = view.get_texture().get_image()
+	if not image or image.is_empty(): return error("NO_FRAME","Switch to this workspace and retry after a rendered frame.")
+	var original = image.get_size()
+	if image.get_width() > width: image.resize(width, maxi(1, roundi(float(width)*original.y/original.x)), Image.INTERPOLATE_BILINEAR)
+	return {"source_size":pack(original), "size":pack(image.get_size()), "_png":Marshalls.raw_to_base64(image.save_png_to_buffer())}
+
+static func rt() -> Dictionary:
+	var data = {"renderer":RenderingServer.get_current_rendering_method(),"driver":RenderingServer.get_current_rendering_driver_name(),"device":RenderingServer.get_video_adapter_name()}
+	if Engine.has_singleton("CageGraphicsSettings"):
+		data["cage"] = pack(Engine.get_singleton("CageGraphicsSettings").call("get_status"))
+	else:
+		data["cage"] = null
+		data["hint"] = "Open this project in FreeCager RT Preview to inspect CAGE policies."
+	return data
