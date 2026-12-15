@@ -2,6 +2,7 @@
 extends EditorPlugin
 
 const Bridge = preload("channel.gd")
+const Author = preload("author.gd")
 const C = preload("common.gd")
 const Log = preload("events.gd")
 const PROBE = "FreeCagerDebugProbe"
@@ -11,6 +12,7 @@ var transport = Bridge.new()
 var logbook = Log.new()
 var menu: MenuButton
 var rights := {}
+var authoring
 var services := {}
 var scene_hashes := {}
 
@@ -43,7 +45,7 @@ func _enter_tree() -> void:
 	set_process(true)
 
 func _install_services():
-	pass
+	authoring = Author.new(self)
 
 func _changed(root):
 	if root and root.scene_file_path and C.valid(root.scene_file_path):

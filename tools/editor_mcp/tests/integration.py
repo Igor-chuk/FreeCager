@@ -54,6 +54,36 @@ async def exercise(session):
     await invoke("workspace", screen="2D")
     await asyncio.sleep(.8)
     await invoke("capture", view="2d")
+    await invoke("snapshot", action="record")
+    await invoke("edit", changes=[{"op":"add","name":"Invalid","type":"Label"},{"op":"set","path":"Invalid","properties":{"missing":42}}], fail="INVALID_VALUE")
+    assert (await invoke("tree"))["total"] == 2
+    await invoke("edit", changes=[{"op":"set","path":"Welcome","properties":{"text":"Draft"}}],dry_run=True)
+    assert (await invoke("snapshot",action="diff"))["total"] == 0
+    await invoke("edit",changes=[{"op":"add","type":"Button","name":"Go","properties":{"text":"Start","position":[60,50]}},
+                                  {"op":"group","path":"Go","name":"hud"},
+                                  {"op":"add","type":"AnimationPlayer","name":"Anim"},
+                                  {"op":"animation","path":"Anim","name":"jump","duration":1,"tracks":[{"path":"Go","property":"position","keys":[[0,[60,50]],[1,[60,90]]]}]}],
+                 scene_id=state["scene_id"],version=state["version"])
+    assert (await invoke("snapshot", action="diff"))["total"] >= 2
+    await invoke("select", paths=["Go"])
+    await invoke("history", action="undo")
+    assert (await invoke("tree"))["total"] == 2
+    await invoke("history", action="redo")
+    assert (await invoke("tree"))["total"] == 4
+    await invoke("scene", action="save", confirm=True)
+    await invoke("scene", action="create", path="res://world.tscn")
+    await asyncio.sleep(.8)
+    assert (await invoke("status"))["root"] == "World"
+    await invoke("asset",action="create",path="res://gold.tres",properties={"albedo_color":"#edc445","metallic":.85})
+    await invoke("edit",changes=[{"op":"add","type":"MeshInstance3D","name":"Mirror","properties":{"mesh":{"new":"BoxMesh","properties":{"material":{"resource":"res://gold.tres"}}}}},
+                                  {"op":"add","type":"Camera3D","name":"Eye","properties":{"position":[0,0,4]}},
+                                  {"op":"add","type":"DirectionalLight3D","name":"Sun"},
+                                  {"op":"add","type":"CageWaterSurface3D","name":"Sea","properties":{"position":[0,-1,0]}}])
+    await invoke("inspect", path="Mirror", resource_chain=["mesh","material"],query="metallic")
+    await invoke("scene",action="save",confirm=True)
+    await invoke("workspace", screen="3D")
+    await asyncio.sleep(.8)
+    await invoke("capture", view="3d")
     await invoke("logs", errors_only=True)
 
 

@@ -9,6 +9,7 @@ from mcp.server.mcpserver import MCPServer
 from pydantic import Field
 
 from bridge import Project
+import author
 
 server = MCPServer("FreeCager", version="1.0", instructions=(
     "Work within the connected editor project. Start with status, tree and inspect. "
@@ -23,7 +24,8 @@ Target = Literal["editor", "game"]
 
 
 async def call(name, args, target="editor", timeout=15):
-    return await project.call(name, args, target, timeout)
+    payload = {k:v for k,v in args.items() if not callable(v)}
+    return await project.call(name, payload, target, timeout)
 
 
 @server.tool()
@@ -78,6 +80,9 @@ async def graphics(target: Target = "editor") -> t.CallToolResult:
 async def workspace(screen: Literal["2D", "3D", "Script"]) -> t.CallToolResult:
     """Switch editor workspace. Wait for the next render before calling capture."""
     return await call("workspace", locals())
+
+
+author.register(server, call)
 
 
 def main():
