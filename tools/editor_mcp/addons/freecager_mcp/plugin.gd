@@ -2,6 +2,8 @@
 extends EditorPlugin
 
 const Bridge = preload("channel.gd")
+const PackExporter = preload("export.gd")
+const Debug = preload("debug.gd")
 const Access = preload("access.gd")
 const Projects = preload("project.gd")
 const PlayService = preload("play.gd")
@@ -14,8 +16,10 @@ const RIGHTS = ["edit", "play", "code"]
 var transport = Bridge.new()
 var logbook = Log.new()
 var menu: MenuButton
+var exporter
 var debugger_view = EditorDebuggerPlugin.new()
 var rights := {}
+var debug
 var access
 var projects
 var playing
@@ -68,6 +72,9 @@ func _install_services():
 	playing = PlayService.new(self)
 	projects = Projects.new(self)
 	access = Access.new(self)
+	debug = Debug.new(self)
+	exporter = PackExporter.new(self)
+	add_export_plugin(exporter)
 
 
 func _changed(root):
@@ -104,6 +111,8 @@ func _exit_tree() -> void:
 	if playing:
 		playing.revoke()
 	transport.stop()
+	if exporter:
+		remove_export_plugin(exporter)
 	remove_debugger_plugin(debugger_view)
 	OS.remove_logger(logbook)
 	remove_control_from_container(CONTAINER_TOOLBAR, menu)
@@ -169,7 +178,11 @@ func dispatch(op: String, a: Dictionary) -> Dictionary:
 		"tree":
 			return C.tree(root, a)
 		"inspect":
-			return C.inspect(C.node(root, a.path), a)
+			var n = C.node(root, a.path)
+			var result = C.inspect(n, a)
+			if not result.has("error") and a.resource_chain.is_empty():
+				result.merge(Access.warnings(n), true)
+			return result
 		"logs":
 			return logbook.tail(a)
 		"graphics":

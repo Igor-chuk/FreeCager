@@ -3,10 +3,12 @@ extends RefCounted
 
 const C = preload("common.gd")
 const Values = preload("values.gd")
+var host: EditorPlugin
 
 
 func _init(plugin):
-	for op in ["api", "preview", "layout", "clip"]:
+	host = plugin
+	for op in ["api", "preview", "layout", "clip", "focus", "zoom2d"]:
 		plugin.services[op] = Callable(self, op)
 
 
@@ -106,6 +108,89 @@ func layout(root, a):
 		else EditorInterface.get_editor_viewport_2d()
 	)
 	return C.layout(n, view)
+
+
+# Godot's Scene dock exposes its scene Tree and rows through documented
+# Control/TreeItem APIs. Adapter intentionally fails closed if a fork changes
+# the dock contract (4.7 SceneTreeEditor, NodePath metadata, button ID 5).
+static func _scene_tree():
+	var main = EditorInterface.get_base_control().get_tree().root
+	for dock in main.find_children("*", "SceneTreeDock", true, false):
+		for editor in dock.find_children("*", "SceneTreeEditor", true, false):
+			for tree in editor.find_children("*", "Tree", false, false):
+				if tree.has_signal("item_icon_double_clicked") and tree.get_root():
+					return tree
+	return null
+
+
+static func warnings(n) -> Dictionary:
+	var tree = _scene_tree()
+	if not tree or not tree.get_root():
+		return {"warnings": null, "warning_source": "unavailable"}
+	var pending = [tree.get_root()]
+	var path = n.get_path()
+	while not pending.is_empty():
+		var row = pending.pop_back()
+		if row.get_metadata(0) == path:
+			var warnings_list = []
+			for i in row.get_button_count(0):
+				if row.get_button_id(0, i) == 5:
+					warnings_list.append(row.get_button_tooltip_text(0, i))
+			return {"warnings": warnings_list, "warning_source": "scene_dock"}
+		var child = row.get_first_child()
+		while child:
+			pending.append(child)
+			child = child.get_next()
+	return {"warnings": null, "warning_source": "not_in_scene_dock"}
+
+
+func focus(root, a):
+	var denied = host.require()
+	if denied:
+		return denied
+	if EditorInterface.is_playing_scene():
+		return C.error("PLAYING")
+	var n = C.node(root, a.path)
+	if not n or not (n is Node3D or n is CanvasItem):
+		return C.error("USE_CANVAS_ITEM_OR_NODE3D")
+	var tree = _scene_tree()
+	if not tree or not tree.has_signal("item_icon_double_clicked"):
+		return C.error("NATIVE_FOCUS_UNAVAILABLE", "Select node and press F in the viewport")
+	var screen = "3D" if n is Node3D else "2D"
+	EditorInterface.set_main_screen_editor(screen)
+	var selection = EditorInterface.get_selection()
+	selection.clear()
+	EditorInterface.edit_node(n)
+	if not n in selection.get_selected_nodes():
+		selection.add_node(n)
+	var row = tree.get_selected()
+	if not row or row.get_metadata(0) != n.get_path():
+		return C.error(
+			"NATIVE_FOCUS_NOT_SELECTED", "Wait for the Scene dock to select this node, or clear its filter"
+		)
+	tree.emit_signal("item_icon_double_clicked")
+	return {"focused": a.path, "screen": screen, "hint": "Capture the viewport on the next rendered frame."}
+
+
+func zoom2d(_root, a):
+	var denied = host.require()
+	if denied:
+		return denied
+	if EditorInterface.is_playing_scene():
+		return C.error("PLAYING")
+	EditorInterface.set_main_screen_editor("2D")
+	var widgets = EditorInterface.get_editor_main_screen().find_children("*", "EditorZoomWidget", true, false)
+	for widget in widgets:
+		if (
+			not widget.is_visible_in_tree()
+			or not widget.has_method("set_zoom")
+			or not widget.has_signal("zoom_changed")
+		):
+			continue
+		widget.set_zoom(float(a.factor))
+		widget.emit_signal("zoom_changed", widget.get_zoom())
+		return {"zoom": widget.get_zoom()}
+	return C.error("NATIVE_ZOOM_UNAVAILABLE", "Zoom in the 2D viewport")
 
 
 func clip(root, a):

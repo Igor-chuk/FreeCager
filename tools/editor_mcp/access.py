@@ -37,6 +37,16 @@ def register(server, call):
         return await call("layout", locals(), target)
 
     @server.tool()
+    async def focus(path: str) -> t.CallToolResult:
+        """Select and center a 2D/3D node using FreeCager's Scene dock focus action (viewport 0 for 3D). No synthetic OS input. Capture the next frame to see the result."""
+        return await call("focus", locals())
+
+    @server.tool()
+    async def zoom2d(factor: Annotated[float, Field(ge=0.125, le=8)]) -> t.CallToolResult:
+        """Set editor 2D zoom via the native visible zoom control; 1=100%. Use focus to center a node."""
+        return await call("zoom2d", locals())
+
+    @server.tool()
     async def clip(
         path: str, name: str = "", track: int = -1, offset: Offset = 0, limit: Limit = 70
     ) -> t.CallToolResult:

@@ -82,6 +82,14 @@ func scene(root, a):
 			var err = EditorInterface.save_scene()
 			if err != OK:
 				return C.error("SAVE_FAILED", error_string(err))
+		if (
+			root.scene_file_path != path
+			or path in EditorInterface.get_unsaved_scenes()
+			or not FileAccess.file_exists(path)
+		):
+			return C.error(
+				"SCENE_SAVE_NOT_CONFIRMED", "Check the scene tab and editor errors before retrying"
+			)
 		host._saved(path)
 		return {"saved": path, "sha256": FileAccess.get_sha256(path)}
 	if not C.valid(path, ["tscn", "scn"]):
@@ -182,6 +190,11 @@ func history(root, a):
 	destination.append(entry)
 	stack.version = _version(root)
 	stack.latest = _stack(root).get_current_action_name()
+	if undo:
+		var problem = entry.tx.verify_reversed()
+		if problem:
+			stacks.erase(root.get_instance_id())
+			return problem
 	return {"action": a.action, "change": entry.title, "version": stack.version}
 
 
@@ -198,7 +211,8 @@ func snapshot(root, a):
 			"trace": n.get_meta("_cage_scene_trace", -1),
 			"mirror": n.get_meta("cage_mirror", "inherit"),
 			"class": n.get_class(),
-			"groups": C.pack(n.get_groups())
+			"groups": C.pack(n.get_groups()),
+			"children_order": Array(n.get_children()).map(func(child): return str(child.name))
 		}
 		for p in n.get_property_list():
 			if (
@@ -219,7 +233,16 @@ func snapshot(root, a):
 		if links:
 			entry["signal_connections"] = links
 		if n is AnimationPlayer:
-			entry["animation_clips"] = C.pack(n.get_animation_list())
+			entry["animation_clips"] = Array(n.get_animation_list()).map(
+				func(name):
+					var clip = n.get_animation(name)
+					return {
+						"name": name,
+						"id": str(clip.get_instance_id()),
+						"length": clip.length,
+						"tracks": clip.get_track_count()
+					}
+			)
 		nodes[str(root.get_path_to(n))] = entry
 		todo.append_array(n.get_children())
 	var id = root.get_instance_id()
@@ -255,8 +278,135 @@ func snapshot(root, a):
 	return {"total": diff.size(), "diff": diff.slice(int(a.offset), int(a.offset + a.limit))}
 
 
+# A shared edit is opt-in and separate from undoable per-instance resource edits.
+# Compare the live cached asset to the freshly loaded disk object before touching
+# it. This adapter intentionally handles native text resources, not tool scripts,
+# imported assets, animation libraries or resources edited in a dirty scene.
+func _asset_state(resource, seen, depth := 0):
+	if resource == null:
+		return null
+	if resource.get_script() or depth > 12 or seen.size() > 1024:
+		return {"unsupported": true}
+	var id = resource.get_instance_id()
+	if seen.has(id):
+		return {"same_as": seen[id]}
+	seen[id] = seen.size()
+	var data = {"class": resource.get_class(), "properties": {}}
+	for p in resource.get_property_list():
+		if (
+			not p.usage & PROPERTY_USAGE_STORAGE
+			or p.name in ["resource_path", "resource_scene_unique_id", "script"]
+		):
+			continue
+		data.properties[p.name] = _asset_value(resource.get(p.name), seen, depth + 1)
+	return data
+
+
+func _asset_value(field, seen, depth):
+	if field == null:
+		return null
+	if depth > 12:
+		return {"unsupported": true}
+	if field is Resource:
+		return _asset_state(field, seen, depth) if field.is_built_in() else {"external": field.resource_path}
+	if field is Array:
+		if field.size() > 1024:
+			return {"unsupported": true}
+		return field.map(func(item): return _asset_value(item, seen, depth + 1))
+	if field is Dictionary:
+		if field.size() > 1024:
+			return {"unsupported": true}
+		var data = {}
+		for key in field:
+			if not key is String and not key is StringName and not key is int:
+				return {"unsupported": true}
+			data[key] = _asset_value(field[key], seen, depth + 1)
+		return data
+	if typeof(field) in [TYPE_OBJECT, TYPE_RID, TYPE_CALLABLE, TYPE_SIGNAL]:
+		return {"unsupported": true}
+	return field
+
+
+func _patch_shared(path, a):
+	var denied = _guard(null, a)
+	if denied:
+		return denied
+	if not a.confirm or not a.expected_sha256 or not a.properties:
+		return C.error(
+			"REVIEW_SHARED_ASSET", "Pass confirm, current expected_sha256 and non-empty properties"
+		)
+	if not C.valid(path, ["tres"]) or not FileAccess.file_exists(path):
+		return C.error("EXPECTED_NATIVE_TRES")
+	if (
+		EditorInterface.get_unsaved_scenes().size()
+		or EditorInterface.get_script_editor().get_unsaved_files().size()
+	):
+		return C.error("DIRTY_EDITOR", "Save or review open tabs before changing a shared resource")
+	if FileAccess.get_sha256(path) != a.expected_sha256:
+		return C.error("STALE_ASSET")
+	var asset = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_IGNORE)
+	if (
+		not asset
+		or asset.get_script()
+		or not (
+			asset is BaseMaterial3D
+			or asset is CanvasItemMaterial
+			or asset is PhysicsMaterial
+			or asset is Shape3D
+			or asset is Shape2D
+			or asset is Environment
+			or asset is StyleBoxFlat
+		)
+	):
+		return C.error(
+			"UNSUPPORTED_SHARED_TYPE", "Use an instance resource edit, or edit the original in Inspector"
+		)
+	var before = _asset_state(asset, {})
+	if "unsupported" in JSON.stringify(before):
+		return C.error("UNSUPPORTED_SHARED_STATE")
+	var cached = ResourceLoader.get_cached_ref(path)
+	if cached and _asset_state(cached, {}) != before:
+		return C.error(
+			"UNSAVED_SHARED_RESOURCE", "Live cached values differ from disk. Resolve in Inspector first."
+		)
+	var codec = Values.new()
+	var previous = {}
+	for key in a.properties:
+		var value = codec.property(asset, key, a.properties[key])
+		if codec.failure:
+			return codec.failure
+		previous[key] = C.pack(asset.get(key))
+		asset.set(key, value)
+	var temp = path.get_base_dir().path_join(
+		".mcp-" + Crypto.new().generate_random_bytes(12).hex_encode() + ".tres"
+	)
+	var err = ResourceSaver.save(asset, temp)
+	var uid = ResourceLoader.get_resource_uid(path)
+	if err == OK and uid >= 0:
+		err = ResourceSaver.set_uid(temp, uid)
+	if err == OK and FileAccess.get_sha256(path) != a.expected_sha256:
+		err = ERR_BUSY
+	if err == OK:
+		err = DirAccess.rename_absolute(temp, path)
+	if err != OK:
+		if FileAccess.file_exists(temp):
+			DirAccess.remove_absolute(temp)
+		return C.error("SHARED_WRITE_FAILED", error_string(err))
+	EditorInterface.get_resource_filesystem().update_file(path)
+	var refreshed = ResourceLoader.load(path, "", ResourceLoader.CACHE_MODE_REPLACE)
+	return {
+		"saved": path,
+		"mode": "shared",
+		"sha256": FileAccess.get_sha256(path),
+		"previous": previous,
+		"refreshed": refreshed != null
+	}
+
+
 func asset(_root, a):
 	var path = a.path
+	if a.action == "patch_shared":
+		return _patch_shared(path, a)
 	if a.action == "create":
 		var denied = _guard(_root, a)
 		if denied:
@@ -274,4 +424,6 @@ func asset(_root, a):
 		return {"created": path, "type": asset_object.get_class()}
 	if not C.valid(path, Values.ASSETS) or not ResourceLoader.exists(path):
 		return C.error("INVALID_RESOURCE_PATH")
-	return C.inspect(ResourceLoader.load(path), a)
+	var result = C.inspect(ResourceLoader.load(path), a)
+	result["sha256"] = FileAccess.get_sha256(path)
+	return result

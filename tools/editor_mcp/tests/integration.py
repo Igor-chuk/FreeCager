@@ -8,9 +8,11 @@ import base64
 import json
 import os
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters, stdio_client
@@ -23,6 +25,45 @@ parser.add_argument("--read-only", action="store_true", help="Verify default per
 opts = parser.parse_args()
 out = opts.output.resolve()
 out.mkdir(parents=True, exist_ok=True)
+
+
+def png_sample(path, x, y):
+    """Sample an 8-bit RGB(A) viewport PNG without any image dependencies."""
+    data = path.read_bytes()
+    width, height, bits, color, compress, filt, interlace = struct.unpack(">IIBBBBB", data[16:29])
+    assert bits == 8 and color in (2, 6) and not (compress or filt or interlace)
+    assert 0 <= x < width and 0 <= y < height, (x, y, width, height)
+    chunks = []
+    pos = 8
+    while pos < len(data):
+        size, tag = struct.unpack_from(">I4s", data, pos)
+        if tag == b"IDAT":
+            chunks.append(data[pos + 8 : pos + 8 + size])
+        pos += size + 12
+    raw = zlib.decompress(b"".join(chunks))
+    channels = {2: 3, 6: 4}[color]
+    line_width = width * channels
+    prev = bytearray(line_width)
+    for scan in range(y + 1):
+        start = scan * (line_width + 1)
+        mode = raw[start]
+        row = bytearray(raw[start + 1 : start + 1 + line_width])
+        for i in range(line_width):
+            a, c = (row[i - channels], prev[i - channels]) if i >= channels else (0, 0)
+            b = prev[i]
+            if mode == 1:
+                row[i] = (row[i] + a) & 255
+            elif mode == 2:
+                row[i] = (row[i] + b) & 255
+            elif mode == 3:
+                row[i] = (row[i] + (a + b) // 2) & 255
+            elif mode == 4:
+                p = a + b - c
+                row[i] = (row[i] + min((a, b, c), key=lambda q: abs(p - q))) & 255
+            else:
+                assert mode == 0
+        prev = row
+    return tuple(prev[x * channels : x * channels + 3])
 
 
 async def exercise(session, project):
@@ -54,6 +95,10 @@ async def exercise(session, project):
         await invoke("play", action="main", fail="PERMISSION_REQUIRED")
         await invoke("source", action="write", path="res://lab.gd", text="extends Node", fail="PERMISSION_REQUIRED")
         await invoke("workspace", screen="3D", fail="PERMISSION_REQUIRED")
+        await invoke("debugger", fail="PERMISSION_REQUIRED")
+        await invoke(
+            "export_data", action="pack", preset="Fixture Linux Data", confirm=True, fail="PERMISSION_REQUIRED"
+        )
         await invoke("scene", action="save", confirm=True, fail="PERMISSION_REQUIRED")
         return
     assert (await invoke("tree"))["total"] == 2
@@ -182,6 +227,61 @@ async def exercise(session, project):
     assert (await invoke("tree"))["total"] == 2
     await invoke("history", action="redo")
     assert (await invoke("tree"))["total"] == 4
+    # Reordering should be detectable and reversible, and node paths in clips protected.
+    await invoke("snapshot", action="record", name="before-order")
+    await invoke("edit", changes=[{"op": "move", "path": "Go", "parent": ".", "index": 0}])
+    diff = await invoke("snapshot", action="diff", name="before-order")
+    assert any(d.get("property") == "children_order" for d in diff["diff"])
+    await invoke("history", action="undo")
+    await invoke("edit", changes=[{"op": "rename", "path": "Go", "name": "Start"}], fail="BOUND_ANIMATION_PATH")
+    await invoke(
+        "edit",
+        changes=[
+            {
+                "op": "animation_key",
+                "path": "Anim",
+                "name": "jump",
+                "track": 0,
+                "key_index": 1,
+                "key_action": "update",
+                "time": 0.75,
+                "key_value": [75, 84],
+            }
+        ],
+    )
+    assert (await invoke("clip", path="Anim", name="jump", track=0))["items"][1]["value"] == [75, 84]
+    await invoke("history", action="undo")
+    assert (await invoke("clip", path="Anim", name="jump", track=0))["items"][1]["value"] == [60, 90]
+    await invoke(
+        "edit",
+        changes=[
+            {"op": "add", "name": "Floor", "type": "StaticBody2D"},
+            {"op": "add", "path": "Floor", "name": "Missing", "type": "CollisionShape2D"},
+            {
+                "op": "add",
+                "name": "Marker",
+                "type": "ColorRect",
+                "properties": {"position": [260, 180], "size": [64, 40], "color": "#f4b827"},
+            },
+        ],
+    )
+    await invoke("workspace", screen="2D")
+    await asyncio.sleep(0.8)
+    warning = await invoke("inspect", path="Floor/Missing")
+    assert (
+        warning["warning_source"] == "scene_dock" and warning["warnings"] and "shape" in warning["warnings"][0].lower()
+    ), warning
+    await invoke("zoom2d", factor=2)
+    await invoke("focus", path="Marker")
+    await asyncio.sleep(0.6)
+    marker = await invoke("layout", path="Marker")
+    assert abs(marker["transform"][0][0] - 2) < 0.01, marker
+    assert (
+        abs(marker["center"][0] - marker["size"][0] / 2) < 10 and abs(marker["center"][1] - marker["size"][1] / 2) < 10
+    ), marker
+    await invoke("capture", view="2d", width=1600)
+    pixel = png_sample(out / "2d.png", *(round(x) for x in marker["center"]))
+    assert all(abs(a - b) <= 3 for a, b in zip(pixel, (244, 184, 39))), (marker, pixel)
     await invoke("scene", action="save", confirm=True)
     await invoke("scene", action="create", path="res://world.tscn")
     await asyncio.sleep(0.8)
@@ -207,6 +307,9 @@ async def exercise(session, project):
     await invoke("inspect", path="Mirror", resource_chain=["mesh", "material"], query="metallic")
     await invoke("scene", action="save", confirm=True)
     await invoke("dependencies", path="res://world.tscn")
+    refs = await invoke("files", action="references", paths=["res://gold.tres"])
+    assert {"dependent": "res://world.tscn", "reference": "res://gold.tres"} in refs["items"], refs
+    await invoke("files", action="reveal", paths=["res://gold.tres"])
     await invoke(
         "edit",
         changes=[
@@ -221,11 +324,38 @@ async def exercise(session, project):
     ] > 0.8
     await invoke("history", action="undo")
     await invoke("scene", action="save", confirm=True)
+    shared = await invoke("asset", action="inspect", path="res://gold.tres", query="metallic")
+    await invoke(
+        "asset",
+        action="patch_shared",
+        path="res://gold.tres",
+        properties={"metallic": 0.72},
+        fail="REVIEW_SHARED_ASSET",
+    )
+    edit_result = await invoke(
+        "asset",
+        action="patch_shared",
+        path="res://gold.tres",
+        properties={"metallic": 0.72},
+        confirm=True,
+        expected_sha256=shared["sha256"],
+    )
+    assert edit_result["refreshed"] and edit_result["sha256"] != shared["sha256"]
+    assert (
+        abs(
+            (await invoke("inspect", path="Mirror", resource_chain=["mesh", "material"], query="metallic"))[
+                "properties"
+            ][0]["value"]
+            - 0.72
+        )
+        < 0.001
+    )
     await invoke("preview", path="Mirror")
     await invoke("workspace", screen="3D")
     await asyncio.sleep(0.8)
     await invoke("capture", view="3d")
     await invoke("layout", path="Mirror")
+    await invoke("focus", path="Mirror")
     await invoke("logs", errors_only=True)
     draft = project / "draft.gd"
     draft.write_text("extends Node\n# independent\n", encoding="utf-8")
@@ -288,7 +418,7 @@ async def exercise(session, project):
     assert not wrong["valid"]
     assert (await invoke("logs", errors_only=True))["events"]
     game_code = (
-        'extends Node2D\nvar hits: int = 0\nfunc _ready():\n\tprint("lab-ready")\n'
+        'extends Node2D\n@export var level: PackedScene\n@export var score_label: Label\n@export var rewards: Array[int] = [1]\nvar hits: int = 0\nfunc _ready():\n\tvar base_score := 10\n\tprint("lab-ready")\n\thits = base_score - 10\n'
         'func _input(event):\n\tif event.is_action_pressed("hit"):\n\t\thit()\n'
         'func hit():\n\thits += 1\n\t$Welcome.text = "Hit"\n'
     )
@@ -306,10 +436,44 @@ async def exercise(session, project):
         ],
     )
     assert (await invoke("inspect", path="Go"))["signals"]["pressed"]
+    await invoke("edit", changes=[{"op": "set", "properties": {"score_label": {"node": "Go"}}}], fail="INVALID_VALUE")
+    await invoke("edit", changes=[{"op": "set", "properties": {"rewards": [2, "not an int"]}}], fail="INVALID_VALUE")
+    await invoke(
+        "edit", changes=[{"op": "set", "properties": {"score_label": {"node": "../Other"}}}], fail="INVALID_VALUE"
+    )
+    await invoke(
+        "edit",
+        changes=[
+            {
+                "op": "set",
+                "properties": {
+                    "level": {"resource": "res://world.tscn"},
+                    "score_label": {"node": "Welcome"},
+                    "rewards": [2, 7, 9],
+                },
+            }
+        ],
+    )
+    assert (await invoke("inspect", path=".", query="score_label"))["properties"][0]["value"]["node"] == "Welcome"
+    assert (await invoke("inspect", path=".", query="rewards"))["properties"][0]["value"] == [2, 7, 9]
+    await invoke("history", action="undo")
+    assert (await invoke("inspect", path=".", query="rewards"))["properties"][0]["value"] == [1]
+    await invoke("history", action="redo")
     await invoke("scene", action="save", confirm=True)
     await invoke("play", action="main")
     await asyncio.sleep(4)
     assert (await invoke("runtime"))["scene"] == "res://lab.tscn"
+    exported = await invoke("inspect", path=".", target="game", query="score_label")
+    assert exported["properties"][0]["value"]["node"] == "Welcome", exported
+    assert (
+        next(
+            p
+            for p in (await invoke("inspect", path=".", target="game", query="level"))["properties"]
+            if p["name"] == "level"
+        )["value"]["resource"]
+        == "res://world.tscn"
+    )
+    assert (await invoke("inspect", path=".", target="game", query="rewards"))["properties"][0]["value"] == [2, 7, 9]
     assert "hit" in (await invoke("runtime"))["actions"]
     assert any(v["name"] == "hits" for v in (await invoke("watch"))["variables"])
     await invoke("watch", action="start", properties=["hits"], interval_ms=50, count=45)
@@ -339,6 +503,31 @@ async def exercise(session, project):
     await invoke(
         "source", action="write", path=title, text=game_code, expected_sha256=disk["sha256"], fail="OPEN_SCRIPT"
     )
+    assert (await invoke("source", action="breakpoint", path=title, line=8, enabled=True))["enabled"]
+    await invoke("play", action="main")
+    for _ in range(20):
+        await asyncio.sleep(0.2)
+        pause = await invoke("debugger")
+        if pause["paused"] and pause.get("frames"):
+            break
+    assert pause["paused"] and pause["frames"][0]["path"] == title, pause
+    await invoke("debugger", action="frame", frame=0)
+    await asyncio.sleep(0.35)
+    local = await invoke("debugger", action="locals")
+    assert any(v["name"] == "Locals/base_score" and v["value"] == 10 for v in local["variables"]), local
+    await invoke("debugger", action="over")
+    for _ in range(20):
+        await asyncio.sleep(0.2)
+        after = await invoke("debugger")
+        if after.get("frames") and after["frames"][0]["line"] != pause["frames"][0]["line"]:
+            break
+    assert after["paused"] and after["frames"][0]["line"] != pause["frames"][0]["line"], after
+    await invoke("debugger", action="resume")
+    await asyncio.sleep(0.6)
+    assert not (await invoke("debugger"))["paused"]
+    await invoke("play", action="stop")
+    await asyncio.sleep(0.6)
+    assert not (await invoke("source", action="breakpoint", path=title, line=8, enabled=False))["enabled"]
     assert (await invoke("source", action="breakpoint", path=title, line=3, enabled=True))["enabled"]
     assert not (await invoke("source", action="breakpoint", path=title, line=3, enabled=False))["enabled"]
     await invoke("source", action="close_clean", path=title, expected_sha256=disk["sha256"])
@@ -356,6 +545,45 @@ async def exercise(session, project):
     await asyncio.sleep(4)
     assert any("ready-fixed" in e["message"] for e in (await invoke("logs", target="game"))["events"])
     await invoke("play", action="stop")
+    await asyncio.sleep(0.8)
+    presets = await invoke("export_data")
+    assert any(preset["name"] == "Fixture Linux Data" for preset in presets["presets"]), presets
+    await invoke("export_data", action="pack", preset="Fixture Linux Data", fail="CONFIRM_LOCAL_EXPORT")
+    pack = await invoke("export_data", action="pack", preset="Fixture Linux Data", confirm=True)
+    artifact = project / pack["file"].removeprefix("res://")
+    assert artifact.read_bytes().startswith(b"GDPC") and artifact.stat().st_size == pack["bytes"]
+    standalone = project.parent / "standalone"
+    standalone.mkdir()
+    run = subprocess.run(
+        [
+            opts.editor.resolve(),
+            "--headless",
+            "--path",
+            standalone,
+            "--main-pack",
+            artifact,
+            "--audio-driver",
+            "Dummy",
+            "--quit-after",
+            "30",
+        ],
+        cwd=standalone,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+        env={
+            **os.environ,
+            "HOME": str(project.parent),
+            "XDG_CONFIG_HOME": str(project.parent / "pack-config"),
+            "XDG_DATA_HOME": str(project.parent / "pack-data"),
+            "XDG_CACHE_HOME": str(project.parent / "pack-cache"),
+        },
+    )
+    (out / "pck-run.log").write_text(run.stdout + "\n" + run.stderr)
+    assert "ready-fixed" in run.stdout and "SCRIPT ERROR:" not in run.stderr, run
+    assert not (standalone / ".godot/freecager_mcp/game/session").exists()
+    await invoke("export_data", action="pack", preset="Fixture Linux Data", confirm=True, fail="OUTPUT_EXISTS")
 
 
 async def main():

@@ -27,6 +27,7 @@ class Operation(BaseModel):
         "group",
         "ungroup",
         "animation",
+        "animation_key",
         "trace",
         "mirror",
         "resource",
@@ -46,7 +47,7 @@ class Operation(BaseModel):
     type: str | None = Field(None, description="Node class for add, e.g. MeshInstance3D, Label, Area2D")
     properties: dict[str, Any] | None = Field(
         None,
-        description="Inspector values. Vector arrays, hex colors, {resource:'res://…'} or {new:'BoxMesh',properties:{…}}.",
+        description="Inspector values. Typed JSON arrays, {node:'relative/path'}, vector arrays, hex colors, {resource:'res://…'} or {new:'BoxMesh',properties:{…}}.",
     )
     resource: str | None = Field(None, description="res:// path for instance or script")
     parent: str | None = Field(None, description="Destination for move, local transform retained")
@@ -56,6 +57,12 @@ class Operation(BaseModel):
     method: str | None = None
     duration: float | None = None
     loop: bool | None = None
+    track: int | None = Field(None, ge=0)
+    key_index: int | None = Field(None, ge=0)
+    key_action: Literal["insert", "update", "remove"] | None = None
+    key_value: Any = None
+    time: float | None = Field(None, ge=0)
+    replace: bool = Field(False, description="Explicitly replace an existing built-in clip and its value tracks")
     tracks: list[dict] | None = Field(
         None, description="Value tracks: [{path:'Actor',property:'position',keys:[[0,[0,0]],[1,[20,0]]]}]"
     )
@@ -109,7 +116,7 @@ def register(server, call):
 
     @server.tool()
     async def asset(
-        action: Literal["inspect", "create"],
+        action: Literal["inspect", "create", "patch_shared"],
         path: str,
         type: str = "StandardMaterial3D",
         properties: dict = {},
@@ -117,6 +124,8 @@ def register(server, call):
         query: str = "",
         offset: Offset = 0,
         limit: Limit = 70,
+        expected_sha256: str = "",
+        confirm: bool = False,
     ) -> t.CallToolResult:
-        """Inspect a project resource or create a NEW res://*.tres. Assign via edit {resource:'res://…'}. Resource creation persists immediately."""
+        """Inspect a project resource or create a NEW res://*.tres. Shared patch is explicit, guarded by confirmation, SHA and clean cached state; it affects all uses. For a local undoable change use edit resource. Assign via edit {resource:'res://…'}. Resource creation persists immediately."""
         return await call("asset", locals())

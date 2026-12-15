@@ -18,6 +18,14 @@ def register(server, call):
         return await call("runtime", locals(), "game")
 
     @server.tool()
+    async def debugger(
+        action: Literal["status", "break", "resume", "into", "over", "out", "frame", "locals"] = "status",
+        frame: Annotated[int, Field(ge=0, le=500)] = 0,
+    ) -> t.CallToolResult:
+        """Native debugger controls for one MCP-launched game. Break/resume/step, list current frames, select a frame and read locals/members. No eval or remote attachment. Use runtime pause for gameplay pause."""
+        return await call("debugger", locals())
+
+    @server.tool()
     async def performance(reset: bool = False) -> t.CallToolResult:
         """Sample real play telemetry: last 360 frame intervals and percentiles, CPU/physics time (s), draw calls, primitives, active objects and memory (bytes). reset clears the window after reading."""
         return await call("performance", locals(), "game")

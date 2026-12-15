@@ -12,6 +12,7 @@ var owned = []
 var changed = []
 var root: Node
 var code_enabled: bool
+var prior_fields := {}
 
 
 func _notification(what):
@@ -43,6 +44,7 @@ func commit(label: String, forward: bool, execute: bool):
 
 func run(scene: Node, edits: Array, allow_code: bool, dry_run: bool) -> Dictionary:
 	root = scene
+	codec.scene_root = root
 	code_enabled = allow_code
 	if not root:
 		return C.error("NO_SCENE")
@@ -53,11 +55,17 @@ func run(scene: Node, edits: Array, allow_code: bool, dry_run: bool) -> Dictiona
 			apply(false)
 			var err = result if result is Dictionary else C.error("INVALID_OPERATION")
 			err["failed_index"] = i
+			var residual = verify_reversed()
+			if residual:
+				return residual
 			err["rolled_back"] = true
 			return err
 		changed.append(result)
 	if dry_run:
 		apply(false)
+		var residual = verify_reversed()
+		if residual:
+			return residual
 	return {"operations": changed, "dry_run": dry_run}
 
 
@@ -100,6 +108,29 @@ func _stored(n):
 	return fields
 
 
+func verify_reversed():
+	for id in prior_fields:
+		var n = instance_from_id(id)
+		if not is_instance_valid(n) or not n.is_inside_tree() or not (n == root or root.is_ancestor_of(n)):
+			continue
+		var restored = _stored(n)
+		var saved = prior_fields[id]
+		if n.get_script() != saved[0]:
+			continue  # A script attachment was undone; its placeholders no longer exist.
+		var before = saved[1]
+		for key in before:
+			if key not in restored or restored[key] != before[key]:
+				EditorInterface.mark_scene_as_unsaved()
+				return {
+					"error": "ROLLBACK_INCOMPLETE",
+					"hint": "A native setter retained a side effect. Review this node before saving.",
+					"path": str(root.get_path_to(n)),
+					"property": key,
+					"rolled_back": false
+				}
+	return {}
+
+
 func _store_property(n, key, value, siblings):
 	n.set(key, value)
 	for field in siblings:
@@ -127,6 +158,8 @@ func _set_property(n, key, value) -> Dictionary:
 			"COMPOUND_SETTER", "This property can rebuild native state. Use the dedicated editor for " + key
 		)
 	var before = _stored(n)
+	if not prior_fields.has(n.get_instance_id()):
+		prior_fields[n.get_instance_id()] = [n.get_script(), before]
 	var old = n.get(key)
 	n.set(key, value)
 	var after = _stored(n)
@@ -145,6 +178,55 @@ func _set_property(n, key, value) -> Dictionary:
 	backwards.push_front(_store_property.bind(n, key, old, undo))
 	if canonical != value and not is_same(old, value) and canonical == old:
 		return C.error("SET_REJECTED", key)
+	return {}
+
+
+func _inside(branch, n):
+	return n != null and (n == branch or branch.is_ancestor_of(n))
+
+
+func _path_conflict(branch, removing := false):
+	# A bound NodePath may be in an animation or a native/exported property.
+	# There is no public editor API to update these atomically across owners.
+	var queue = [root]
+	while queue:
+		var n = queue.pop_back()
+		queue.append_array(n.get_children())
+		if n is AnimationMixer:
+			var base = n.get_node_or_null(n.root_node)
+			for clip in n.get_animation_list():
+				var anim = n.get_animation(clip)
+				if not anim or not base:
+					continue
+				for i in anim.get_track_count():
+					var at = base.get_node_or_null(NodePath(anim.track_get_path(i).get_concatenated_names()))
+					if _inside(branch, base) or _inside(branch, at):
+						return C.error(
+							"BOUND_ANIMATION_PATH",
+							(
+								"%s → %s track %d (%s). Repath it in FreeCager before structural changes."
+								% [root.get_path_to(n), clip, i, anim.track_get_path(i)]
+							)
+						)
+		for p in n.get_property_list():
+			if removing and p.usage & PROPERTY_USAGE_STORAGE and p.hint == PROPERTY_HINT_NODE_TYPE:
+				var referenced = n.get(p.name)
+				if referenced is Node and _inside(branch, referenced) and not _inside(branch, n):
+					return C.error(
+						"BOUND_NODE_REFERENCE",
+						"Clear %s.%s before removing the referenced node" % [root.get_path_to(n), p.name]
+					)
+			if p.type != TYPE_NODE_PATH or not p.usage & PROPERTY_USAGE_STORAGE:
+				continue
+			var path = n.get(p.name)
+			if not path is NodePath or path.is_empty():
+				continue
+			var dest = n.get_node_or_null(NodePath(path.get_concatenated_names()))
+			if _inside(branch, dest) != _inside(branch, n):
+				return C.error(
+					"BOUND_NODE_PATH",
+					"%s.%s → %s. Update in FreeCager before moving it." % [root.get_path_to(n), p.name, path]
+				)
 	return {}
 
 
@@ -180,6 +262,9 @@ func _operation(op: Dictionary):
 		):
 			return C.error("BAD_OR_DUPLICATE_NAME", str(title))
 		if kind == "rename":
+			var conflict = _path_conflict(n)
+			if conflict:
+				return conflict
 			record(n.set_name.bind(title), n.set_name.bind(n.name))
 		else:
 			var child
@@ -231,6 +316,9 @@ func _operation(op: Dictionary):
 	elif kind == "remove":
 		if n == root:
 			return C.error("ROOT_IS_PROTECTED")
+		var conflict = _path_conflict(n, true)
+		if conflict:
+			return conflict
 		var parent = n.get_parent()
 		owned.append(n)
 		record(parent.remove_child.bind(n), _attach.bind(parent, n, n.get_index(), _owned_descendants(n)))
@@ -258,6 +346,9 @@ func _operation(op: Dictionary):
 		if parent == n.get_parent():
 			record(parent.move_child.bind(n, int(index)), parent.move_child.bind(n, n.get_index()))
 		else:
+			var conflict = _path_conflict(n)
+			if conflict:
+				return conflict
 			if parent.has_node(NodePath(str(n.name))):
 				return C.error("NAME_CONFLICT")
 			var members = _owned_descendants(n)
@@ -338,6 +429,8 @@ func _operation(op: Dictionary):
 		record(n.set_meta.bind(key, value), restore)
 	elif kind == "animation":
 		return _animation(n, op)
+	elif kind == "animation_key":
+		return _animation_key(n, op)
 	elif kind != "rename":
 		return C.error("UNKNOWN_OPERATION", str(kind))
 	return {"op": kind, "path": str(root.get_path_to(n)), "id": str(n.get_instance_id())}
@@ -393,6 +486,81 @@ func _resource(n, op):
 	return {"localized": chain, "class": parent.get_class(), "path": op.path}
 
 
+func _set_clip(lib, name, clip):
+	if lib.has_animation(name):
+		lib.remove_animation(name)
+	lib.add_animation(name, clip)
+
+
+func _animation_key(player, op):
+	if not player is AnimationPlayer:
+		return C.error("NOT_ANIMATION_PLAYER")
+	var title = op.get("name", "")
+	var library = (
+		player.get_animation_library(title.get_slice("/", 0) if "/" in title else "")
+		if player.has_animation(title)
+		else null
+	)
+	var short_name = title.get_file()
+	var original = player.get_animation(title) if library else null
+	if not original or not library.is_built_in() or not original.is_built_in() or original.get_script():
+		return C.error(
+			"EXPECTED_BUILTIN_CLIP",
+			"Work on a local animation library; external resources cannot be changed here"
+		)
+	var track = int(op.get("track", -1))
+	if (
+		track < 0
+		or track >= original.get_track_count()
+		or original.track_get_type(track) != Animation.TYPE_VALUE
+	):
+		return C.error("EXPECTED_VALUE_TRACK")
+	var action = op.get("key_action", "")
+	var index = int(op.get("key_index", -1))
+	if (
+		not action in ["insert", "update", "remove"]
+		or (action != "insert" and (index < 0 or index >= original.track_get_key_count(track)))
+	):
+		return C.error("INVALID_KEY_OPERATION")
+	var copy_clip = original.duplicate(false)
+	if action == "remove":
+		copy_clip.track_remove_key(track, index)
+	else:
+		var has_time = op.has("time")
+		var at = float(op.get("time", 0.0))
+		if action == "update" and not has_time:
+			at = original.track_get_key_time(track, index)
+		if (action == "insert" and not has_time) or at < 0 or at > original.length:
+			return C.error("INVALID_KEY_TIME")
+		var track_path = original.track_get_path(track)
+		var base = player.get_node_or_null(player.root_node)
+		var target = base.get_node_or_null(NodePath(track_path.get_concatenated_names())) if base else null
+		if (
+			not target
+			or not (root == target or root.is_ancestor_of(target))
+			or track_path.get_subname_count() != 1
+		):
+			return C.error("UNSUPPORTED_TRACK", "Use simple property paths within the active scene")
+		var value
+		if op.has("key_value"):
+			value = codec.property(target, str(track_path.get_subname(0)), op.key_value)
+			if codec.failure:
+				return codec.failure
+		elif action == "update":
+			value = original.track_get_key_value(track, index)
+		else:
+			return C.error("KEY_VALUE_REQUIRED")
+		var collision = original.track_find_key(track, at, Animation.FIND_MODE_EXACT)
+		if collision != -1 and (action == "insert" or collision != index):
+			return C.error("DUPLICATE_KEY_TIME")
+		var transition = original.track_get_key_transition(track, index) if action == "update" else 1.0
+		if action == "update":
+			copy_clip.track_remove_key(track, index)
+		copy_clip.track_insert_key(track, at, value, transition)
+	record(_set_clip.bind(library, short_name, copy_clip), _set_clip.bind(library, short_name, original))
+	return {"clip": title, "action": action, "track": track, "keys": copy_clip.track_get_key_count(track)}
+
+
 func _animation(player, op):
 	if not player is AnimationPlayer:
 		return C.error("NOT_ANIMATION_PLAYER")
@@ -444,7 +612,13 @@ func _animation(player, op):
 	if not library:
 		library = AnimationLibrary.new()
 		record(player.add_animation_library.bind("", library), player.remove_animation_library.bind(""))
-	if not library.is_built_in() or library.has_animation(title):
-		return C.error("CLIP_EXISTS_OR_EXTERNAL")
-	record(library.add_animation.bind(title, anim), library.remove_animation.bind(title))
+	if not library.is_built_in():
+		return C.error("EXTERNAL_LIBRARY")
+	if library.has_animation(title):
+		var original = library.get_animation(title)
+		if not op.get("replace", false) or not original.is_built_in():
+			return C.error("CLIP_EXISTS_OR_EXTERNAL")
+		record(_set_clip.bind(library, title, anim), _set_clip.bind(library, title, original))
+	else:
+		record(library.add_animation.bind(title, anim), library.remove_animation.bind(title))
 	return {"op": "animation", "name": title, "tracks": tracks.size()}

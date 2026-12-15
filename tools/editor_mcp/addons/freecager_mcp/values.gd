@@ -58,6 +58,7 @@ const TYPES = [
 	"ShaderMaterial"
 ]
 var failure := {}
+var scene_root: Node
 
 
 func reject(why):
@@ -109,10 +110,14 @@ func resource(value: Dictionary, depth := 0):
 		return reject("Resources nested too deeply")
 	if value.has("resource"):
 		var path = value.resource
-		if not path is String or not C.valid(path, ASSETS) or not ResourceLoader.exists(path):
+		if (
+			not path is String
+			or not C.valid(path, ASSETS + ["tscn", "scn"])
+			or not ResourceLoader.exists(path)
+		):
 			return reject("Use an existing project resource, not a script or scene")
 		var asset = ResourceLoader.load(path)
-		if not asset or asset is Script or asset is PackedScene:
+		if not asset or asset is Script:
 			return reject("Resource cannot be loaded")
 		return asset
 	var kind = value.get("new", "")
@@ -171,7 +176,13 @@ func property(target, key, value, depth := 0):
 		):
 			if not value is String or not C.valid(value):
 				return reject("This property needs a local resource path")
-		var output = convert_value(p.type, value, depth)
+		var output
+		if p.type == TYPE_OBJECT and p.hint == PROPERTY_HINT_NODE_TYPE:
+			output = _node_ref(value, p.hint_string, target)
+		elif p.type == TYPE_ARRAY:
+			output = _typed_array(target, p, value, depth)
+		else:
+			output = convert_value(p.type, value, depth)
 		if failure:
 			return null
 		if (
@@ -179,13 +190,84 @@ func property(target, key, value, depth := 0):
 			and output != null
 			and p.hint == PROPERTY_HINT_RESOURCE_TYPE
 			and p.hint_string
+			and not _is_type(output, p.hint_string)
 		):
-			for cls in p.hint_string.split(","):
-				if output.is_class(cls):
-					return output
 			return reject("Expected " + p.hint_string + ", received " + output.get_class())
 		return output
 	return reject("Unknown inspector property " + key + "; call inspect first")
+
+
+func _node_ref(value, type, target):
+	if value == null:
+		return null
+	if not target is Node or not value is Dictionary or not value.get("node") is String or value.size() != 1:
+		return reject("Use {node: 'Scene/relative/path'} or null")
+	var n = C.node(scene_root, value.node)
+	if not n or (n != scene_root and n.owner != scene_root):
+		return reject("Only authored nodes in the current scene can be referenced")
+	if not _is_type(n, type):
+		return reject("Expected " + type + ", received " + n.get_class())
+	return n
+
+
+func _is_type(object, type):
+	for name in type.split(","):
+		if not name or object.is_class(name):
+			return true
+		var script = object.get_script()
+		while script:
+			if script.get_global_name() == name:
+				return true
+			script = script.get_base_script()
+	return false
+
+
+func _typed_array(target, p, value, depth):
+	if depth > 8 or not value is Array or value.size() > 1024:
+		return reject("Use a JSON array with at most 1024 elements")
+	var current = target.get(p.name)
+	var spec = p.hint_string.split(":", false, 1)
+	var shape = spec[0].split("/") if not spec.is_empty() else PackedStringArray()
+	var type = TYPE_NIL
+	var class_name_hint = ""
+	var script: Script
+	var hint = PROPERTY_HINT_NONE
+	if current is Array and current.is_typed():
+		type = current.get_typed_builtin()
+		class_name_hint = current.get_typed_class_name()
+		script = current.get_typed_script()
+	elif p.hint == PROPERTY_HINT_TYPE_STRING and not shape.is_empty() and shape[0].is_valid_int():
+		type = int(shape[0])
+		hint = int(shape[1]) if shape.size() > 1 else PROPERTY_HINT_NONE
+		if type == TYPE_OBJECT:
+			if spec.size() != 2 or not ClassDB.class_exists(spec[1]):
+				return reject("Unsupported typed object array")
+			class_name_hint = spec[1]
+	if type in [TYPE_ARRAY, TYPE_DICTIONARY, TYPE_CALLABLE, TYPE_RID, TYPE_SIGNAL] or type >= TYPE_MAX:
+		return reject("Unsupported element type")
+	var items = []
+	for v in value:
+		if (
+			type == TYPE_OBJECT
+			and (hint == PROPERTY_HINT_NODE_TYPE or ClassDB.is_parent_class(class_name_hint, "Node"))
+		):
+			items.append(_node_ref(v, class_name_hint, target))
+		elif type != TYPE_NIL:
+			items.append(convert_value(type, v, depth + 1))
+		else:
+			# Untyped arrays are inert JSON values, not implicit object references.
+			items.append(v)
+		if failure:
+			return null
+		if type == TYPE_OBJECT and items[-1] != null and not _is_type(items[-1], class_name_hint):
+			return reject("Array element must be a " + class_name_hint)
+		if type == TYPE_OBJECT and script and items[-1] != null:
+			var at = items[-1].get_script()
+			while at and at != script:
+				at = at.get_base_script()
+			if not at:
+				return reject("Array element has the wrong script type")
+	return Array(items, type, class_name_hint, script) if type != TYPE_NIL else items
 
 
 func convert_value(type, value, depth := 0):

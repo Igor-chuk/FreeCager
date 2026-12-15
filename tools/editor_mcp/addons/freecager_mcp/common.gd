@@ -188,8 +188,18 @@ static func inspect(target, args: Dictionary) -> Dictionary:
 				"name": p.name,
 				"type": type_string(p.type),
 				"value": pack(target.get(p.name)),
+				"hint_kind": int(p.hint),
 				"read_only": bool(p.usage & PROPERTY_USAGE_READ_ONLY)
 			}
+			if target is Node and target.get(p.name) is Node:
+				var origin = (
+					target.get_tree().edited_scene_root
+					if Engine.is_editor_hint()
+					else target.get_tree().current_scene
+				)
+				var dest = target.get(p.name)
+				if origin and (origin == dest or origin.is_ancestor_of(dest)):
+					item["value"]["node"] = str(origin.get_path_to(dest))
 			if p.hint_string:
 				item["hint"] = p.hint_string.left(800)
 			items.append(item)
@@ -202,11 +212,8 @@ static func inspect(target, args: Dictionary) -> Dictionary:
 	}
 	if target is Node:
 		data["groups"] = pack(target.get_groups())
-		data["warnings"] = (
-			pack(target.get_configuration_warnings())
-			if target.has_method("get_configuration_warnings")
-			else []
-		)
+		data["warnings"] = null
+		data["warning_source"] = "editor_only"
 		var signals = {}
 		for sig in target.get_signal_list():
 			var links = []
@@ -270,7 +277,7 @@ static func layout(n, view):
 		return error("NO_VIEWPORT")
 	var data = {"size": pack(view.get_visible_rect().size)}
 	if n is CanvasItem:
-		var transform = n.get_global_transform_with_canvas()
+		var transform = view.get_global_canvas_transform() * n.get_global_transform_with_canvas()
 		data["visible"] = n.is_visible_in_tree()
 		data["transform"] = pack(transform)
 		data["pixel"] = pack(transform.origin)

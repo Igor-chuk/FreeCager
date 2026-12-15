@@ -14,7 +14,7 @@ Limit = Annotated[int, Field(ge=1, le=300)]
 def register(server, call):
     @server.tool()
     async def files(
-        action: Literal["list", "search", "rescan", "reimport"] = "list",
+        action: Literal["list", "search", "rescan", "reimport", "references", "reveal"] = "list",
         query: str = "",
         base: str = "res://",
         paths: list[str] = [],
@@ -22,8 +22,19 @@ def register(server, call):
         limit: Limit = 80,
         file_offset: Offset = 0,
     ) -> t.CallToolResult:
-        """Browse EditorFileSystem by path/type, search project source text by substring, rescan, or reimport existing paths. Search pages use next_offset; after a chunk, use next_file_offset with offset=0."""
+        """Browse EditorFileSystem by path/type, search source text, rescan, reimport, find reverse native dependencies or reveal one path in the Filesystem dock. references/reveal require paths=[res://...]. Search pages use next_offset; after a chunk, use next_file_offset with offset=0."""
         return await call("files", locals(), timeout=60)
+
+    @server.tool()
+    async def export_data(
+        action: Literal["list", "pack"] = "list",
+        preset: str = "",
+        platform: str = "",
+        name: str = "playtest.pck",
+        confirm: bool = False,
+    ) -> t.CallToolResult:
+        """List names/platforms of native presets or export a local PCK in the in-project cache, never a deployment. Confirm after reviewing included data. Requires edit+code for pack. No template install, executable or arbitrary path."""
+        return await call("export_data", locals(), timeout=180)
 
     @server.tool()
     async def folder(path: str) -> t.CallToolResult:

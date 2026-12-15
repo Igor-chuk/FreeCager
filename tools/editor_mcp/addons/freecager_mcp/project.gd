@@ -57,6 +57,57 @@ func _page(items, a):
 
 
 func files(_root, a):
+	if a.action == "reveal":
+		if host.require():
+			return host.require()
+		if (
+			a.paths.size() != 1
+			or not C.valid(a.paths[0])
+			or not (FileAccess.file_exists(a.paths[0]) or DirAccess.dir_exists_absolute(a.paths[0]))
+		):
+			return C.error("NEED_ONE_PROJECT_PATH")
+		EditorInterface.get_file_system_dock().navigate_to_path(a.paths[0])
+		return {
+			"revealed": a.paths[0],
+			"hint":
+			"Use the Filesystem dock's Move/Duplicate actions to preserve references. Rescan afterwards."
+		}
+	if a.action == "references":
+		if a.paths.size() != 1 or not C.valid(a.paths[0]):
+			return C.error("NEED_ONE_PROJECT_PATH")
+		var asset = a.paths[0]
+		var out = []
+		var dirs = [fs.get_filesystem()]
+		var offset = int(a.file_offset)
+		var visited = 0
+		while dirs:
+			var dir = dirs.pop_back()
+			for i in dir.get_subdir_count():
+				var child = dir.get_subdir(i)
+				if C.valid(child.get_path().trim_suffix("/")):
+					dirs.append(child)
+			for i in dir.get_file_count():
+				var path = dir.get_file_path(i)
+				if (
+					not C.valid(path)
+					or not path.get_extension() in ["tscn", "scn", "tres", "res", "gd", "cager"]
+				):
+					continue
+				visited += 1
+				if visited <= offset:
+					continue
+				if visited > offset + 1500:
+					var result = _page(out, a)
+					result["next_file_offset"] = offset + 1500
+					return result
+				for dep in ResourceLoader.get_dependencies(path):
+					if dep.split("::")[-1] == asset:
+						out.append({"dependent": path, "reference": asset})
+						break
+		var result = _page(out, a)
+		result["next_file_offset"] = null
+		result["limits"] = "Indexed dependencies only; files search can find hard-coded paths not tracked by ResourceLoader"
+		return result
 	if a.action in ["rescan", "reimport"]:
 		var denied = _write()
 		if denied:
