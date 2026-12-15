@@ -25,7 +25,7 @@ out = opts.output.resolve()
 out.mkdir(parents=True, exist_ok=True)
 
 
-async def exercise(session):
+async def exercise(session, project):
     info = await session.initialize()
     print("MCP initialized:", info.server_info.name, info.protocol_version)
     tools = await session.list_tools()
@@ -57,6 +57,38 @@ async def exercise(session):
         await invoke("scene", action="save", confirm=True, fail="PERMISSION_REQUIRED")
         return
     assert (await invoke("tree"))["total"] == 2
+    hero = [{"op": "add", "name": "Hero", "type": "Sprite2D", "properties": {"hframes": 4, "frame": 3}}]
+    await invoke("edit", changes=hero)
+    await invoke("scene", action="save", confirm=True)
+    await invoke("snapshot", action="record", name="before-frame")
+    baseline = await invoke("status")
+    disk = (project / "lab.tscn").read_bytes()
+    clamp = {"op": "set", "path": "Hero", "properties": {"hframes": 1}}
+
+    async def verify_frame(check_status=True):
+        assert (await invoke("snapshot", action="diff", name="before-frame"))["total"] == 0
+        values = {
+            row["name"]: row["value"] for row in (await invoke("inspect", path="Hero", query="frame"))["properties"]
+        }
+        assert values["hframes"] == 4 and values["frame"] == 3, values
+        state = await invoke("status")
+        if check_status:
+            assert state["version"] == baseline["version"] and not state["unsaved"], state
+        assert (project / "lab.tscn").read_bytes() == disk
+
+    await invoke("edit", changes=[clamp], dry_run=True)
+    await verify_frame()
+    await invoke("edit", changes=[clamp, {"op": "set", "properties": {"missing": 42}}], fail="INVALID_VALUE")
+    await verify_frame()
+    await invoke("edit", changes=[clamp])
+    await invoke("history", action="undo")
+    await verify_frame(False)
+    await invoke("history", action="redo")
+    assert (await invoke("snapshot", action="diff", name="before-frame"))["total"] >= 2
+    await invoke("history", action="undo")
+    await invoke("edit", changes=[{"op": "remove", "path": "Hero"}])
+    await invoke("scene", action="save", confirm=True)
+    state = await invoke("status")
     await invoke("inspect", path="Welcome", query="text")
     await invoke("classes", query="Cage")
     assert (await invoke("files", action="list"))["total"] >= 2
@@ -195,6 +227,22 @@ async def exercise(session):
     await invoke("capture", view="3d")
     await invoke("layout", path="Mirror")
     await invoke("logs", errors_only=True)
+    draft = project / "draft.gd"
+    draft.write_text("extends Node\n# independent\n", encoding="utf-8")
+    await invoke("source", action="open", path="res://draft.gd")
+    await asyncio.sleep(0.5)
+    (project / ".test_unsaved").touch()
+    await asyncio.sleep(0.9)
+    tabs = await invoke("source", action="tabs")
+    assert "#UNSAVED_DRAFT" in tabs["buffer"]["text"], tabs
+    untouched = (project / "world.tscn").read_bytes()
+    await invoke("scene", action="save", confirm=True, fail="UNSAVED_SCRIPTS")
+    await invoke("scene", action="save", path="res://alternate.tscn", confirm=True, fail="UNSAVED_SCRIPTS")
+    assert (project / "world.tscn").read_bytes() == untouched
+    assert not (project / "alternate.tscn").exists() and draft.read_text() == "extends Node\n# independent\n"
+    assert "#UNSAVED_DRAFT" in (await invoke("source", action="tabs"))["buffer"]["text"]
+    (project / ".test_discard").touch()
+    await asyncio.sleep(0.6)
     await invoke("play", action="current")
     await asyncio.sleep(4)
     game = await invoke("runtime")
@@ -213,6 +261,20 @@ async def exercise(session):
 
     await invoke("scene", action="open", path="res://lab.tscn")
     await asyncio.sleep(0.8)
+    named = "res://xp.gd"
+    xp = await invoke(
+        "source", action="write", path=named, text="class_name AwardXP\nextends Node\nvar rank: int = 3\n"
+    )
+    await invoke("files", action="rescan")
+    await asyncio.sleep(1.0)
+    invalid = await invoke(
+        "source", action="validate", path=named, text="class_name AwardXP\nextends Node\nvar rank: int = 'bad'\n"
+    )
+    assert not invalid["valid"]
+    xp = await invoke(
+        "source", action="replace", path=named, match_text="= 3", text="= 4", expected_sha256=xp["sha256"]
+    )
+    assert xp["valid"] and "rank: int = 4" in (await invoke("source", action="read", path=named))["text"]
     title = "res://lab.gd"
     assert (
         await invoke(
@@ -309,7 +371,7 @@ async def main():
             '[plugin]\nname="Test bootstrap"\nauthor="Test"\nversion="1"\ndescription="Test only"\nscript="start.gd"\n'
         )
         (starter / "start.gd").write_text(
-            '@tool\nextends EditorPlugin\nfunc _enter_tree():\n\tcall_deferred("enable")\nfunc enable():\n\tEditorInterface.set_plugin_enabled("freecager_mcp",true)\n'
+            '@tool\nextends EditorPlugin\nvar drafted=false\nfunc _enter_tree():\n\tcall_deferred("enable")\nfunc enable():\n\tEditorInterface.set_plugin_enabled("freecager_mcp",true)\nfunc _process(_delta):\n\tvar script_editor = EditorInterface.get_script_editor()\n\tif not drafted and FileAccess.file_exists("res://.test_unsaved"):\n\t\tdrafted=true\n\t\tvar editor=script_editor.get_current_editor().get_base_editor()\n\t\teditor.set_caret_line(1)\n\t\teditor.insert_text_at_caret("#UNSAVED_DRAFT ")\n\tif drafted and FileAccess.file_exists("res://.test_discard"):\n\t\tscript_editor.close_file("res://draft.gd")\n\t\tset_process(false)\n'
         )
         with (project / "project.godot").open("a") as f:
             f.write('\n[editor_plugins]\nenabled=PackedStringArray("res://addons/enable_fixture/plugin.cfg")\n')
@@ -361,7 +423,7 @@ async def main():
                 async with stdio_client(params) as (read, write):
                     async with ClientSession(read, write) as session:
                         try:
-                            await exercise(session)
+                            await exercise(session, project)
                         finally:
                             await session.call_tool("play", {"action": "stop"})
                             await asyncio.sleep(0.8)

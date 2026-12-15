@@ -153,12 +153,12 @@ func dependencies(_root, a):
 func _syntax(text, path):
 	# A non-tool GDScript parser pass; the project author must trust the source.
 	var probe = GDScript.new()
-	probe.resource_path = path.get_base_dir().path_join(
-		".mcp-" + Crypto.new().generate_random_bytes(8).hex_encode() + "." + path.get_extension()
-	)
+	# Use the canonical source identity for class_name and relative preload.
+	# Unlike resource_path/take_over_path, this does not take the live cache slot.
+	probe.set_path_cache(path)
 	probe.source_code = text
 	var err = probe.reload()
-	probe.resource_path = ""
+	probe.set_path_cache("")
 	return {
 		"valid": err == OK,
 		"message": error_string(err),

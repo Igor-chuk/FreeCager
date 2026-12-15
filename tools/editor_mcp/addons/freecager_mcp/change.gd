@@ -88,6 +88,66 @@ func _move(n, parent, index, children):
 		child.owner = root
 
 
+# Preserve native setter dependencies as they existed before AND after each step.
+# A value setter alone is not generally invertible (e.g. hframes clamps frame).
+# Limit the delta to stored properties, and never write hidden/native internals
+# on undo. Explicitly refuse known rebuilding/destructive setters.
+func _stored(n):
+	var fields = {}
+	for p in n.get_property_list():
+		if p.usage & PROPERTY_USAGE_STORAGE and p.name != "script":
+			fields[p.name] = n.get(p.name)
+	return fields
+
+
+func _store_property(n, key, value, siblings):
+	n.set(key, value)
+	for field in siblings:
+		if not is_same(n.get(field), siblings[field]):
+			n.set(field, siblings[field])
+
+
+func _set_property(n, key, value) -> Dictionary:
+	if (
+		key
+		in [
+			"tile_set",
+			"terrain_set",
+			"skeleton",
+			"sprite_frames",
+			"animation",
+			"theme_owner",
+			"polygon",
+			"bones",
+			"tree_root",
+			"process_callback"
+		]
+	):
+		return C.error(
+			"COMPOUND_SETTER", "This property can rebuild native state. Use the dedicated editor for " + key
+		)
+	var before = _stored(n)
+	var old = n.get(key)
+	n.set(key, value)
+	var after = _stored(n)
+	var undo = {}
+	var redo = {}
+	for field in before:
+		if field != key and after.has(field) and not is_same(after[field], before[field]):
+			undo[field] = before[field]
+			redo[field] = after[field]
+	# Dependency frames/coords are alternate views of the same state. The saved frame suffices.
+	if n is Sprite2D or n is Sprite3D:
+		undo.erase("frame_coords")
+		redo.erase("frame_coords")
+	var canonical = n.get(key)
+	forwards.append(_store_property.bind(n, key, canonical, redo))
+	backwards.push_front(_store_property.bind(n, key, old, undo))
+	if canonical != value and not is_same(old, value) and canonical == old:
+		return C.error("SET_REJECTED", key)
+	return {}
+
+
 func _name_ok(name):
 	return (
 		name is String
@@ -163,10 +223,9 @@ func _operation(op: Dictionary):
 			var value = codec.property(n, key, props[key])
 			if codec.failure:
 				return codec.failure
-			var old = n.get(key)
-			record(n.set.bind(key, value), n.set.bind(key, old))
-			if n.get(key) != value and not is_same(old, value) and n.get(key) == old:
-				return C.error("SET_REJECTED", key)
+			var result = _set_property(n, key, value)
+			if not result.is_empty():
+				return result
 	elif kind == "resource":
 		return _resource(n, op)
 	elif kind == "remove":

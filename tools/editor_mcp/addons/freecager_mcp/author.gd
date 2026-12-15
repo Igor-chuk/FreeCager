@@ -51,6 +51,22 @@ func scene(root, a):
 				"CONFIRM_REQUIRED",
 				"Review unsaved changes, then use confirm=true to save the complete active scene"
 			)
+		# The editor save path also invokes ScriptEditor's external-data save hook.
+		# Never allow a scene save to commit a user-owned script draft (even when attached).
+		var scripts = EditorInterface.get_script_editor().get_unsaved_files()
+		if not scripts.is_empty():
+			return C.error(
+				"UNSAVED_SCRIPTS", "Save or review open script buffers in FreeCager before saving a scene."
+			)
+		for other in EditorInterface.get_unsaved_scenes():
+			if other != root.scene_file_path:
+				return (
+					C
+					. error(
+						"OTHER_DIRTY_SCENE",
+						"A different scene is unsaved. Save or review it first; scene saving can also flush external resources."
+					)
+				)
 		if path and path != root.scene_file_path:
 			if not C.valid(path, ["tscn"]) or FileAccess.file_exists(path):
 				return C.error("USE_NEW_TSCN_PATH")
