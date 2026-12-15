@@ -21,7 +21,7 @@ static func valid(path: String, extensions: Array = []) -> bool:
 	return not path.to_lower().begins_with("res://addons/freecager_mcp/")
 
 static func private_name(key: String) -> bool:
-	for term in ["password","credential","secret","api_key","private_key","access_token","auth_token","export_presets.cfg","override.cfg"]:
+	for term in ["password","credential","secret","api_key","private_key","access_token","auth_token","bearer ","authorization:","-----begin ","client_secret","apikey","access_key","refresh_token","oauth_token","password=","export_presets.cfg","override.cfg"]:
 		if key.to_lower().contains(term):
 			return true
 	return false
@@ -110,7 +110,7 @@ static func inspect(target, args: Dictionary) -> Dictionary:
 	var count = 0
 	var query = args.get("query","").to_lower()
 	for p in target.get_property_list():
-		if not p.usage & PROPERTY_USAGE_EDITOR or not query in p.name.to_lower() or private_name(p.name): continue
+		if not p.usage & PROPERTY_USAGE_EDITOR or (not query.is_empty() and not query in p.name.to_lower()) or private_name(p.name): continue
 		if count >= offset and items.size() < limit:
 			var item = {"name":p.name,"type":type_string(p.type),"value":pack(target.get(p.name)),"read_only":bool(p.usage & PROPERTY_USAGE_READ_ONLY)}
 			if p.hint_string: item["hint"] = p.hint_string.left(800)

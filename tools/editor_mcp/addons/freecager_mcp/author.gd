@@ -49,7 +49,7 @@ func scene(root,a):
 				return C.error("CHANGED_ON_DISK","Resolve the conflict in FreeCager before saving")
 			var err = EditorInterface.save_scene()
 			if err != OK: return C.error("SAVE_FAILED",error_string(err))
-		host._changed(root)
+		host._saved(path)
 		return {"saved":path,"sha256":FileAccess.get_sha256(path)}
 	if not C.valid(path,["tscn","scn"]): return C.error("INVALID_SCENE_PATH","Use a canonical res:// path under an existing folder")
 	if a.action == "create":

@@ -38,7 +38,7 @@ func play(root,a):
 	if not a.action in ["main","current","custom"]: return C.error("INVALID_ACTION")
 	pending = true
 	launched = Time.get_ticks_msec()
-	host.transport.send("play",{"session":host.transport.session,"expires":Time.get_unix_time_from_system()+60})
+	host.transport.send("play",{"session":host.transport.session,"launch":Crypto.new().generate_random_bytes(12).hex_encode(),"expires":Time.get_unix_time_from_system()+60})
 	match a.action:
 		"current": EditorInterface.play_current_scene()
 		"custom": EditorInterface.play_custom_scene(a.path)

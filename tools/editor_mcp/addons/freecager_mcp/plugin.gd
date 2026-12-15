@@ -2,6 +2,7 @@
 extends EditorPlugin
 
 const Bridge = preload("channel.gd")
+const Projects = preload("project.gd")
 const PlayService = preload("play.gd")
 const Author = preload("author.gd")
 const C = preload("common.gd")
@@ -13,6 +14,7 @@ var transport = Bridge.new()
 var logbook = Log.new()
 var menu: MenuButton
 var rights := {}
+var projects
 var playing
 var authoring
 var services := {}
@@ -39,6 +41,7 @@ func _enter_tree() -> void:
 	_update_label()
 	OS.add_logger(logbook)
 	scene_changed.connect(_changed)
+	scene_saved.connect(_saved)
 	_changed(EditorInterface.get_edited_scene_root())
 	_install_services()
 	if not transport.start("editor",dispatch):
@@ -49,10 +52,16 @@ func _enter_tree() -> void:
 func _install_services():
 	authoring = Author.new(self)
 	playing = PlayService.new(self)
+	projects = Projects.new(self)
 
 func _changed(root):
-	if root and root.scene_file_path and C.valid(root.scene_file_path):
+	if root and not root.get_instance_id() in scene_hashes and root.scene_file_path and C.valid(root.scene_file_path):
 		scene_hashes[root.get_instance_id()] = FileAccess.get_sha256(root.scene_file_path)
+
+func _saved(path):
+	for tab in EditorInterface.get_open_scene_roots():
+		if tab and tab.scene_file_path == path and C.valid(path):
+			scene_hashes[tab.get_instance_id()] = FileAccess.get_sha256(path)
 
 func _toggle(index):
 	rights[RIGHTS[index]] = not rights[RIGHTS[index]]
@@ -99,6 +108,7 @@ func dispatch(op: String, a: Dictionary) -> Dictionary:
 		"logs": return logbook.tail(a)
 		"graphics": return C.rt()
 		"workspace":
+			if require(): return require()
 			if not a.screen in ["2D", "3D", "Script"]: return C.error("UNKNOWN_SCREEN")
 			EditorInterface.set_main_screen_editor(a.screen)
 			return {"workspace":a.screen}
@@ -110,7 +120,7 @@ func dispatch(op: String, a: Dictionary) -> Dictionary:
 		"classes":
 			var names = []
 			for name in ClassDB.get_class_list():
-				if a.query.to_lower() in name.to_lower() and ClassDB.is_parent_class(name,a.base) and ClassDB.can_instantiate(name):
+				if (a.query.is_empty() or a.query.to_lower() in name.to_lower()) and ClassDB.is_parent_class(name,a.base) and ClassDB.can_instantiate(name):
 					names.append(name)
 			names.sort()
 			return {"classes":names.slice(int(a.offset),int(a.offset+a.limit)),"total":names.size()}

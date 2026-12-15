@@ -20,6 +20,7 @@ func _ready():
 	set_process(false)
 	if Engine.is_editor_hint() or not OS.has_feature("editor") or not OS.is_debug_build(): return
 	var ticket = Channel.read(TICKET)
+	bridge.launch_id = ticket.get("launch","")
 	editor_session = ticket.get("session","")
 	if not _authorized() or Time.get_unix_time_from_system() > ticket.get("expires",0): return
 	if not bridge.start("game",dispatch): return
@@ -29,7 +30,7 @@ func _ready():
 
 func _authorized():
 	var editor = Channel.read(Channel.BASE+"/editor/session")
-	return editor_session != "" and editor.get("session") == editor_session and Time.get_unix_time_from_system() - editor.get("updated",0) < 15 and Channel.read(TICKET).get("session") == editor_session
+	return editor_session != "" and editor.get("session") == editor_session and Time.get_unix_time_from_system() - editor.get("updated",0) < 15 and bridge.launch_id != "" and Channel.read(TICKET).get("launch") == bridge.launch_id
 
 func _exit_tree():
 	if registered:

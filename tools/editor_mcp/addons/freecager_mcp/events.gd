@@ -1,5 +1,6 @@
 @tool
 extends Logger
+const C = preload("common.gd")
 var events := []
 var serial := 0
 var lock := Mutex.new()
@@ -7,7 +8,7 @@ var lock := Mutex.new()
 func record(kind, message, file := "", line := 0) -> void:
 	lock.lock()
 	serial += 1
-	events.append({"n":serial,"ms":Time.get_ticks_msec(),"type":kind,"message":message.left(1200),"source":file if file.begins_with("res://") else file.get_file(),"line":line})
+	events.append({"n":serial,"ms":Time.get_ticks_msec(),"type":kind,"message":"[redacted]" if C.private_name(message) else message.left(1200),"source":file if file.begins_with("res://") else file.get_file(),"line":line})
 	if events.size() > 300: events.pop_front()
 	lock.unlock()
 

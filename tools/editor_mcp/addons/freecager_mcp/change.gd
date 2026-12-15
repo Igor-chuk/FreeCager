@@ -158,7 +158,7 @@ func _operation(op:Dictionary):
 		if script_path != "":
 			if not C.valid(script_path,["gd","cager"]) or not FileAccess.file_exists(script_path): return C.error("INVALID_SCRIPT_PATH")
 			source = ResourceLoader.load(script_path)
-			if not source is Script or not source.can_instantiate() or source.is_tool() or not n.is_class(source.get_instance_base_type()):
+			if not source is Script or source.is_abstract() or not source.get_instance_base_type() or source.is_tool() or not n.is_class(source.get_instance_base_type()):
 				return C.error("INVALID_SCRIPT","Use a compatible, valid, non-tool project script")
 		if n.get_script(): return C.error("SCRIPT_ATTACHED","Detach or replace it manually to preserve exported values")
 		if not source: return C.error("INVALID_SCRIPT_PATH")

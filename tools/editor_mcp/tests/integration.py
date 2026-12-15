@@ -48,6 +48,20 @@ async def exercise(session):
     assert (await invoke("tree"))["total"] == 2
     await invoke("inspect", path="Welcome", query="text")
     await invoke("classes", query="Cage")
+    assert (await invoke("files",action="list"))["total"] >= 2
+    assert (await invoke("inspect", path="Welcome"))["total"] > 0
+    assert (await invoke("classes"))["total"] > 5
+    assert (await invoke("settings"))["total"] > 5
+    await invoke("files",action="reimport",paths=["res://icon.svg"])
+    await invoke("asset",action="inspect",path="res://icon.svg")
+    await invoke("settings",query="rendering/cage/studio/")
+    await invoke("source",action="tabs")
+    await invoke("folder",path="res://../no",fail="INVALID_OR_EXISTING_FOLDER")
+    await invoke("folder",path="res://levels")
+    await asyncio.sleep(.8)
+    config = await invoke("settings",query="input/")
+    config = await invoke("bindings",name="hit",keys=["A"],mouse=[2],gamepad=[0],expected_sha256=config["sha256"],confirm=True)
+    await invoke("settings",action="set",key="display/window/size/viewport_width",value=700,expected_sha256=config["sha256"],confirm=True)
     await invoke("graphics")
     await invoke("capture", view="editor")
     await invoke("capture", view="3d")
@@ -65,6 +79,9 @@ async def exercise(session):
                                   {"op":"animation","path":"Anim","name":"jump","duration":1,"tracks":[{"path":"Go","property":"position","keys":[[0,[60,50]],[1,[60,90]]]}]}],
                  scene_id=state["scene_id"],version=state["version"])
     assert (await invoke("snapshot", action="diff"))["total"] >= 2
+    await invoke("edit", changes=[{"op":"remove","path":"Go"}],version=-1, fail="STALE_VERSION")
+    await invoke("scene", action="save",fail="CONFIRM_REQUIRED")
+    await invoke("play", action="current",fail="DIRTY_EDITOR")
     await invoke("select", paths=["Go"])
     await invoke("history", action="undo")
     assert (await invoke("tree"))["total"] == 2
@@ -79,8 +96,10 @@ async def exercise(session):
                                   {"op":"add","type":"Camera3D","name":"Eye","properties":{"position":[0,0,4]}},
                                   {"op":"add","type":"DirectionalLight3D","name":"Sun"},
                                   {"op":"add","type":"CageWaterSurface3D","name":"Sea","properties":{"position":[0,-1,0]}}])
+    await invoke("edit",changes=[{"op":"mirror","path":"Mirror","enabled":True},{"op":"trace","mode":"auto"}])
     await invoke("inspect", path="Mirror", resource_chain=["mesh","material"],query="metallic")
     await invoke("scene",action="save",confirm=True)
+    await invoke("dependencies",path="res://world.tscn")
     await invoke("workspace", screen="3D")
     await asyncio.sleep(.8)
     await invoke("capture", view="3d")
@@ -99,6 +118,40 @@ async def exercise(session):
     await invoke("logs",target="game",errors_only=True)
     await invoke("play",action="stop")
     await asyncio.sleep(.8)
+
+    await invoke("scene", action="open", path="res://lab.tscn")
+    await asyncio.sleep(.8)
+    title = "res://lab.gd"
+    assert (await invoke("source",action="validate",path="res://lab.cager",text="extends Node2D\nfn hello():\n\tlet hp = 8\n\treturn hp"))["valid"]
+    wrong = await invoke("source",action="validate",path=title,text="extends Node2D\nfunc broken(:\n\tpass")
+    assert not wrong["valid"]
+    assert (await invoke("logs",errors_only=True))["events"]
+    game_code = ('extends Node2D\nfunc _ready():\n\tprint("lab-ready")\n'
+                 'func _input(event):\n\tif event.is_action_pressed("hit"):\n\t\thit()\n'
+                 'func hit():\n\t$Welcome.text = "Hit"\n')
+    await invoke("source",action="write",path=title,text=game_code)
+    await asyncio.sleep(.6)
+    assert (await invoke("files",action="search",query="lab-ready"))["total"] == 1
+    disk = await invoke("source",action="read",path=title)
+    await invoke("source",action="write",path=title,text=game_code,expected_sha256="wrong",fail="STALE_SOURCE")
+    await invoke("source",action="write",path=title,text=game_code+"# validated\n",expected_sha256=disk["sha256"])
+    await invoke("edit",changes=[{"op":"script","path":".","resource":title},
+                                 {"op":"connect","path":"Go","signal":"pressed","target":".","method":"hit"}])
+    assert (await invoke("inspect",path="Go"))["signals"]["pressed"]
+    await invoke("scene",action="save",confirm=True)
+    await invoke("play",action="main")
+    await asyncio.sleep(4)
+    assert (await invoke("runtime"))["scene"] == "res://lab.tscn"
+    await invoke("input",kind="action",name="hit")
+    await asyncio.sleep(.5)
+    welcome = await invoke("inspect",path="Welcome",target="game",query="text")
+    assert any(p["value"]=="Hit" for p in welcome["properties"]), welcome
+    await invoke("logs",target="game")
+    await invoke("play",action="stop")
+    await asyncio.sleep(.8)
+    await invoke("source",action="open",path=title,line=2)
+    await asyncio.sleep(.8)
+    assert (await invoke("source",action="tabs"))["current"] == title
 
 
 async def main():

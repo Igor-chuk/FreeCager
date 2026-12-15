@@ -9,6 +9,8 @@ var session := ""
 var last_beat := 0.0
 var last_poll := 0
 var callback: Callable
+var busy := false
+var launch_id := ""
 
 func start(target: String, dispatch: Callable) -> bool:
 	var path := "res://"
@@ -25,7 +27,7 @@ func start(target: String, dispatch: Callable) -> bool:
 	callback = dispatch
 	session = Crypto.new().generate_random_bytes(16).hex_encode()
 	var old = read(folder + "/session")
-	if old.has("pid") and OS.is_process_running(int(old.pid)) and Time.get_unix_time_from_system() - old.get("updated", 0) < 10:
+	if old and old.get("launch","") == launch_id and Time.get_unix_time_from_system() - old.get("updated", 0) < 10:
 		folder = ""
 		return false
 	beat()
@@ -57,10 +59,10 @@ func send(name: String, value: Dictionary) -> void:
 
 func beat() -> void:
 	last_beat = Time.get_unix_time_from_system()
-	send("session", {"session": session, "updated": last_beat, "pid": OS.get_process_id()})
+	send("session", {"session": session, "updated": last_beat, "launch": launch_id})
 
 func tick() -> void:
-	if folder == "" or Time.get_ticks_msec() - last_poll < 24:
+	if busy or folder == "" or Time.get_ticks_msec() - last_poll < 24:
 		return
 	last_poll = Time.get_ticks_msec()
 	if Time.get_unix_time_from_system() - last_beat > 1:
@@ -76,7 +78,9 @@ func tick() -> void:
 		if request.get("session") != session or request.get("expires", 0) < Time.get_unix_time_from_system():
 			continue
 		if request.get("op") is String and request.get("args") is Dictionary:
+			busy = true
 			var response = callback.call(request.op, request.args)
+			busy = false
 			send(filename.left(32) + ".out", response if response is Dictionary else {"error": "INTERNAL_ERROR"})
 		break
 
