@@ -4,6 +4,7 @@ extends EditorExportPlugin
 const C = preload("common.gd")
 const FOLDER = "res://.godot/freecager_mcp/artifacts"
 var platforms := {}
+var export_omissions: Array[Dictionary] = []
 var host: EditorPlugin
 
 
@@ -19,6 +20,35 @@ func _get_name() -> String:
 func _get_export_options(platform) -> Array[Dictionary]:
 	platforms[platform.get_os_name()] = platform
 	return []
+
+
+func _export_begin(_features, _debug, _path, _flags):
+	# Native export serializes current ProjectSettings into project.binary.
+	# Omit just our editor-only autoload for that synchronous serialization.
+	# Never save settings to disk here, and never touch foreign collisions.
+	var saved = {}
+	if host.probe_status().get("owned", false):
+		var key = host.PROBE_KEY
+		saved = {"value": ProjectSettings.get_setting(key), "order": ProjectSettings.get_order(key)}
+		ProjectSettings.set_setting(key, null)
+	export_omissions.append(saved)
+
+
+func _export_file(path, _type, _features):
+	if (
+		path in [host.PROBE_PATH, host.PROBE_PATH + ".uid"]
+		and export_omissions.any(func(entry): return not entry.is_empty())
+	):
+		skip()
+
+
+func _export_end():
+	if export_omissions.is_empty():
+		return
+	var saved = export_omissions.pop_back()
+	if saved and not ProjectSettings.has_setting(host.PROBE_KEY):
+		ProjectSettings.set_setting(host.PROBE_KEY, saved.value)
+		ProjectSettings.set_order(host.PROBE_KEY, saved.order)
 
 
 func _directory() -> bool:

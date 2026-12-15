@@ -46,8 +46,9 @@ func play(root, a):
 		or EditorInterface.get_script_editor().get_unsaved_files().size()
 	):
 		return C.error("DIRTY_EDITOR", "Save or review open local changes first. Play would autosave them.")
-	if ProjectSettings.get_setting("autoload/" + host.PROBE, "").trim_prefix("*") != host.PROBE_PATH:
-		return C.error("PROBE_NOT_INSTALLED", "Re-enable the plugin in Project Settings → Plugins")
+	var probe = host.probe_status()
+	if probe.has("error"):
+		return C.error(probe.error, probe.hint)
 	if a.action == "current" and (not root or not root.scene_file_path):
 		return C.error("SAVE_SCENE_FIRST")
 	if a.action == "custom" and (not C.valid(a.path, ["tscn", "scn"]) or not FileAccess.file_exists(a.path)):

@@ -12,6 +12,7 @@ const C = preload("common.gd")
 const Log = preload("events.gd")
 const PROBE = "FreeCagerDebugProbe"
 const PROBE_PATH = "res://addons/freecager_mcp/probe.gd"
+const PROBE_KEY = "autoload/" + PROBE
 const RIGHTS = ["edit", "play", "code"]
 var transport = Bridge.new()
 var logbook = Log.new()
@@ -28,13 +29,78 @@ var services := {}
 var scene_hashes := {}
 
 
+# The editor may store an autoload as *res:// before import and *uid://
+# after the FileSystem scan. Resolve without loading the target script.
+func probe_status() -> Dictionary:
+	if ProjectSettings.has_setting("autoload_prepend/" + PROBE):
+		return {
+			"state": "collision",
+			"error": "PROBE_NAME_CONFLICT",
+			"hint":
+			"A prepended autoload uses FreeCagerDebugProbe. Rename the conflicting entry in Project Settings → Globals; it was not changed."
+		}
+	if not ProjectSettings.has_setting(PROBE_KEY):
+		if not FileAccess.file_exists(PROBE_PATH):
+			return {
+				"state": "missing_file",
+				"error": "PROBE_FILE_MISSING",
+				"hint": "Update the MCP add-on in the closed project."
+			}
+		return {
+			"state": "missing",
+			"error": "PROBE_NOT_INSTALLED",
+			"hint": "Re-enable FreeCager MCP in Project Settings → Plugins."
+		}
+	var raw = ProjectSettings.get_setting(PROBE_KEY)
+	if not raw is String:
+		return {
+			"state": "collision",
+			"error": "PROBE_NAME_CONFLICT",
+			"hint":
+			"FreeCagerDebugProbe has an unexpected autoload entry; review it in Project Settings → Globals."
+		}
+	var path = raw.trim_prefix("*")
+	if path.begins_with("uid://"):
+		var id = ResourceUID.text_to_id(path)
+		if id == ResourceUID.INVALID_ID or not ResourceUID.has_id(id):
+			return {
+				"state": "unresolved_uid",
+				"error": "PROBE_UID_UNRESOLVED",
+				"hint":
+				"FreeCagerDebugProbe's UID is not mapped. Wait for the FileSystem scan. If it stays unresolved, review the broken autoload under Project Settings → Globals and remove it manually before re-enabling MCP."
+			}
+		path = ResourceUID.get_id_path(id)
+	if not path.begins_with("res://") or path.simplify_path() != PROBE_PATH:
+		return {
+			"state": "collision",
+			"error": "PROBE_NAME_CONFLICT",
+			"hint":
+			"Another autoload uses FreeCagerDebugProbe. Rename it in Project Settings → Globals; it was not changed."
+		}
+	if not FileAccess.file_exists(PROBE_PATH):
+		return {
+			"state": "missing_file",
+			"owned": true,
+			"error": "PROBE_FILE_MISSING",
+			"hint": "Update the MCP add-on in the closed project, then re-enable it."
+		}
+	return {
+		"state": "ready",
+		"owned": true,
+		"stored_as": "uid" if raw.trim_prefix("*").begins_with("uid://") else "path"
+	}
+
+
 func _enable_plugin() -> void:
-	if not ProjectSettings.has_setting("autoload/" + PROBE):
+	var probe = probe_status()
+	if probe.state == "missing":
 		add_autoload_singleton(PROBE, PROBE_PATH)
+	elif probe.has("error"):
+		push_warning(probe.hint)
 
 
 func _disable_plugin() -> void:
-	if ProjectSettings.get_setting("autoload/" + PROBE, "") == "*" + PROBE_PATH:
+	if probe_status().get("owned", false):
 		remove_autoload_singleton(PROBE)
 
 
@@ -153,6 +219,7 @@ func _status(root) -> Dictionary:
 		"name": ProjectSettings.get_setting("application/config/name", ""),
 		"editor": Engine.get_version_info().string,
 		"permissions": rights,
+		"probe": probe_status(),
 		"open": EditorInterface.get_open_scenes(),
 		"unsaved": EditorInterface.get_unsaved_scenes(),
 		"scene": root.scene_file_path if root else null,

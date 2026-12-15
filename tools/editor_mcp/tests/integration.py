@@ -25,6 +25,7 @@ parser.add_argument("--read-only", action="store_true", help="Verify default per
 parser.add_argument(
     "--guards-only", action="store_true", help="Run just the scene transaction and reference regressions"
 )
+parser.add_argument("--probe-only", action="store_true", help="Verify post-scan UID autoload lifecycle")
 opts = parser.parse_args()
 out = opts.output.resolve()
 out.mkdir(parents=True, exist_ok=True)
@@ -89,6 +90,11 @@ async def exercise(session, project):
             (out / (args.get("view", "preview") + ".png")).write_bytes(png)
         return data
 
+    await probe_lifecycle(invoke, project)
+    if opts.probe_only:
+        if not opts.read_only:
+            await audit_pack(invoke, project)
+        return
     if opts.guards_only:
         await guard_scenarios(invoke, project)
         return
@@ -559,10 +565,18 @@ async def exercise(session, project):
     assert any("ready-fixed" in e["message"] for e in (await invoke("logs", target="game"))["events"])
     await invoke("play", action="stop")
     await asyncio.sleep(0.8)
+    await audit_pack(invoke, project, "ready-fixed")
+    await guard_scenarios(invoke, project)
+
+
+async def audit_pack(invoke, project, expected_output=""):
     presets = await invoke("export_data")
     assert any(preset["name"] == "Fixture Linux Data" for preset in presets["presets"]), presets
     await invoke("export_data", action="pack", preset="Fixture Linux Data", fail="CONFIRM_LOCAL_EXPORT")
+    project_config_before_pack = (project / "project.godot").read_bytes()
     pack = await invoke("export_data", action="pack", preset="Fixture Linux Data", confirm=True)
+    assert (project / "project.godot").read_bytes() == project_config_before_pack
+    assert (await invoke("status"))["probe"]["stored_as"] == "uid"
     artifact = project / pack["file"].removeprefix("res://")
     assert artifact.read_bytes().startswith(b"GDPC") and artifact.stat().st_size == pack["bytes"]
     standalone = project.parent / "standalone"
@@ -587,6 +601,7 @@ async def exercise(session, project):
         check=True,
         env={
             **os.environ,
+            "FREECAGER_TEST_PACK_AUDIT": "1",
             "HOME": str(project.parent),
             "XDG_CONFIG_HOME": str(project.parent / "pack-config"),
             "XDG_DATA_HOME": str(project.parent / "pack-data"),
@@ -594,10 +609,91 @@ async def exercise(session, project):
         },
     )
     (out / "pck-run.log").write_text(run.stdout + "\n" + run.stderr)
-    assert "ready-fixed" in run.stdout and "SCRIPT ERROR:" not in run.stderr, run
+    assert expected_output in run.stdout and "SCRIPT ERROR:" not in run.stderr, run
+    audit = json.loads(
+        next(line.removeprefix("PACK_AUDIT ") for line in run.stdout.splitlines() if line.startswith("PACK_AUDIT "))
+    )
+    assert audit.pop("companion") and not any(audit.values()), audit
     assert not (standalone / ".godot/freecager_mcp/game/session").exists()
     await invoke("export_data", action="pack", preset="Fixture Linux Data", confirm=True, fail="OUTPUT_EXISTS")
-    await guard_scenarios(invoke, project)
+
+
+async def probe_lifecycle(invoke, project):
+    config = project / "project.godot"
+    companion = "*res://companion.gd"
+
+    def read_autoload(key):
+        for line in config.read_text().splitlines():
+            if line.startswith(key + "="):
+                return json.loads(line.split("=", 1)[1])
+        return None
+
+    async def command(action):
+        done = project / ".test_probe_result"
+        done.unlink(missing_ok=True)
+        writing = project / ".probe-tmp"
+        writing.write_text(action)
+        writing.replace(project / ".test_probe_request")
+        for _ in range(120):
+            await asyncio.sleep(0.05)
+            if done.exists():
+                try:
+                    result = json.loads(done.read_text())
+                except json.JSONDecodeError:
+                    continue
+                assert result["action"] == action and result["companion"] == companion, result
+                for _ in range(100):
+                    if read_autoload("FreeCagerDebugProbe") == result["value"]:
+                        break
+                    await asyncio.sleep(0.05)
+                assert read_autoload("FreeCagerDebugProbe") == result["value"], (action, config.read_text())
+                assert read_autoload("Companion") == companion
+                return result["value"]
+        raise AssertionError("Native plugin toggle did not complete: " + action)
+
+    original = read_autoload("FreeCagerDebugProbe")
+    assert original and original.startswith("*uid://"), config.read_text()
+    assert read_autoload("Companion") == companion
+    print("Native post-scan autoload entry:", original, flush=True)
+    assert (await invoke("status"))["probe"]["stored_as"] == "uid"
+    if opts.read_only:
+        return
+
+    async def play():
+        await invoke("play", action="main")
+        await asyncio.sleep(4)
+        assert (await invoke("runtime"))["scene"] == "res://lab.tscn"
+        await invoke("play", action="stop")
+        await asyncio.sleep(0.6)
+
+    await play()
+    assert await command("disable") is None
+    await invoke("status", fail="OFFLINE")
+    assert await command("enable") == original
+    assert (await invoke("status"))["probe"]["state"] == "ready"
+    await play()
+
+    assert await command("disable") is None
+    collision = await command("foreign")
+    assert collision and collision.startswith("*uid://") and collision != original
+    assert await command("enable") == collision
+    await invoke("play", action="main", fail="PROBE_NAME_CONFLICT")
+    assert await command("disable") == collision
+    assert await command("clear_fixture") is None
+
+    broken = await command("missing_uid")
+    assert await command("enable") == broken
+    assert (await invoke("status"))["probe"]["state"] == "unresolved_uid"
+    await invoke("play", action="main", fail="PROBE_UID_UNRESOLVED")
+    assert await command("disable") == broken
+    assert await command("clear_fixture") is None
+
+    legacy = await command("legacy")
+    assert legacy == "*res://addons/freecager_mcp/probe.gd"
+    assert await command("enable") == legacy
+    assert (await invoke("status"))["probe"]["stored_as"] == "path"
+    assert await command("disable") is None
+    assert await command("enable") == original
 
 
 async def guard_scenarios(invoke, project):
@@ -682,11 +778,12 @@ async def main():
         (starter / "plugin.cfg").write_text(
             '[plugin]\nname="Test bootstrap"\nauthor="Test"\nversion="1"\ndescription="Test only"\nscript="start.gd"\n'
         )
-        (starter / "start.gd").write_text(
-            '@tool\nextends EditorPlugin\nvar drafted=false\nfunc _enter_tree():\n\tcall_deferred("enable")\nfunc enable():\n\tEditorInterface.set_plugin_enabled("freecager_mcp",true)\nfunc _process(_delta):\n\tvar script_editor = EditorInterface.get_script_editor()\n\tif not drafted and FileAccess.file_exists("res://.test_unsaved"):\n\t\tdrafted=true\n\t\tvar editor=script_editor.get_current_editor().get_base_editor()\n\t\teditor.set_caret_line(1)\n\t\teditor.insert_text_at_caret("#UNSAVED_DRAFT ")\n\tif drafted and FileAccess.file_exists("res://.test_discard"):\n\t\tscript_editor.close_file("res://draft.gd")\n\t\tset_process(false)\n'
-        )
+        shutil.copyfile(HERE / "tests" / "enable_fixture.gd", starter / "start.gd")
         with (project / "project.godot").open("a") as f:
-            f.write('\n[editor_plugins]\nenabled=PackedStringArray("res://addons/enable_fixture/plugin.cfg")\n')
+            f.write(
+                '\n[editor_plugins]\nenabled=PackedStringArray("res://addons/enable_fixture/plugin.cfg")\n'
+                '\n[autoload]\nCompanion="*res://companion.gd"\n'
+            )
         env = dict(
             os.environ,
             HOME=temp,
