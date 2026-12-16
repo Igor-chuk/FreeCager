@@ -137,4 +137,3 @@ func wave():
 					trail.face(idx-9,idx,idx-1)
 	crest=trail.mount(self,surf,"BowWave",false)
 	crest.layers=2
-

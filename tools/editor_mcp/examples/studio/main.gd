@@ -176,5 +176,3 @@ func _process(delta):
 		print("MEASURE ",chapter.name," frame_ms p50=",times[times.size()>>1]," p95=",times[ceili(.95*times.size())-1]," max=",times[-1],
 			" draw_calls=",Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
 			" primitives=",Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))
-
-

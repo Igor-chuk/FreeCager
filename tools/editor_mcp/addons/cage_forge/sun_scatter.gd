@@ -60,4 +60,3 @@ func point_at_sun(sun: DirectionalLight3D, intensity: float=0.54, steps: int=20)
 	effect.set_shader_parameter("sun_axis",sun.global_basis.z)
 	effect.set_shader_parameter("gain",clampf(intensity,0.,2.))
 	effect.set_shader_parameter("samples",clampi(steps,4,48))
-

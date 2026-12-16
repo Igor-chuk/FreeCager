@@ -179,6 +179,45 @@ func workshop_case():
 	study.free()
 
 
+func launch_case():
+	# Keep the real Forge hull document on the baked mesh. Freeze procedural
+	# accessories as individual MeshInstance3Ds rather than re-running _init.
+	var model=Node3D.new()
+	model.name="Linnet"
+	var launch=preload("launch.gd").new()
+	for child in launch.get_children():
+		launch.remove_child(child)
+		model.add_child(child,true)
+	launch.free()
+	var lens=Camera3D.new()
+	lens.look_at_from_position(Vector3(-5.3,3.8,9.3),Vector3(0,1.03,0))
+	lens.fov=35
+	lens.environment=Environment.new()
+	lens.environment.background_mode=Environment.BG_SKY
+	lens.environment.sky=preload("sky.gd").make(true)
+	model.add_child(lens)
+	var sun=DirectionalLight3D.new()
+	sun.rotation_degrees=Vector3(-36,-44,0)
+	sun.light_energy=.78
+	sun.shadow_enabled=true
+	model.add_child(sun)
+	for node in model.get_children():
+		node.owner=model
+	var pack=PackedScene.new()
+	check(pack.pack(model)==OK,"Linnet pack")
+	model.free()
+	var path="user://Linnet.tscn"
+	if "--save-examples" in OS.get_cmdline_user_args() and not FileAccess.file_exists("res://Linnet.tscn"):
+		path="res://Linnet.tscn"
+	check(ResourceSaver.save(pack,path)==OK,"Linnet save")
+	var reopen=ResourceLoader.load(path,"",ResourceLoader.CACHE_MODE_IGNORE).instantiate()
+	var hull=reopen.get_node("PaintedHull")
+	var doc=hull.mesh.get_meta(K.KEY)
+	check(K.valid(doc) and doc.parts.Linnet.rails.sections.size()==18 and hull.material_override is ShaderMaterial,"Linnet editable hull and finish survive reopen")
+	check(reopen.has_node("Upholstery") and reopen.has_node("Windscreen"),"Linnet fittings preserved")
+	reopen.free()
+
+
 func art_case(fast):
 	var field=preload("main.gd").new()
 	root.add_child(field)
@@ -224,8 +263,8 @@ func run():
 	gait_case(true)
 	gait_case(false)
 	workshop_case()
+	launch_case()
 	if "--environments" in OS.get_cmdline_user_args():
 		art_case(false)
 		art_case(true)
 	quit(1 if failures else 0)
-

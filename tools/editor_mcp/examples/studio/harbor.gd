@@ -348,4 +348,3 @@ func tick(t):
 		var body=traffic[j]
 		body.position=a.lerp(b,fposmod(i,1.))+Vector3(0,.49,-.71 if j%2 else -2.29)
 		body.rotation=Vector3(0,-.265+(PI if j%2 else 0.),atan2(b.y-a.y,8.6)*(1. if j%2==0 else -1.))
-

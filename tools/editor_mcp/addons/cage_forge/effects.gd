@@ -85,6 +85,3 @@ func replay(records):
 	events = records.duplicate(true)
 	events.sort_custom(func(a,b):return a.frame < b.frame)
 	return true
-
-
-

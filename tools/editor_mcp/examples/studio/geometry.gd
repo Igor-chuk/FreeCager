@@ -142,4 +142,3 @@ static func shader(text):
 	m.shader = Shader.new()
 	m.shader.code = text
 	return m
-

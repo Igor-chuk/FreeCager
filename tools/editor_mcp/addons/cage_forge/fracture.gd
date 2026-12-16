@@ -243,5 +243,3 @@ func sample(frame, events):
 
 func detached_count():
 	return cells.filter(func(cell):return cell.detach>=0).size() if container.visible else 0
-
-

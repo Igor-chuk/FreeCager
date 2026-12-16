@@ -9,7 +9,7 @@ varying vec3 local;
 void vertex(){ local=VERTEX; }
 void fragment(){
 	float x=local.x, y=local.y;
-	
+
 	vec3 stern=vec3(.48,.608,.785);
 	vec3 coat=mix(vec3(.049,.379,.556),vec3(.114,.242,.415),smoothstep(.2,2.4,x));
 	coat=mix(coat,vec3(.72,.249,.36),smoothstep(1.7,3.8,x));
@@ -319,4 +319,3 @@ func _init():
 		light.omni_range=spec[3]
 		light.light_specular=.19
 		add_child(light)
-

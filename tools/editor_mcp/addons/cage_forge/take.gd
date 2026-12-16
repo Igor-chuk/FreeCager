@@ -86,4 +86,3 @@ func _process(delta):
 			finished.emit()
 			return
 	seek_frame(next)
-

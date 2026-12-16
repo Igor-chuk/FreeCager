@@ -183,4 +183,3 @@ func bake(cell,inner,deform):
 		groups[id].generate_tangents()
 		groups[id].commit(mesh)
 	return mesh
-

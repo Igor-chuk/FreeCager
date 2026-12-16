@@ -125,4 +125,3 @@ func run():
 	lab.free()
 
 	quit(1 if failures else 0)
-

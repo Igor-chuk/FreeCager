@@ -140,4 +140,3 @@ func sample(t, view = null, ratio = 1.0):
 		batch.set_instance_transform(i,Transform3D(Basis.IDENTITY,a[1]))
 		batch.set_instance_color(i,a[2])
 		batch.set_instance_custom_data(i,a[3])
-

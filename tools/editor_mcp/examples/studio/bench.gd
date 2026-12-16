@@ -116,4 +116,3 @@ func press(camera,pixel):
 	if take.contact(uv,2):
 		var hit = {"u":uv.x,"v":uv.y,"frame":take.frame,"force":2}
 		print("CONTACT ",hit," detached=",take.effects.bodies.detached_count())
-

@@ -156,4 +156,3 @@ func can_reverse(undo):
 
 func verify_reversed():
 	return {} if can_reverse(false) else K.fail("Take undo could not be confirmed.")
-

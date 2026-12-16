@@ -122,4 +122,3 @@ static func pose(root, recipe, frame, primary = "", overlay = "", mix = -1.0, go
 		var goal = root.get_node("Goals/" + chain.tip)
 		goal.position = goals.get(chain.tip, goal.position)
 		reach(rig, rig.find_bone(chain.tip), goal.position, chain, recipe.bones)
-

@@ -771,4 +771,3 @@ func notice(msg,warning = false):
 	details.text = msg
 	details.tooltip_text = msg
 	details.add_theme_color_override("font_color",Color("ffa498") if warning else Ink)
-

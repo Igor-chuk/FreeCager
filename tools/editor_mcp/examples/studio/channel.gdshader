@@ -77,4 +77,3 @@ void fragment(){
 	water=mix(water,vec3(.364,.291,.421),.23*(1.-smoothstep(3.,26.,dist)));
 	ALBEDO=water;
 }
-

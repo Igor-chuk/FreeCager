@@ -177,4 +177,3 @@ func advance(t,camera,offset,after):
 	camera.look_at(Vector3(.092,1.081,0)+offset)
 	for actor in actors:
 		actor.seek_frame(fposmod(t*24,48))
-

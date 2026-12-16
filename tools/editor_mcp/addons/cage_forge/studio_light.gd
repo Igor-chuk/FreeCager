@@ -53,4 +53,3 @@ static func outdoor(env, sun, preset, distance, stops = 0.0, effects = true):
 	env.fog_light_energy = 0.75
 	env.fog_sun_scatter = 0.13
 	env.fog_sky_affect = 0.07
-

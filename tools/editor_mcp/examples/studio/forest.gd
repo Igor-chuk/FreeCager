@@ -642,4 +642,3 @@ func litter():
 			logs.tube(a,tip+delta*.14,.009,.004,bark_tint,4)
 	logs.mount(self,bark_mat,"Windfall")
 	fungi.mount(self,G.standard(.73),"Chanterelles",false)
-

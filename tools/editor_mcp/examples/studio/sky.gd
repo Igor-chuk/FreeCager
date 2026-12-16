@@ -45,5 +45,3 @@ static func make(dusk):
 	sky.sky_material = material
 	sky.radiance_size = Sky.RADIANCE_SIZE_128
 	return sky
-
-

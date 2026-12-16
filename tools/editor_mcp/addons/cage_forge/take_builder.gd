@@ -287,5 +287,3 @@ static func build(meshes, recipe, runtime = false):
 	if runtime:
 		take.set_script(Playback)
 	return take
-
-
