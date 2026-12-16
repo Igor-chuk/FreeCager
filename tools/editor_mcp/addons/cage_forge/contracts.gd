@@ -7,7 +7,6 @@ const REQUIRED = {
 	"loft": ["rings"],
 	"profile": ["outline", "depth"],
 	"lathe": ["radial"],
-	"rails": ["sections"],
 	"tube": ["path"],
 	"round": ["face", "width"],
 	"extrude": ["face", "distance"],
@@ -28,7 +27,7 @@ const RULES = {
 	"lathe":
 	"2..64 [x,positiveRadius] pairs, last X > first. No self-crossing. sides 3..64; one optional band per span.",
 	"rails":
-	"2..64 strictly increasing X sections. Matching 3..32 convex CCW local YZ corners. One optional finish per strip. replace=true rebuilds attached controls, preserving unspecified strips and transforms.",
+	"Create: sections required, 2..64 increasing X, matching 3..32 convex CCW local YZ corners. Optional finish per strip. steps 1..8 per span (1 linear; 3+ sections for curvature); linear_spans are unique 0-based intervals kept straight. replace=true accepts sections or curve settings only, preserving unspecified controls, strips and transforms.",
 	"tube":
 	"2..32 [x,y,z,radius] path points with positive radius. sides 4..32; steps 1..8 per span. replace=true rebuilds attached controls.",
 	"round":
@@ -65,6 +64,7 @@ const EXAMPLES = {
 		{
 			"op": "rails",
 			"part": "Housing",
+			"steps": 4,
 			"sections":
 			[
 				{"x": -1, "yz": [[-0.4, -0.4], [0.4, -0.4], [0.4, 0.4], [-0.4, 0.4]]},

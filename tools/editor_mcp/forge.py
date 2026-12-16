@@ -83,7 +83,9 @@ class Shape(BaseModel):
         max_length=32,
         description="Tube control points [X,Y,Z,radius]. Coordinates in model space, positive radii.",
     )
-    steps: int | None = Field(None, ge=1, le=8, description="Tube cubic samples per span. 1 uses the control polyline.")
+    steps: int | None = Field(
+        None, ge=1, le=8, description="Tube or rails cubic samples per span. 1 uses the control polyline."
+    )
     replace: bool | None = Field(
         None,
         description="Tube or rails: rebuild attached controls, preserving the stack, shading and unspecified strip finishes.",
@@ -99,6 +101,11 @@ class Shape(BaseModel):
     )
     sections: list[CrossSection] | None = Field(
         None, min_length=2, max_length=64, description="rails: ordered along +X, same corner count at all sections."
+    )
+    linear_spans: list[Annotated[int, Field(ge=0, le=62)]] | None = Field(
+        None,
+        max_length=63,
+        description="rails: 0-based intervals to keep straight, even at steps > 1. [] restores all curves.",
     )
     strips: list[Finish] | None = Field(
         None, max_length=32, description="rails: one finish per section edge running the full loft length."

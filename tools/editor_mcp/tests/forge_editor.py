@@ -263,6 +263,23 @@ async def exercise(session, project, phase):
     final = await invoke("forge_inspect", part="Box1", limit=4)
     assert final["polygons"] == 14 and final["geometry"]["next_offset"] == 4, final
     panel = await invoke("forge_inspect", part="Box1")
+    op = dict(capabilities["operations"]["rails"]["example_operations"][0])
+    op.pop("steps", None)
+    current = await invoke(
+        "forge_edit", **panel["guard"], operations=[op], select_part="@keep", dry_run=False, confirm=True
+    )
+    assert current["part"] == "Box1"
+    curve = [{"op": "rails", "part": "Housing", "replace": True, "steps": 4}]
+    trial = await invoke("forge_edit", **current["guard"], operations=curve)
+    modified = await invoke("forge_edit", **trial["guard"], operations=curve, dry_run=False, confirm=True)
+    assert modified["triangles"] == trial["triangles"] and modified["triangles"] > current["triangles"]
+    sample = await invoke("forge_inspect", part="Housing")
+    assert sample["geometry"]["rails"]["steps"] == 4 and len(sample["geometry"]["vertices"]) == 36
+    await invoke("forge_export", **sample["guard"], path="res://curved.glb", confirm=True)
+    await invoke("history", action="undo")
+    await invoke("history", action="undo")
+    panel = await invoke("forge_inspect", part="Box1")
+    final = panel
     assert panel["geometry"]["faces"][4]["indices"] == [12, 13, 14, 15], panel
     (out / "panel.json").write_text(json.dumps(panel["geometry"], indent=2))
     await invoke("capture", view="editor", width=1500, shot="03-human-resumed")
@@ -435,6 +452,10 @@ async def exercise(session, project, phase):
     await asyncio.sleep(1.0)
     assert "metadata/_cage_forge_v1" in (project / "lab.tscn").read_text()
     shutil.copyfile(project / "lab.tscn", out / "lab.tscn")
+    for _ in range(120):
+        if (project / "asset.glb.import").is_file():
+            break
+        await asyncio.sleep(0.25)
     assert (project / "asset.glb.import").is_file()
     machine = await invoke("graphics")
     prior = await invoke("forge_render")
@@ -546,7 +567,9 @@ async def exercise_compact(session, project):
         confirm=True,
     )
     desktop = Desktop(1280, 720)
-    desktop.inputs((894, 20), (1100, 97))
+    desktop.inputs((894, 20))
+    await invoke("capture", view="editor", width=1280, shot="workspace")
+    desktop.inputs((1100, 97))
     before = await invoke("forge_render")
     assert before["look"]["mode"] == "Render" and abs(before["look"]["key"] - 1.07) < 1e-8, before
     # Deliberately enter a non-.05 value. Compare UI entry, API report and
@@ -710,10 +733,16 @@ async def exercise_compact(session, project):
     await invoke("forge_view", **stamp(data), view="Studio", part="Cowl", frame_part=True)
     desktop.inputs((1167, 426))
     await invoke("capture", view="editor", width=1280, shot="rails")
-    desktop.inputs((499, 236), (338, 313), "Control_L+a", "0", "period", "6", "Return", (623, 520))
+    desktop.inputs((499, 236), (338, 313), "Control_L+a", "0", "period", "6", "Return")
+    desktop.inputs((332, 197), "Control_L+a", "4", "Return", (655, 199))
+    await asyncio.sleep(1)
+    await invoke("capture", view="editor", width=1280, shot="rails-preview")
+    assert (await invoke("forge_inspect", part="Cowl"))["geometry"] == data["geometry"]
+    desktop.inputs((523, 520))
     edited = await invoke("forge_inspect", part="Cowl")
     source = edited["geometry"]["rails"]
     assert len(source["sections"]) == 3 and abs(source["sections"][1]["yz"][0][0] - 0.6) < 1e-8
+    assert source["steps"] == 4 and len(edited["geometry"]["vertices"]) == 36
     assert source["sections"][0]["yz"][1][1] == 0.50123012
     assert source["at"] == rails["at"] and source["strips"] == rails["strips"]
     desktop.inputs("Control_L+z")

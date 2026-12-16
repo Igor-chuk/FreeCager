@@ -2,6 +2,7 @@
 extends PopupPanel
 ## UI drafts are local. Applying uses Forge's same transaction as MCP.
 const K = preload("kernel.gd")
+const Stage = preload("stage.gd")
 signal apply_ops(ops)
 var body
 var state = {}
@@ -18,7 +19,9 @@ func reset(which, doc, part, face = -1):
 	body = VBoxContainer.new()
 	body.custom_minimum_size.x = 455
 	body.add_theme_constant_override("separation", 7)
-	add_child(body)
+	var wrap = HBoxContainer.new()
+	add_child(wrap)
+	wrap.add_child(body)
 	state = {"doc": doc, "part": part, "face": face}
 	rows = []
 	kind = which
@@ -456,8 +459,18 @@ func _delete_point(i):
 
 func _rails():
 	label("RAIL LOFT  /  " + state.part)
-	label("Edit local stations. A finish follows the edge to the next corner at all stations.")
 	var source = state.doc.parts[state.part].rails
+	var controls = line()
+	label("Curve steps", controls)
+	state["steps"] = spin(1, 8, 1, source.get("steps", 1), controls)
+	state.steps.tooltip_text = "1 = linear. 2–8 interpolates between stations. Use three or more for a curve."
+	state["fixed"] = []
+	for i in source.sections.size() - 1:
+		state.fixed.append(i in source.get("linear_spans", []))
+	state["straight"] = CheckBox.new()
+	state.straight.text = "Straight to next station"
+	controls.add_child(state.straight)
+	button("Preview…", _open_preview, controls)
 	state["stations"] = source.sections.duplicate(true)
 	state["strips"] = source.strips.duplicate()
 	state["finishes"] = K.palette(state.doc).keys()
@@ -495,6 +508,8 @@ func _rails():
 
 func _read_station():
 	var item = state.stations[state.index]
+	if state.index < state.fixed.size():
+		state.fixed[state.index] = state.straight.button_pressed
 	item.x = read_number(state.x)
 	for j in rows.size():
 		var row = rows[j]
@@ -511,6 +526,8 @@ func _show_station():
 	state.next.disabled = i == total - 1
 	state.add.disabled = i == total - 1 or total >= 64
 	state.remove.disabled = total <= 2
+	state.straight.disabled = i == total - 1
+	state.straight.set_pressed_no_signal(i < total - 1 and state.fixed[i])
 	set_original(state.x, item.x)
 	for j in rows.size():
 		set_original(rows[j][0], item.yz[j][0])
@@ -528,25 +545,105 @@ func _rail_move(action):
 			for k in 2:
 				mid.yz[j][k] = (mid.yz[j][k] + list[i + 1].yz[j][k]) * 0.5
 		list.insert(i + 1, mid)
+		state.fixed.insert(i + 1, state.fixed[i])
 		state.index += 1
 	elif action == -2:
 		list.remove_at(i)
+		state.fixed.remove_at(mini(i, state.fixed.size() - 1))
 		state.index = mini(i, list.size() - 1)
 	else:
 		state.index += action
 	_show_station()
+	_schedule_preview()
 
 
 func _commit_rails():
+	apply_ops.emit([_rail_operation()])
+
+
+func _rail_operation():
 	_read_station()
-	apply_ops.emit(
-		[
-			{
-				"op": "rails",
-				"replace": true,
-				"part": state.part,
-				"sections": state.stations,
-				"strips": state.strips
-			}
-		]
+	var fixed = []
+	for i in state.fixed.size():
+		if state.fixed[i]:
+			fixed.append(i)
+	return {
+		"op": "rails",
+		"replace": true,
+		"part": state.part,
+		"sections": state.stations,
+		"strips": state.strips,
+		"steps": int(read_number(state.steps)),
+		"linear_spans": fixed
+	}
+
+
+# A separate local-world preview. All work happens on copies; never bind
+# draft geometry to the saved mesh or put provisional edits on the stack.
+func _open_preview():
+	if state.has("preview"):
+		_preview()
+		return
+	var column = VBoxContainer.new()
+	body.get_parent().add_child(column)
+	column.custom_minimum_size.x = 322
+	label("DRAFT   /   Right-drag to orbit", column)
+	var preview = Stage.new()
+	column.add_child(preview)
+	preview.custom_minimum_size = Vector2(322, 215)
+	# Embedded popups are a second viewport. Visibility feedback from
+	# their nested viewport is not available on all renderers.
+	preview.viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	popup_hide.connect(_end_preview, CONNECT_ONE_SHOT)
+	preview.show_guides = false
+	preview.sync()
+	state["preview"] = preview
+	state["report"] = label("", column)
+	state.report.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	state.report.custom_minimum_size = Vector2(300, 65)
+	state["timer"] = Timer.new()
+	column.add_child(state.timer)
+	state.timer.one_shot = true
+	state.timer.timeout.connect(_preview)
+	for f in body.find_children("*", "SpinBox", true, false):
+		f.value_changed.connect(_schedule_preview)
+	for f in body.find_children("*", "OptionButton", true, false):
+		f.item_selected.connect(_schedule_preview)
+	for f in body.find_children("*", "CheckBox", true, false):
+		f.toggled.connect(_schedule_preview)
+	reset_size()
+	move_to_center()
+	_preview()
+
+
+func _end_preview():
+	if state.has("preview"):
+		state.timer.stop()
+		state.preview.viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
+
+
+func _schedule_preview(_value = null):
+	if state.has("timer") and visible:
+		state.timer.start(0.14)
+
+
+func _preview():
+	if not state.has("preview") or not visible:
+		return
+	var operation = _rail_operation()
+	var local = K.empty()
+	local.parts[state.part] = state.doc.parts[state.part]
+	local["materials"] = state.doc.get("materials", {})
+	var result = K.plan(local, [operation])
+	if result.has("error"):
+		state.preview.display.mesh = null
+		state.report.text = result.hint
+		state.report.tooltip_text = result.hint
+		return
+	var info = K.summary(result.doc)
+	state.preview.bind_model(K.bake(result.doc, false), result.doc, true)
+	state.report.text = (
+		"%d vertices • %d triangles (selected part)\nApply to record one undo step."
+		% [info.vertices, info.triangles]
 	)
+	state.report.tooltip_text = ""

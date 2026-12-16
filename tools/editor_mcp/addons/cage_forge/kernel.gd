@@ -2,6 +2,7 @@
 extends RefCounted
 ## Pure, local-space polygon editor. Faces are CCW in document space; only
 ## the final fan triangulation for RenderingServer reverses winding.
+const RailCurve = preload("curvature.gd")
 const Contracts = preload("contracts.gd")
 const Finish = preload("finishing.gd")
 const Mods = preload("modifiers.gd")
@@ -44,7 +45,7 @@ const OPTIONS = {
 	"loft": ["rings", "sides", "chamfer", "at", "rotate", "finish"],
 	"profile": ["outline", "depth", "sweep", "at", "rotate", "finish"],
 	"lathe": ["radial", "sides", "bands", "at", "rotate", "finish"],
-	"rails": ["sections", "strips", "at", "rotate", "finish", "replace"],
+	"rails": ["sections", "strips", "at", "rotate", "finish", "replace", "steps", "linear_spans"],
 	"tube": ["path", "steps", "sides", "finish", "replace"],
 	"round": ["face", "width", "segments", "distance", "finish"],
 	"shade": ["angle", "weighted", "split_material", "uv_scale"],
@@ -263,7 +264,8 @@ static func valid(doc):
 			var copy = {"v": [], "f": [], "m": []}
 			if (
 				not spec is Dictionary
-				or spec.size() != 4
+				or spec.size() != 4 + int(spec.has("steps")) + int(spec.has("linear_spans"))
+				or not spec.has("sections")
 				or not vector(spec.get("at"))
 				or not vector(spec.get("rotate"))
 				or not spec.get("strips") is Array
@@ -414,6 +416,17 @@ static func rail_loft(p, a, mat, custom):
 	var sections = a.get("sections")
 	if not sections is Array or sections.size() < 2 or sections.size() > 64:
 		return "Rail loft needs 2–64 sections along X."
+	var steps = a.get("steps", 1)
+	var spans = a.get("linear_spans", [])
+	if not index(steps, 9) or steps < 1:
+		return "Rail steps must be an integer from 1 to 8. 1 uses the authored polyline."
+	if not spans is Array or spans.size() >= sections.size():
+		return "Use distinct linear span indices starting at 0."
+	var fixed = {}
+	for span in spans:
+		if not index(span, sections.size() - 1) or fixed.has(int(span)):
+			return "Use distinct linear span indices starting at 0."
+		fixed[int(span)] = true
 	var count = 0
 	var last = -INF
 	for r in sections:
@@ -424,6 +437,17 @@ static func rail_loft(p, a, mat, custom):
 			return "Rail loft: give every station the same 3–32 YZ pairs."
 		count = points.size()
 		last = r.x
+	# Validate authored controls before expanding; generated sections must
+	# obey the same convexity and spacing constraints as authored sections.
+	var rings = RailCurve.expand(sections, int(steps), fixed)
+	last = -INF
+	for r in rings:
+		if r.x <= last + EPS:
+			return "Rail samples are too close. Reduce steps or spread stations."
+		last = r.x
+		var points = outline_points(r.yz, count, count)
+		if not points:
+			return "Rail interpolation left the workspace."
 		for i in count:
 			# Require every other corner strictly inside each half-plane,
 			# not just consecutive triplets; star-shaped caps are invalid.
@@ -448,6 +472,11 @@ static func rail_loft(p, a, mat, custom):
 		"rotate": a.get("rotate", [0, 0, 0]),
 		"strips": strips.duplicate() if strips else Array(),
 	}
+	if steps > 1:
+		p.rails["steps"] = int(steps)
+	if not fixed.is_empty():
+		p.rails["linear_spans"] = fixed.keys()
+		p.rails.linear_spans.sort()
 	if not p.rails.strips:
 		p.rails.strips.resize(count)
 		p.rails.strips.fill(mat)
@@ -702,8 +731,8 @@ static func step(doc, a):
 		if replace and (not parts.has(id) or not parts[id].has(a.op)):
 			return "Only an attached path or rail loft of the same kind can be rebuilt."
 		if replace and a.op == "rails":
-			if not a.has("sections"):
-				return "Replace requires the complete rail sections."
+			if not a.has("sections") and not a.has("steps") and not a.has("linear_spans"):
+				return "Rail replacement requires sections or revised curve settings."
 			a = a.duplicate()
 			a.merge(parts[id].rails)
 		if parts.has(id) and not replace:

@@ -118,7 +118,9 @@ static func check_round_trip(bytes, expected, tris):
 					count += 1
 	tree.free()
 	if not good or tris != count:
-		return K.fail("GLB reimport changed bounds, surfaces, normals, UVs, PBR maps or triangle count.")
+		return K.fail(
+			"GLB reimport changed bounds, surfaces, normals, UVs, PBR maps or triangle count."
+		)
 	return {"triangles": count, "round_trip": true, "bytes": bytes.size()}
 
 
@@ -176,9 +178,24 @@ static func save(root, model, path):
 	file.close()
 	if not ok:
 		return K.fail("GLB write failed; check disk space and destination.")
-	EditorInterface.get_resource_filesystem().scan()
+	refresh_file(path)
 	report["path"] = path
 	report["model"] = model
 	report["shader_projection"] = "Alloy, Hide, Knurl and Enamel embed portable PBR textures. Custom brushed shaders export their base PBR finish; shader code is retained only in TSCN."
 
 	return report
+
+
+# Scanning while another GLB is importing can silently skip a second
+# export. Keep the writes synchronous but coalesce follow-up scans.
+static func refresh_file(path, attempts = 10):
+	var fs = EditorInterface.get_resource_filesystem()
+	if not fs.is_scanning():
+		fs.scan()
+	if attempts and FileAccess.file_exists(path):
+		var timer = EditorInterface.get_base_control().get_tree().create_timer(0.5)
+		timer.timeout.connect(
+			func():
+				if FileAccess.file_exists(path) and not FileAccess.file_exists(path + ".import"):
+					refresh_file(path, attempts - 1)
+		)
