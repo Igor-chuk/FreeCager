@@ -17,6 +17,7 @@ var reference: TextureRect
 var reference_scale = 0.94
 var reference_offset = Vector2.ZERO
 var doc = K.empty()
+var evaluated = []
 var chosen = ""
 var mode = "Part"
 var face = -1
@@ -97,6 +98,7 @@ func _ready():
 func bind_model(mesh, data, frame):
 	display.mesh = mesh
 	doc = data
+	evaluated = K.evaluate(data).get("shells", [])
 	if mesh:
 		var b = mesh.get_aabb()
 		look.fit(b)
@@ -209,8 +211,11 @@ func hit(pos):
 	var ray = camera.project_ray_normal(pos)
 	var best = INF
 	var found = {}
-	for id in doc.parts:
-		var p = doc.parts[id]
+	for entry in evaluated:
+		if not entry.original and mode != "Part":
+			continue
+		var id = entry.part
+		var p = entry.shell
 		for i in p.f.size():
 			var f = p.f[i]
 			for k in range(1, f.size() - 1):
@@ -219,9 +224,11 @@ func hit(pos):
 				)
 				if point != null and point.distance_squared_to(origin) < best:
 					best = point.distance_squared_to(origin)
-					found = {"part": id, "face": i}
+					found = {"part": id, "face": i, "instance": not entry.original}
 	if not found:
 		return {}
+	if found.instance:
+		return {"part": found.part, "face": -1, "edge": [], "vertex": -1}
 	var p = doc.parts[found.part]
 	var f = p.f[found.face]
 	var d = INF

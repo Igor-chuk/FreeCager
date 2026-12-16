@@ -67,23 +67,8 @@ static func consistent(obj, doc):
 			return false
 		var m = mesh.surface_get_material(i)
 		var ref = expected.surface_get_material(i)
-		if not m is StandardMaterial3D or m.get_script() or m.next_pass:
+		if not K.Materials.matches(m, ref):
 			return false
-		for property in ref.get_property_list():
-			var key = property.name
-			if (
-				not (property.usage & PROPERTY_USAGE_STORAGE)
-				or key in ["resource_name", "resource_path", "resource_local_to_scene", "script"]
-			):
-				continue
-			var actual = m.get(key)
-			var wanted = ref.get(key)
-			if actual is float and wanted is float and is_equal_approx(actual, wanted):
-				continue
-			if actual is Color and wanted is Color and actual.is_equal_approx(wanted):
-				continue
-			if actual != wanted:
-				return false
 		var aa = mesh.surface_get_arrays(i)
 		var bb = expected.surface_get_arrays(i)
 		if aa[Mesh.ARRAY_INDEX] != bb[Mesh.ARRAY_INDEX]:

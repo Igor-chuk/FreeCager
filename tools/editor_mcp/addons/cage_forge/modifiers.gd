@@ -1,0 +1,85 @@
+@tool
+extends RefCounted
+## Pure, ordered non-destructive duplication of closed shells.
+## "Mirror" retains its source, does not weld on the mirror plane.
+## "Array" counts the source as instance 1. Both operate in model coordinates.
+const MAX_STACK = 6
+const ALLOWED = {
+	"Mirror": ["kind", "enabled", "axis", "pivot"],
+	"Array": ["kind", "enabled", "count", "offset"],
+}
+
+
+static func amount(x):
+	return (x is int or x is float) and is_finite(x) and abs(x) <= 10000
+
+
+static func vector(x):
+	return x is Array and x.size() == 3 and amount(x[0]) and amount(x[1]) and amount(x[2])
+
+
+static func vec(x):
+	return Vector3(x[0], x[1], x[2])
+
+
+static func validate(stack):
+	if not stack is Array or stack.size() > MAX_STACK:
+		return "Choose at most six ordered modifiers."
+	for m in stack:
+		if (
+			not m is Dictionary
+			or not m.get("kind") is String
+			or not ALLOWED.has(m.kind)
+			or not m.get("enabled", true) is bool
+		):
+			return "Modifier requires Mirror or Array and an optional boolean enabled."
+		for key in m:
+			if key not in ALLOWED[m.kind]:
+				return "Unsupported modifier field: " + str(key)
+		if m.kind == "Mirror":
+			if m.get("axis") not in ["x", "y", "z"] or not amount(m.get("pivot", 0)):
+				return "Mirror expects axis x/y/z and an optional plane coordinate."
+		else:
+			var n = m.get("count")
+			if (
+				not amount(n)
+				or n != int(n)
+				or n < 2
+				or n > 12
+				or not vector(m.get("offset"))
+				or vec(m.offset).is_zero_approx()
+			):
+				return "Array expects count 2–12 and a nonzero XYZ offset."
+	return ""
+
+
+static func shells(source, limit):
+	var list = [source]
+	var stack = source.get("mods", [])
+	var error = validate(stack)
+	if error:
+		return {"error": error}
+	for m in stack:
+		if not m.get("enabled", true):
+			continue
+		var n = int(m.count) if m.kind == "Array" else 2
+		if list.size() * n > limit:
+			return {"error": "Modifier stack exceeds the evaluated shell budget."}
+		var copies = list.size()
+		for i in range(1, n):
+			for j in copies:
+				var p = list[j].duplicate(true)
+				if m.kind == "Mirror":
+					var axis = ["x", "y", "z"].find(m.axis)
+					for k in p.v.size():
+						var v = p.v[k]
+						v[axis] = 2.0 * m.get("pivot", 0) - v[axis]
+						p.v[k] = v
+					for f in p.f:
+						f.reverse()
+				else:
+					var d = vec(m.offset) * i
+					for k in p.v.size():
+						p.v[k] += d
+				list.append(p)
+	return {"shells": list}

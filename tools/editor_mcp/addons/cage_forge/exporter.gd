@@ -89,7 +89,7 @@ static func save(root, model, path):
 	# Never traverse unrelated scene data; export just this local-space model.
 	var temp = MeshInstance3D.new()
 	temp.name = model
-	var mesh = K.bake(source.doc, false)
+	var mesh = K.bake(source.doc, false, false)
 	temp.mesh = mesh
 	var writer = GLTFDocument.new()
 	var state = GLTFState.new()
@@ -115,4 +115,6 @@ static func save(root, model, path):
 	EditorInterface.get_resource_filesystem().scan()
 	report["path"] = path
 	report["model"] = model
+	report["shader_projection"] = "Custom brushed shaders export their base PBR finish; shader code is retained only in TSCN."
+
 	return report

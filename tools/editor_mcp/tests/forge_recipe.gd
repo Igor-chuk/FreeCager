@@ -28,7 +28,10 @@ func _init():
 	assert(ResourceSaver.save(pack, paths[1]) == OK)
 	var writer = GLTFDocument.new()
 	var state = GLTFState.new()
+	var preview_mesh = n.mesh
+	n.mesh = K.bake(result.doc, false, false)
 	assert(writer.append_from_scene(n, state) == OK)
+	n.mesh = preview_mesh
 	var output = writer.generate_buffer(state)
 	var report = E.check_round_trip(output, mesh, K.summary(result.doc).triangles)
 	assert(not report.has("error"), str(report))

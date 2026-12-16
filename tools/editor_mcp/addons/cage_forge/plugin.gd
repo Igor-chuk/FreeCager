@@ -5,6 +5,7 @@ const K = preload("kernel.gd")
 const D = preload("document.gd")
 const Exporter = preload("exporter.gd")
 const Stage = preload("stage.gd")
+const AuthorPanels = preload("author_panels.gd")
 const MODES = ["Part", "Face", "Edge", "Vertex"]
 const VIEWS = ["Studio", "Front", "Side", "Top", "Rear"]
 const TEAL = Color("78e1d0")
@@ -14,6 +15,9 @@ var model_menu: OptionButton
 var parts: ItemList
 var mode_menu: OptionButton
 var finishes: OptionButton
+var art_panels
+var art_stamp = {}
+var finish_keys = []
 var label: Label
 var status: Label
 var feature: HBoxContainer
@@ -373,21 +377,24 @@ func build():
 		f.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		precision.append(f)
 	bar = row(tools_bar)
-	finishes = dropdown(bar, K.FINISH.keys(), 86, func(_i): pass)
+	finishes = dropdown(bar, [], 86, func(_i): pass)
 	finishes.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	for key in K.FINISH:
-		var swatch = GradientTexture1D.new()
-		var g = Gradient.new()
-		var c = Color(K.FINISH[key][0])
-		g.colors = PackedColorArray([c, c])
-		swatch.gradient = g
-		swatch.width = 16
-		finishes.set_item_icon(K.FINISH.keys().find(key), swatch)
-	finishes.select(K.FINISH.keys().find("slate"))
+	refresh_finish_palette(K.empty())
 	button(bar, "Assign color", "Apply finish to face or entire part.", paint, true)
 	bar = row(tools_bar)
 	button(bar, "Duplicate", "Duplicate beside part (D).", duplicate_part.bind(false))
-	button(bar, "Mirror part", "Duplicate across the selected axis.", duplicate_part.bind(true))
+	button(
+		bar,
+		"Modifiers…",
+		"Edit, order and toggle non-destructive Mirror and Array.",
+		open_author.bind("Modifiers")
+	)
+	button(
+		bar, "Materials…", "Author native PBR and Brushed shaders.", open_author.bind("Materials")
+	)
+	art_panels = AuthorPanels.new()
+	panel.add_child(art_panels)
+	art_panels.apply_ops.connect(apply_author)
 	render_bar = VBoxContainer.new()
 	render_bar.add_theme_constant_override("separation", 10)
 	rail.add_child(render_bar)
@@ -483,6 +490,65 @@ func build():
 	)
 	select_mode("Part")
 	reflect_look()
+
+
+func refresh_finish_palette(doc):
+	var palette = K.palette(doc)
+	if finish_keys == palette.keys():
+		# Material parameter edits can change the swatch but not the key.
+		for i in finish_keys.size():
+			swatch(finishes.get_item_icon(i), palette[finish_keys[i]].color)
+		return
+	var current = finishes.get_item_text(finishes.selected) if finishes.selected >= 0 else "slate"
+	finishes.clear()
+	finish_keys = palette.keys()
+	for i in finish_keys.size():
+		var key = finish_keys[i]
+		finishes.add_item(key)
+		var tex = GradientTexture1D.new()
+		tex.width = 16
+		swatch(tex, palette[key].color)
+		finishes.set_item_icon(i, tex)
+	finishes.select(maxi(0, finish_keys.find(current)))
+
+
+func swatch(tex, color_code):
+	if tex is GradientTexture1D:
+		var g = Gradient.new()
+		var c = Color.html(color_code)
+		g.colors = PackedColorArray([c, c])
+		tex.gradient = g
+
+
+func open_author(which):
+	if not part or not stage.doc.parts.has(part):
+		notify_user("Choose a part first.", true)
+		return
+	art_stamp = {"root": last_root, "model": active, "mesh": mesh, "part": part}
+	art_panels.reset(which, stage.doc, part)
+	art_panels.popup_centered()
+
+
+func apply_author(ops):
+	if (
+		art_stamp.root != EditorInterface.get_edited_scene_root()
+		or art_stamp.model != active
+		or art_stamp.mesh != mesh
+		or art_stamp.part != part
+	):
+		art_panels.hide()
+		notify_user("Selection changed. Reopen the panel.", true)
+		return
+	var tx = D.new()
+	var result = tx.prepare(last_root, active, false, ops, false)
+	if result.has("error"):
+		art_panels.hide()
+		notify_user(result.hint, true)
+		return
+	tx.commit("Forge: " + art_panels.title, true, true)
+	art_panels.hide()
+	refresh()
+	stage.grab_focus()
 
 
 func toggle_rail():
@@ -721,6 +787,7 @@ func refresh(force = false):
 	clear_selection()
 	stage.bind_model(mesh, doc, fit)
 	refresh_parts()
+	refresh_finish_palette(doc)
 	reflect()
 	if not mesh:
 		notify_user(

@@ -38,6 +38,8 @@ static func inspect_model(ui, root, a):
 		return r
 	status["source_id"] = str(r.node.mesh.get_instance_id())
 	status.merge(K.summary(r.doc))
+	status["materials"] = r.doc.get("materials", {})
+	status["finishes"] = K.palette(r.doc).keys()
 	var part = a.get("part", "")
 	if not part:
 		return status
@@ -48,7 +50,9 @@ static func inspect_model(ui, root, a):
 	var limit = int(a.get("limit", 48))
 	if start < 0 or limit < 1 or limit > 128:
 		return K.fail("Page requires offset >= 0 and limit 1–128.")
-	var page = {"part": part, "offset": start, "vertices": [], "faces": []}
+	var page = {
+		"part": part, "offset": start, "vertices": [], "faces": [], "modifiers": p.get("mods", [])
+	}
 	for i in range(start, mini(p.v.size(), start + limit)):
 		page.vertices.append({"id": i, "position": K.xyz(p.v[i])})
 	for i in range(start, mini(p.f.size(), start + limit)):

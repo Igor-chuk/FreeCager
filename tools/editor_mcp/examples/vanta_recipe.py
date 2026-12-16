@@ -442,6 +442,52 @@ cube("Controls__Instrument", (-0.995, 1.415, 0), (0.188, 0.132, 0.341), "void", 
 cube("Controls__Glass", (-0.939, 1.472, 0), (0.129, 0.034, 0.26), "panel", 0.25, (0, 0, 31))
 
 
+def author_non_destructively(ops):
+    overrides = [
+        {
+            "op": "material",
+            "part": "PanelCoat",
+            "params": {"type": "PBR", "color": "353638", "metallic": 0.26, "roughness": 0.51},
+        },
+        {
+            "op": "material",
+            "part": "OxideBrush",
+            "params": {
+                "type": "Brushed",
+                "color": "484640",
+                "metallic": 0.63,
+                "roughness": 0.38,
+                "grain": 0.63,
+                "grain_scale": 101,
+            },
+        },
+    ]
+    curve = {"panel": "PanelCoat", "gunmetal": "OxideBrush"}
+    built = []
+    for op in ops:
+        if op["op"] == "duplicate" and op.get("mirror") == "z":
+            built.append({
+                "op": "modifiers",
+                "part": op["part"],
+                "stack": [{"kind": "Mirror", "axis": "z", "pivot": 0}],
+            })
+            continue
+        if op["part"].startswith("Nose__Slot") and op["part"] != "Nose__Slot2":
+            continue
+        if op.get("finish") in curve:
+            op["finish"] = curve[op["finish"]]
+        if "bands" in op:
+            op["bands"] = [curve.get(f, f) for f in op["bands"]]
+        built.append(op)
+        if op["part"] == "Nose__Slot2":
+            built.append({
+                "op": "modifiers",
+                "part": op["part"],
+                "stack": [{"kind": "Array", "count": 7, "offset": [0, 0, 0.039]}],
+            })
+    return overrides + built
+
+
 def round_tree(x):
     if isinstance(x, dict):
         return {k: round_tree(v) for k, v in x.items()}
@@ -451,6 +497,7 @@ def round_tree(x):
 
 
 if __name__ == "__main__":
+    out = author_non_destructively(out)
     assert len(out) <= 128, len(out)
     Path(__file__).with_name("vanta.json").write_text(
         "[\n" + ",\n".join("  " + json.dumps(round_tree(op), separators=(",", ":")) for op in out) + "\n]\n"

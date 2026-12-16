@@ -2,6 +2,8 @@
 extends RefCounted
 ## Pure, local-space polygon editor. Faces are CCW in document space; only
 ## the final fan triangulation for RenderingServer reverses winding.
+const Mods = preload("modifiers.gd")
+const Materials = preload("materials.gd")
 const KEY = &"_cage_forge_v1"
 const MAX_PARTS = 192
 const MAX_VERTICES = 16384
@@ -44,6 +46,8 @@ const OPTIONS = {
 	"duplicate": ["as", "delta", "rotate", "scale", "pivot", "mirror", "finish"],
 	"finish": ["face", "finish"],
 	"delete": [],
+	"modifiers": ["stack"],
+	"material": ["params"],
 }
 
 
@@ -121,7 +125,7 @@ static func edge_of(p, ij):
 	return result
 
 
-static func verify(p) -> String:
+static func verify(p, custom = {}) -> String:
 	# Bounded loops, valid indices and finite storage, including on reload.
 	if (
 		not p is Dictionary
@@ -156,7 +160,7 @@ static func verify(p) -> String:
 			or f.size() < 3
 			or f.size() > 128
 			or not p.m[k] is String
-			or not FINISH.has(p.m[k])
+			or (not FINISH.has(p.m[k]) and not custom.has(p.m[k]))
 		):
 			return "Face %d has invalid material or size." % k
 		var seen = {}
@@ -193,22 +197,57 @@ static func verify(p) -> String:
 	return ""
 
 
+static func evaluate(doc):
+	var result = []
+	var ids = doc.parts.keys()
+	ids.sort()
+	var total_v = 0
+	var total_f = 0
+	for id in ids:
+		var base = doc.parts[id]
+		var available = mini(
+			MAX_PARTS - result.size(),
+			mini((MAX_VERTICES - total_v) / base.v.size(), (MAX_FACES - total_f) / base.f.size())
+		)
+		if available < 1:
+			return fail("Evaluated mesh exceeds budget.")
+		var out = Mods.shells(base, available)
+		if out.has("error"):
+			return fail(out.error)
+		for j in out.shells.size():
+			var p = out.shells[j]
+			if j:
+				for v in p.v:
+					if v.abs()[v.abs().max_axis_index()] > 10000.0:
+						return fail("Modifier moves geometry outside the workspace.")
+			result.append({"part": id, "original": j == 0, "shell": p})
+			total_v += p.v.size()
+			total_f += p.f.size()
+	return {"shells": result, "vertices": total_v, "polygons": total_f}
+
+
 static func valid(doc):
 	if not doc is Dictionary or doc.get("format") != 1 or not doc.get("parts") is Dictionary:
 		return false
 	if doc.parts.size() > MAX_PARTS or doc.parts.is_empty():
 		return false
+	var custom = doc.get("materials", {})
+	if not custom is Dictionary or custom.size() > Materials.LIMIT:
+		return false
+	for key in custom:
+		if not identifier(key) or FINISH.has(key) or Materials.canonical(custom[key]).is_empty():
+			return false
 	var nv = 0
 	var nf = 0
 	for id in doc.parts:
 		var p = doc.parts[id]
-		if not identifier(id) or not verify(p).is_empty():
+		if not identifier(id) or not verify(p, custom).is_empty():
 			return false
 		nv += p.v.size()
 		nf += p.f.size()
 		if nv > MAX_VERTICES or nf > MAX_FACES:
 			return false
-	return true
+	return not evaluate(doc).has("error")
 
 
 static func split_warped(p):
@@ -303,7 +342,7 @@ static func profile(p, a, mat):
 	return ""
 
 
-static func lathe(p, a, mat):
+static func lathe(p, a, mat, custom):
 	var radial = outline_points(a.get("radial"), 2, 64, true)
 	var sides = a.get("sides", 32)
 	if not radial or not index(sides, 65) or sides < 3:
@@ -314,7 +353,7 @@ static func lathe(p, a, mat):
 	if not bands is Array or (bands.size() != 0 and bands.size() != radial.size() - 1):
 		return "Lathe bands should have one finish per adjacent station pair."
 	for key in bands:
-		if not key is String or not FINISH.has(key):
+		if not key is String or not (FINISH.has(key) or custom.has(key)):
 			return "Bad lathe finish."
 	var section = radial + [Vector2(radial[-1].x, 0), Vector2(radial[0].x, 0)]
 	for i in section.size():
@@ -339,11 +378,11 @@ static func lathe(p, a, mat):
 	return ""
 
 
-static func build(p, a, mat):
+static func build(p, a, mat, custom):
 	if a.op == "profile":
 		return profile(p, a, mat)
 	if a.op == "lathe":
-		return lathe(p, a, mat)
+		return lathe(p, a, mat, custom)
 	var rings = []
 	var chamfer = a.get("chamfer", 0.0)
 	var sides = a.get("sides", 24 if a.op == "cylinder" else 0)
@@ -518,8 +557,18 @@ static func step(doc, a):
 	for k in a:
 		if not k in options:
 			return "Unexpected field '%s' for %s." % [k, a.op]
+	var custom = doc.get("materials", {})
+	if a.op == "material":
+		var params = Materials.canonical(a.get("params"))
+		if FINISH.has(a.part):
+			return "Choose a new name. Built-in finishes are read-only."
+		if not params or (not custom.has(a.part) and custom.size() >= Materials.LIMIT):
+			return "Invalid PBR or shader parameters, or palette limit reached."
+		custom[a.part] = params
+		doc["materials"] = custom
+		return ""
 	var mat = a.get("finish", "slate")
-	if not mat is String or not FINISH.has(mat):
+	if not mat is String or not (FINISH.has(mat) or custom.has(mat)):
 		return "Unknown finish."
 	var id = a.part
 	var parts = doc.parts
@@ -528,7 +577,7 @@ static func step(doc, a):
 		if parts.has(id):
 			return "Part '%s' already exists." % id
 		var new = {"v": [], "f": [], "m": []}
-		err = build(new, a, mat)
+		err = build(new, a, mat, custom)
 		if not err:
 			err = change(new, a, range(new.v.size()))
 		if err:
@@ -547,6 +596,10 @@ static func step(doc, a):
 		if int(a.has("vertex")) + int(a.has("edge")) + int(a.has("face")) > 1:
 			return "Use one component selector."
 		match a.op:
+			"modifiers":
+				err = Mods.validate(a.get("stack"))
+				if not err:
+					p["mods"] = a.stack.duplicate(true)
 			"delete":
 				parts.erase(id)
 				return "" if not parts.is_empty() else "Keep one part or delete the model node."
@@ -584,7 +637,7 @@ static func step(doc, a):
 	if err:
 		return err
 	split_warped(parts[id])
-	err = verify(parts[id])
+	err = verify(parts[id], custom)
 	if err:
 		return err
 	var nv = 0
@@ -608,34 +661,32 @@ static func plan(doc, ops):
 			var result = fail(why)
 			result["failed_index"] = i
 			return result
-		last = ops[i].get("as", ops[i].part)
+		if ops[i].op != "material":
+			last = ops[i].get("as", ops[i].part)
+	if next.parts.is_empty():
+		return fail("A document needs one part.")
 	if not next.parts.has(last):
 		last = next.parts.keys()[-1]
+	var out = evaluate(next)
+	if out.has("error"):
+		return out
 	return {"doc": next, "part": last}
 
 
-static func material(key):
-	var data = FINISH[key]
-	var m = StandardMaterial3D.new()
-	m.resource_name = key
-	m.albedo_color = Color.from_string(data[0], Color.WHITE)
-	m.metallic = data[1]
-	m.roughness = data[2]
-	if data.size() == 4:
-		m.emission_enabled = true
-		m.emission = m.albedo_color
-		m.emission_energy_multiplier = data[3]
-	return m
+static func palette(doc):
+	var result = {}
+	for key in FINISH:
+		result[key] = Materials.built_in(FINISH[key])
+	result.merge(doc.get("materials", {}))
+	return result
 
 
-static func bake(doc, editable = true):
+static func bake(doc, editable = true, native_shader = true):
 	var mesh = ArrayMesh.new()
 	var groups = {}
-	# TSCN sorts Dictionary keys. Keep surface and vertex order stable across saves.
-	var names = doc.parts.keys()
-	names.sort()
-	for part_id in names:
-		var p = doc.parts[part_id]
+	# TSCN sorts Dictionary keys. Evaluation owns the stable order.
+	for entry in evaluate(doc).shells:
+		var p = entry.shell
 		for i in p.f.size():
 			var f = p.f[i]
 			var mat = p.m[i]
@@ -653,6 +704,7 @@ static func bake(doc, editable = true):
 				g[2].append(Vector2(p.v[id].dot(u), p.v[id].dot(v)))
 			for k in range(1, f.size() - 1):
 				g[3].append_array([offset, offset + k + 1, offset + k])
+	var styles = palette(doc)
 	for mat in groups:
 		var g = groups[mat]
 		var arrays = []
@@ -663,7 +715,7 @@ static func bake(doc, editable = true):
 		arrays[Mesh.ARRAY_INDEX] = PackedInt32Array(g[3])
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 		var surface = mesh.get_surface_count() - 1
-		mesh.surface_set_material(surface, material(mat))
+		mesh.surface_set_material(surface, Materials.make(mat, styles[mat], native_shader))
 		mesh.surface_set_name(surface, mat)
 	if editable:
 		mesh.set_meta(KEY, doc)
@@ -671,20 +723,29 @@ static func bake(doc, editable = true):
 
 
 static func summary(doc):
-	var result = {"vertices": 0, "polygons": 0, "triangles": 0, "parts": []}
+	var out = evaluate(doc)
+	var result = {
+		"vertices": out.vertices,
+		"polygons": out.polygons,
+		"triangles": 0,
+		"parts": [],
+		"evaluated_shells": out.shells.size()
+	}
+	var bounds = {}
 	var whole = AABB()
-	for id in doc.parts:
-		var p = doc.parts[id]
+	for entry in out.shells:
+		var id = entry.part
+		var p = entry.shell
 		var box = AABB(p.v[0], Vector3.ZERO)
 		for v in p.v:
 			box = box.expand(v)
-		whole = box if result.parts.is_empty() else whole.merge(box)
-		var tris = 0
+		whole = box if bounds.is_empty() else whole.merge(box)
 		for f in p.f:
-			tris += f.size() - 2
-		result.vertices += p.v.size()
-		result.polygons += p.f.size()
-		result.triangles += tris
+			result.triangles += f.size() - 2
+		bounds[id] = bounds[id].merge(box) if bounds.has(id) else box
+	for id in doc.parts:
+		var p = doc.parts[id]
+		var box = bounds[id]
 		result.parts.append(
 			{
 				"part": id,

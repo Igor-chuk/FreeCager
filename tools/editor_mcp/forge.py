@@ -12,28 +12,29 @@ XYZ = tuple[float, float, float]
 Index = Annotated[int, Field(ge=0, le=16383)]
 Edge = tuple[Index, Index]
 Station = tuple[float, float, float, float, float]
-Finish = Literal[
-    "slate",
-    "graphite",
-    "steel",
-    "bronze",
-    "rubber",
-    "ceramic",
-    "oxide",
-    "teal",
-    "ice",
-    "signal",
-    "carbon",
-    "panel",
-    "gunmetal",
-    "satin",
-    "void",
-    "soot",
-    "leather",
-    "reflector",
-    "whiteled",
-    "redled",
-]
+Finish = Name
+
+
+class FinishParameters(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    type: Literal["PBR", "Brushed"] | None = None
+    color: str | None = Field(None, pattern=r"^#?[a-fA-F0-9]{6}$")
+    metallic: float | None = Field(None, ge=0, le=1)
+    roughness: float | None = Field(None, ge=0, le=1)
+    emission: str | None = Field(None, pattern=r"^#?[a-fA-F0-9]{6}$")
+    energy: float | None = Field(None, ge=0, le=6)
+    grain: float | None = Field(None, ge=0, le=1)
+    grain_scale: float | None = Field(None, ge=4, le=240)
+
+
+class Modifier(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    kind: Literal["Mirror", "Array"]
+    enabled: bool | None = None
+    pivot: float | None = None
+    axis: Literal["x", "y", "z"] | None = None
+    count: int | None = Field(None, ge=2, le=12)
+    offset: XYZ | None = None
 
 
 class Shape(BaseModel):
@@ -51,8 +52,17 @@ class Shape(BaseModel):
         "duplicate",
         "finish",
         "delete",
+        "modifiers",
+        "material",
     ]
     part: Name
+    params: FinishParameters | None = Field(
+        None,
+        description="Bounded PBR or built-in procedural shader. For material, part is the new/editable material name.",
+    )
+    stack: list[Modifier] | None = Field(
+        None, max_length=6, description="Ordered non-destructive Mirror/Array stack; [] clears it."
+    )
     size: XYZ | None = Field(None, description="Box dimensions, default unit cube.")
     at: XYZ | None = Field(None, description="Translate new shell after rotating about local origin.")
     outline: list[tuple[float, float]] | None = Field(
