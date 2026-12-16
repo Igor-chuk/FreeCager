@@ -1,5 +1,7 @@
 # CAGE Forge • моделирование прямо в FreeCager
 
+[Forge Motion и Field Notes: анимация и IK, сопряжения, разлом многослойной обшивки, частицы, свет, экспорт](FORGE-MOTION.md).
+
 [Рабочий цикл: черновой PNG, кривые, цепочки фасок, камера и проверка стыков](FORGE-WORKFLOW.md).
 
 [Новые инструменты и пример Cinder: сечения, кривые, фаски, нормали, PBR-карты и Softbox](FORGE-QUALITY.md). Для редактируемой модели используйте **Recipe → [cinder.json](examples/cinder.json)**; в режиме Part откройте **Path…** для Cowl__Shell или Controls__Lever.

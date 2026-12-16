@@ -16,7 +16,7 @@ var ui
 var legend
 var sampled = []
 var prior = 0
-var saved = false
+var long_sample = false
 var freeze = false
 
 
@@ -30,6 +30,7 @@ func _ready():
 			"--clean":shown = false
 			"--fast":fast = true
 			"--still":freeze = true
+			"--measure":long_sample = true
 	camera = Camera3D.new()
 	camera.current = true
 	camera.near = 0.035
@@ -159,13 +160,16 @@ func _process(delta):
 		chapter.name,"Fast" if fast else "Detail","Calibrated" if after else "Baseline",
 		"Click the panel to add a contact    ·    R  reset    ·    WASD  move" if page==2 else "WASD  move     R  reset camera"]
 	var now = Time.get_ticks_usec()
+	var limit = 100 if long_sample else 36
+	if sampled.size()>=limit:
+		return
 	if prior>0:
 		sampled.append((now-prior)/1000.0)
 	prior=now
-	if sampled.size()==36:
-		var times = sampled.slice(6)
+	if sampled.size()==limit:
+		var times = sampled.slice(10 if long_sample else 6)
 		times.sort()
-		print("MEASURE ",chapter.name," frame_ms p50=",times[15]," p95=",times[28],
+		print("MEASURE ",chapter.name," frame_ms p50=",times[times.size()>>1]," p95=",times[ceili(.95*times.size())-1]," max=",times[-1],
 			" draw_calls=",Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
 			" primitives=",Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))
 
