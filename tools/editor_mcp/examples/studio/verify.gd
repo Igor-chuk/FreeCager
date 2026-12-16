@@ -161,6 +161,10 @@ func workshop_case():
 	check(not shape.is_equal_approx(lab.cells[0].node.mesh.get_aabb()) and lab.cells[0].node.position.x<first.origin.x,"new topology for new position")
 	actor.replay(events)
 	check(first.is_equal_approx(lab.cells[0].node.transform),"replay recovered identical piece transform")
+	actor.prepare_contacts()
+	actor.seek_frame(76)
+	actor.seek_frame(30)
+	check(first.is_equal_approx(lab.cells[0].node.transform),"prewarmed sample equals runtime cut")
 	# Test cuts with the dent term disabled: total volume should match the
 	# two disjoint moulded layers, not a filled-in box or convex hull.
 	lab.config.dent = 0

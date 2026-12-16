@@ -28,6 +28,42 @@ static func identify(scene, name):
 	return found
 
 
+## Read only the bounded authored recipe, not arbitrary scene metadata.
+## Seek an isolated re-build so inspectors don't dirty the open scene, play
+## audio, evaluate scripts attached to the take or alter any user animation.
+static func inspect_take(scene,source,doc,name,frame):
+	if not K.identifier(name):
+		return K.fail("Choose a take name reported by forge_inspect.")
+	for item in snapshots(scene,source):
+		if str(item.name)!=name:
+			continue
+		var metadata = item.get_meta(Builder.META)
+		if not metadata is Dictionary:
+			return K.fail("Missing Motion recipe.")
+		var recipe = metadata.duplicate(true)
+		var meshes = Builder.split(doc)
+		var err = Builder.normalize(recipe,meshes)
+		if err:
+			return K.fail("Cannot bind this take onto the current source: "+err)
+		if not K.number(frame,0,recipe.frames):
+			return K.fail("Choose a frame within this take.")
+		var sample = Builder.build(meshes,recipe)
+		var rig = sample.get_node("Rig")
+		Builder.Motion.pose(sample,recipe,frame)
+		var details = {"name":name,"recipe":recipe,"frame":frame,"joints":[]}
+		for i in rig.get_bone_count():
+			var joint = rig.get_bone_global_pose(i)
+			details.joints.append({"bone":str(rig.get_bone_name(i)),"position":K.xyz(joint.origin),
+				"orientation_deg":K.xyz(joint.basis.orthonormalized().get_euler()*(180/PI))})
+		if recipe.has("panel"):
+			var simulation = Builder.Effects.Fracture.new(sample,recipe)
+			simulation.sample(frame,recipe.panel.hits)
+			details.response={"generated":simulation.cells.size(),"detached":simulation.detached_count()}
+		sample.free()
+		return details
+	return K.fail("No such take for this source.")
+
+
 func prepare(scene, a):
 	if EditorInterface.is_playing_scene():
 		return K.fail("Stop play first.")

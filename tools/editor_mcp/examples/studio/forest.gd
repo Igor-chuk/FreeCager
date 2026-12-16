@@ -116,7 +116,7 @@ func generate(fast):
 			if i>-48 and j>-103:
 				dirt.face(k-128,k-127,k)
 				dirt.face(k-128,k,k-1)
-	dirt.mount(self,soil,"Soil")
+	dirt.mount(self,soil,"Soil",not economy)
 	# Each species has three differently shaped populations. Near and far
 	# silhouettes use different needle density; the hero trees keep individual roots.
 	for variant in 3:
@@ -130,7 +130,7 @@ func generate(fast):
 		rock(at(x,z),r)
 	for p in [Vector3(-1.85,0,2.1),Vector3(-2.31,0,1.8),Vector3(1.7,0,-1.7)]:
 		rock(at(p.x,p.z),rand(.38,.69))
-	for i in 75:
+	for i in (38 if economy else 75):
 		var x = rand(-6,6)
 		var z = rand(-8,5)
 		var p = at(x,z)
@@ -179,7 +179,7 @@ func generate(fast):
 	wood.mount(self,bark_mat,"Timber")
 	flowers.mount(self,G.standard(),"Bloom",false)
 	stone.mount(self,bark_mat,"Scree")
-	needles.mount(self,plant,"GroundCover")
+	needles.mount(self,plant,"GroundCover",not economy)
 	var recipe = {"flows":[{"kind":"leaves","count":44,"origin":[0,4.2,-2],"radius":6.2,"speed":.76,
 		"life":5.5,"floor_y":-0.65,"color":"c1b33b","size":.083,"wind":[.26,0,.03]},
 		{"kind":"dust","count":260,"origin":[-1,0.65,-2],"radius":6.5,"speed":.3,"life":6,"color":"fff1a1",
@@ -207,7 +207,7 @@ func pines(variant,far):
 		for j in 8:
 			var side = dir(j*.785)
 			trunk.tube(Vector3.UP*.48,side*rand(.55,1.05)+Vector3.DOWN*.16,.16,.03,regular,6)
-	var limbs = 32 if far else 48
+	var limbs = (13 if far else 21) if economy else (32 if far else 48)
 	for i in limbs:
 		var f = rand(.22 if not far else .45,.98)
 		var base = Vector3.UP*f*h+lean*f*f
@@ -220,15 +220,15 @@ func pines(variant,far):
 		trunk.tube(base,tip,.06,.008,regular,4)
 		if f<.34:
 			continue
-		var twigs = 5 if far else 11
+		var twigs = (3 if far else 6) if economy else (5 if far else 11)
 		for j in twigs:
 			var start = base.lerp(tip,rand(.3,1.0))
 			var end = start+normal*rand(-.86,.86)+axis*.44+Vector3.UP*rand(-.18,.37)
 			var color = Color("263821").lerp(Color("687934"),rand(0,.74))
 			var size = rand(.28,.65)
-			for k in (3 if far else 6):
+			for k in ((2 if far else 4) if economy else (3 if far else 6)):
 				var s = dir(k*2.39+rand(-.4,.4))
-				canopy.sprig(start,end+s*size,s.cross(Vector3.UP)*rand(.085,.18),color*.63,color,rand(.15,.45))
+				canopy.sprig(start,end+s*size,s.cross(Vector3.UP)*rand(.165,.32) if economy else rand(.085,.18),color*.63,color,rand(.15,.45))
 	var entries = []
 	if variant==0 and not far:
 		for pt in [Vector2(-3.35,2.4),Vector2(3.55,3.8),Vector2(2.0,-5),Vector2(-1.7,-3.4),Vector2(-.2,-9.6)]:
@@ -250,12 +250,12 @@ func grasses(variant):
 	var clump = G.new()
 	var base = [Color("766b35"),Color("334927"),Color("657037")][variant]
 	var top = [Color("dbc170"),Color("91a940"),Color("abb952")][variant]
-	for i in (36 if economy else 56):
+	for i in (24 if economy else 56):
 		var bearing = dir(rand(0,TAU))
 		var p = bearing*rand(.01,.27)
 		var h = rand(.14,.55)
 		var t = p+Vector3.UP*h+bearing*h*rand(.12,.79)
-		var across = bearing.cross(Vector3.UP)*rand(.006,.014)
+		var across = bearing.cross(Vector3.UP)*rand(.011,.022) if economy else rand(.006,.014)
 		clump.sprig(p,t,across,base*.42,top*rand(.63,1.16))
 		if i<3 and variant==0:
 			var v = p+Vector3.UP*h*1.64+bearing*.12
@@ -264,9 +264,9 @@ func grasses(variant):
 				var tip = v-Vector3.UP*(.03*j)
 				clump.sprig(tip,tip+Vector3.UP*.034+bearing*.012,across*.83,top*.87,Color("ffe8a6"))
 	var entries = []
-	for i in (1260 if economy else 2450):
-		var x = rand(-10,10)
-		var z = rand(-13,6)
+	for i in (800 if economy else 2450):
+		var x = rand(-7,7) if economy else rand(-10,10)
+		var z = rand(-9,6) if economy else rand(-13,6)
 		var h = rand(.57,1.38)
 		if abs(x+sin(z*.7)*.4)<rand(.18,.95) and z>0:
 			h *= .22
@@ -277,7 +277,7 @@ func grasses(variant):
 
 func fir(p,h):
 	wood.tube(p,p+Vector3.UP*h,.029,.005,Color("594a35"),6)
-	for i in (35 if economy else 55):
+	for i in (26 if economy else 55):
 		var y = h*(0.1+.9*rng.randf())
 		var a = p+Vector3.UP*y
 		var axis = dir(i*2.39996)
@@ -288,7 +288,7 @@ func fir(p,h):
 			var tip = root_pos+axis.cross(Vector3.UP)*rand(-.12,.12)+Vector3.UP*rand(.02,.17)+axis*.073
 			var color = Color("243413").lerp(Color("718134"),rng.randf())
 			needles.sprig(root_pos,tip,axis*.028,color*.42,color)
-			for k in (3 if economy else 7):
+			for k in (2 if economy else 7):
 				var offset = dir(rand(0,TAU))
 				needles.sprig(root_pos.lerp(tip,rand(0,1)),tip+offset*.075,offset.cross(Vector3.UP)*.009,color*.45,color)
 
@@ -338,4 +338,5 @@ func advance(t,camera,offset,after):
 	var R = Vector3(-.4+sin(t*.19)*.68,0,5.75-t*.27)+offset
 	camera.position = R+Vector3.UP*(land(R.x,R.z)+1.08+sin(t*.72)*.04)
 	camera.look_at(Vector3(-.4,1.2,-1.8)+offset)
+
 

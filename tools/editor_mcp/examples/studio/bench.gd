@@ -75,6 +75,7 @@ func generate(_fast):
 	take.name = "Recovery"
 	add_child(take)
 	take.playing = false
+	take.prepare_contacts()
 	var floor_mesh = G.new()
 	floor_mesh.box(Vector3(0,-.045,0),Vector3(10,.2,6),Color("363e42"))
 	for k in range(-10,11):

@@ -251,6 +251,8 @@ func panel_tab(v):
 	btn(bar,"Apply","Keep recorded contacts and replace panel settings.",record_hit.bind("edit"))
 	btn(bar,"Clear","Remove all panel events.",record_hit.bind("clear"))
 	btn(bar,"Disable","Remove the panel response from this draft.",record_hit.bind("off"))
+	bar = row(v)
+	label_to(bar,"On contact")
 	menu(bar,"contact_fx",["dust","spray","none"])
 	for pair in [["Cells",48,8,96,1,"Seed",137,0,999999,1],
 		["Radius",0.24,0.02,2,0.01,"Tough",1,0.02,100,0.01],
@@ -405,12 +407,12 @@ func rig_tab(v):
 	bar = row(v)
 	menu(bar,"weight",["Constant","x","y","z","Chain"],94)
 	spin(bar,"Weight",0.5,0,1)
-	spin(bar,"Radius",0.15,0.0001,1000,0.001)
+	spin(bar,"Reach",0.15,0.0001,1000,0.001)
 	bar = row(v)
 	label_to(bar,"Gradient")
 	spin(bar,"Start",0)
 	spin(bar,"End",1)
-	btn(v,"Bind part","Chain uses Radius along the path from the current bone to its selected descendant. Or choose constant weight / XYZ gradient.",bind_part,true)
+	btn(v,"Bind part","Chain uses Reach along the path from the current bone to its selected descendant. Or choose constant weight / XYZ gradient.",bind_part,true)
 	triple(v,"Goal","IK target  ·  tip is the current child bone")
 	bar = row(v)
 	label_to(bar,"Links")
@@ -481,7 +483,7 @@ func bind_part():
 		if menus.weight.selected == 0:
 			b.weight = fields.Weight.value
 		elif menus.weight.selected == 4:
-			b.envelope = fields.Radius.value
+			b.envelope = fields.Reach.value
 		else:
 			b.merge({"axis":menus.weight.text,"start":fields.Start.value,"end":fields.End.value})
 	var items = draft.bindings.filter(func(x): return x.part != b.part)
@@ -621,7 +623,7 @@ func reflect_bind():
 			fields.Weight.value = b.get("weight",0.5)
 			fields.Start.value = b.get("start",0.0)
 			fields.End.value = b.get("end",1.0)
-			fields.Radius.value = b.get("envelope",.15)
+			fields.Reach.value = b.get("envelope",.15)
 			menus.weight.select(4 if b.has("envelope") else ["x","y","z"].find(b.get("axis",""))+1)
 
 

@@ -120,6 +120,13 @@ func lighting():
 		environment.fog_enabled = false
 		environment.background_mode = Environment.BG_COLOR
 		environment.background_color = Color("27333d")
+	# Quality changes the cost of the scene, never the billboard/HUD scale.
+	get_viewport().scaling_3d_scale = 0.67 if fast else 1.0
+	get_viewport().msaa_3d = Viewport.MSAA_DISABLED if fast else Viewport.MSAA_2X
+	if fast:
+		sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+		sun.directional_shadow_max_distance = 23 if page==0 else 34
+		sun.shadow_normal_bias = .8
 	camera.environment = environment
 
 

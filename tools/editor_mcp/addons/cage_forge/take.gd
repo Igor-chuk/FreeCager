@@ -54,6 +54,14 @@ func contact(uv: Vector2, strength := 1.6) -> bool:
 	return replay(events)
 
 
+## Stage the first two scheduled contact responses at load time. Geometry
+## and motion still come from the source mesh and the recorded event list.
+func prepare_contacts():
+	if effects.bodies:
+		effects.bodies.prepare(effects.events)
+		seek_frame(frame)
+
+
 func recording() -> Array:
 	return effects.events.duplicate(true)
 

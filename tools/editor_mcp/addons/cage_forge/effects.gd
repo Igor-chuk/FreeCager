@@ -8,6 +8,7 @@ var events = []
 var fps
 var length_frames
 var pulses = []
+var origin_cache = {}
 var owner
 
 
@@ -42,7 +43,10 @@ func react(frame, view, lod):
 				"color":"d5b499" if dust else "beeaff","burst":true,"floor_y":bodies.config.floor_y,"start":0})
 			pulses.append(layer)
 		var pulse = pulses[i]
-		var p = bodies.cutter.surface(hit)
+		var uv = Vector2(hit.u,hit.v)
+		if not origin_cache.has(uv):
+			origin_cache[uv] = bodies.cutter.surface(hit)
+		var p = origin_cache[uv]
 		if p==null:
 			continue
 		pulse.source = p
@@ -77,6 +81,7 @@ func replay(records):
 	for hit in records:
 		if not valid_hit(hit,length_frames) or bodies.cutter.surface(hit) == null:
 			return false
+	origin_cache.clear()
 	events = records.duplicate(true)
 	events.sort_custom(func(a,b):return a.frame < b.frame)
 	return true

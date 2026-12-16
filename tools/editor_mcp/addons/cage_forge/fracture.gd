@@ -10,7 +10,7 @@ var cells = []
 var edges = []
 var container
 var original
-var split_at = -1
+var prepared = []
 var grain = 1.0
 var hits = []
 var fps
@@ -161,6 +161,48 @@ func geometry(cell, events):
 	cell.node.mesh = cutter.bake(cell,core,dent)
 
 
+## Optional staging: reserve at most two recorded responses before a shot
+## starts. A changed input is always recomputed, not forced into this cache.
+func prepare(events):
+	prepared.clear()
+	for i in mini(events.size(),2):
+		sample(events[i].frame,events)
+		var stage = []
+		for cell in cells:
+			stage.append({"origin":cell.origin,"detach":cell.detach,"velocity":cell.get("velocity",Vector3.ZERO),
+				"spin":cell.spin,"noise":cell.noise,"c":cell.c,"bounds":cell.bounds,"mesh":cell.node.mesh})
+		prepared.append({"events":hits.duplicate(true),"stage":stage})
+	sample(0,events)
+
+
+func restore():
+	for item in prepared:
+		if hits!=item.events:
+			continue
+		cells.clear()
+		edges.clear()
+		for i in container.get_child_count():
+			var node = container.get_child(i)
+			node.visible = i<item.stage.size()
+			if node.visible:
+				var cell = item.stage[i].duplicate()
+				cell.node = node
+				node.mesh = cell.mesh
+				cells.append(cell)
+		return true
+	return false
+
+
+func resolve():
+	if restore():
+		return
+	generate(hits[0])
+	for hit in hits:
+		break_bonds(hit)
+	for cell in cells:
+		geometry(cell,hits.filter(func(h):return cell.detach < 0 or h.frame <= cell.detach*fps+0.001))
+
+
 func sample(frame, events):
 	var active = events.filter(func(h):return h.frame <= frame)
 	original.visible = active.is_empty()
@@ -169,11 +211,7 @@ func sample(frame, events):
 		return
 	if active != hits:
 		hits = active.duplicate(true)
-		generate(hits[0])
-		for hit in hits:
-			break_bonds(hit)
-		for cell in cells:
-			geometry(cell,hits.filter(func(h):return cell.detach < 0 or h.frame <= cell.detach*fps+0.001))
+		resolve()
 	var seconds = float(frame)/fps
 	for cell in cells:
 		var p = cell.origin

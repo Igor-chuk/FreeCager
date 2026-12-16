@@ -19,6 +19,10 @@ static func inspect_model(ui, root, a):
 	var id = a.get("model", "")
 	if not id:
 		id = ui.active
+	if a.get("take","") and (not id or a.get("guard_only",false)):
+		return K.fail("Inspecting a take needs a source model and a full response.")
+	if a.get("at_frame",0)!=0 and not a.get("take",""):
+		return K.fail("Inspect a named take to sample a frame.")
 	var pair = a.get("measure")
 	if pair != null and (a.get("guard_only", false) or not id):
 		return K.fail("Measuring needs a model and cannot be combined with guard_only.")
@@ -60,6 +64,11 @@ static func inspect_model(ui, root, a):
 	if r.has("error"):
 		return r
 	status["source_id"] = str(r.node.mesh.get_instance_id())
+	if a.get("take",""):
+		var take = Take.inspect_take(root,id,r.doc,a.take,a.get("at_frame",0))
+		if take.has("error"):
+			return take
+		status["motion"] = take
 	if pair != null:
 		var measurement = measure(
 			r.doc, pair, a.get("tolerance") if a.get("tolerance") != null else 0.0001

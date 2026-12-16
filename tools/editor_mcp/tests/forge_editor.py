@@ -240,6 +240,10 @@ async def exercise(session, project, phase):
     await invoke("forge_take", **source, dry_run=False, confirm=True)
     await invoke("forge_take", **source, fail="STALE_VERSION")
     assert (await invoke("forge_inspect"))["takes"] == [{"name": "Sway", "visible": True}]
+    pose = (await invoke("forge_inspect", model="Model1", take="Sway", at_frame=12))["motion"]
+    assert abs(pose["joints"][0]["orientation_deg"][1] - 33.0) < .02, pose
+    assert len(pose["recipe"]["keys"]) == 2
+    await invoke("forge_inspect", take="Sway", at_frame=1000, fail="FORGE_INVALID")
     await invoke("history", action="undo")
     assert not (await invoke("forge_inspect"))["takes"]
     await invoke("history", action="redo")
@@ -248,6 +252,17 @@ async def exercise(session, project, phase):
     human = await invoke("forge_inspect", part="Box1")
     await invoke("forge_view", **stamp(human), part="Box1", face=4, view="Studio")
     src = stamp(human, True)
+    foil = dict(src, take="Foil", recipe={
+        "flows": [{"kind": "leaves", "count": 16}],
+        "panel": {"part": "Box1", "material": "clay", "contact_fx": "dust",
+                  "hits": [{"frame": 8, "u": .36, "v": .55, "force": 1.65}]}
+    })
+    await invoke("forge_take", **foil, dry_run=False, confirm=True)
+    split = (await invoke("forge_inspect", take="Foil", at_frame=12))["motion"]
+    assert 0 < split["response"]["detached"] < split["response"]["generated"], split
+    assert split["recipe"]["flows"][0]["count"] == 16
+    await invoke("history", action="undo")
+    src = stamp(await invoke("forge_inspect", part="Box1"), True)
     ops = [
         {"op": "extrude", "part": "Box1", "face": 4, "distance": 0.2, "inset": 0.38},
         {"op": "finish", "part": "Box1", "face": 4, "finish": "oxide"},

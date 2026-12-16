@@ -317,6 +317,8 @@ def register(server, call):
         offset: Annotated[int, Field(ge=0)] = 0,
         limit: Annotated[int, Field(ge=1, le=128)] = 48,
         guard_only: bool = False,
+        take: str = "",
+        at_frame: Annotated[float, Field(ge=0, le=36000)] = 0,
         measure: Annotated[
             tuple[SourceFace, SourceFace] | None,
             Field(
@@ -330,7 +332,7 @@ def register(server, call):
             ),
         ] = None,
     ) -> t.CallToolResult:
-        """Read Forge models and live human selection, scene_id/version, bounds and counts. Pass part for paged vertices, faces, normals, centers, finishes, editable tube or rail controls and shading. Coordinates are model local; faces are CCW and indices start at zero. guard_only=true returns a lightweight model revision. Reuse guard returned by successful Forge calls or Forge history for the same model: model+scene_id+version for view, include source_id for edit/export/shot. Reinspect after a stale error."""
+        """Pass take and at_frame to inspect the authored recipe on the current source, model-space joints and release counts. This does not read later manual AnimationPlayer changes. Read Forge models and live human selection, scene_id/version, bounds and counts. Pass part for paged vertices, faces, normals, centers, finishes, editable tube or rail controls and shading. Coordinates are model local; faces are CCW and indices start at zero. guard_only=true returns a lightweight model revision. Reuse guard returned by successful Forge calls or Forge history for the same model: model+scene_id+version for view, include source_id for edit/export/shot. Reinspect after a stale error."""
         args = locals().copy()
         if measure is not None:
             args["measure"] = [face.model_dump() for face in measure]
@@ -341,7 +343,7 @@ def register(server, call):
         model: Name, take: Name, recipe: Take, scene_id: str, version: int, source_id: str,
         dry_run: bool = True, confirm: bool = False,
     ) -> t.CallToolResult:
-        """Create a new editable Motion take beside a Forge source. Inspect first. Dry run reports what would be hidden. Apply needs confirm=true and dry_run=false. Keeps source mesh and prior takes hidden; one undo restores visibility. Never saves. Auto rig uses one joint per part. Custom bones are parent-first; bind any unmatched part. Rotate XYZ in degrees, translate by offsets, scale positive, IK target absolute model space. One curve per track."""
+        """Create a new editable Motion take beside a Forge source. Inspect first. Dry run reports what would be hidden. Apply needs confirm=true and dry_run=false. Keeps source mesh and prior takes hidden; one undo restores visibility. Never saves. Auto rig uses one joint per part. Custom bones are sorted parent-first; bind any unmatched part. Rotate XYZ in degrees, translate by offsets, scale positive, IK target absolute model space. One curve per track."""
         args = locals().copy()
         args["recipe"] = recipe.model_dump(mode="json", exclude_none=True)
         return await call("forge_take", args)
