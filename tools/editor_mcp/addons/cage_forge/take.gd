@@ -10,11 +10,13 @@ var primary = ""
 var overlay = ""
 var mix := -1.0
 var targets := {}
+var effects
 var recipe: Dictionary
 
 
 func _ready():
 	recipe = get_meta("_forge_take")
+	effects = preload("effects.gd").new(self,recipe)
 	seek_frame(0.0)
 
 
@@ -41,7 +43,26 @@ func seek_frame(value: float):
 		return
 	frame = clampf(value, 0, recipe.frames)
 	Motion.pose(self, recipe, frame, primary, overlay, mix, targets)
+	effects.sample(frame)
 	frame_changed.emit(frame)
+
+
+## Scripted controls are local to the take; the host game chooses its own input.
+func contact(uv: Vector2, strength := 1.6) -> bool:
+	var events = recording()
+	events.append({"frame":frame,"u":uv.x,"v":uv.y,"force":strength})
+	return replay(events)
+
+
+func recording() -> Array:
+	return effects.events.duplicate(true)
+
+
+func replay(events: Array) -> bool:
+	if not effects.replay(events):
+		return false
+	effects.sample(frame)
+	return true
 
 
 func _process(delta):

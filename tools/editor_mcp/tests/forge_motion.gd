@@ -31,6 +31,18 @@ func run():
 		check(K.bake(welded.doc).get_surface_count()==3,"all three finish slots retained")
 	joint.second.face=1
 	check(K.plan(K.empty(),ops+[joint]).has("error"),"reject mismatched normal")
+	var lights = preload("res://addons/cage_forge/look.gd").new()
+	var stage = Node3D.new()
+	root.add_child(stage)
+	lights.create(stage)
+	var initial_bias = lights.lamps[0].shadow_bias
+	lights.configure({"mode":"Render","lighting":"Canopy","exposure":0.0})
+	var energy = lights.lamps[0].light_energy
+	lights.configure({"exposure":1.0})
+	check(lights.environment.tonemap_exposure==2.0 and energy==lights.lamps[0].light_energy,"one stop doubles exposure without changing radiance")
+	lights.configure({"lighting":"Neutral","exposure":0.0})
+	check(lights.environment.tonemap_exposure==1.0 and lights.lamps[0].shadow_bias==initial_bias,"restore previous studio settings")
+	stage.free()
 	var source = K.plan(K.empty(),[{"op":"box","part":"Link","size":[2,0.2,0.3],"at":[1,0,0]}])
 	var meshes = B.split(source.doc)
 	var recipe = {"bones":[{"name":"Base","pivot":[0,0,0]},
@@ -82,5 +94,28 @@ func run():
 	check(B.normalize({"bones":[{"name":"Root","pivot":[0,0,0],"parent":"Root"}]},meshes)!="","cycle rejected")
 	check(B.normalize({"keys":[{"bone":"Link","frame":0,"xyz":[0,1,1],"channel":"scale"}]},meshes)!="","invalid scale rejected")
 	take.free()
+	var response = {"loop":false,"panel":{"part":"Link","count":40,"material":"clay",
+		"hits":[{"u":0.24,"v":0.6,"frame":5,"force":1.8}],"radius":1},
+		"flows":[{"kind":"dust","count":60},{"kind":"leaves"},{"kind":"spray"},{"kind":"foam"}]}
+	check(B.normalize(response,meshes)=="","panel and four particle presets")
+	var lab = B.build(meshes,response,true)
+	root.add_child(lab)
+	lab.seek_frame(12)
+	var effect = lab.effects.bodies
+	var fragments = effect.detached_count()
+	print("fragments ",fragments,"/",effect.cells.size()," links ",effect.edges.size())
+	check(fragments>0 and fragments<40,"partial break and anchored pieces")
+	var old = effect.cells[0].node.transform
+	var contacts = lab.recording()
+	lab.seek_frame(0)
+	check(effect.detached_count()==0 and effect.original.visible,"rewind to intact state")
+	check(lab.replay([]) and lab.contact(Vector2(0.84,0.5),2),"live event")
+	lab.seek_frame(12)
+	check(effect.cells[0].node.position.x>old.origin.x,"different contact changes geometry")
+	check(lab.replay(contacts) and old.is_equal_approx(effect.cells[0].node.transform),"record and replay")
+	check(lab.effects.clouds[0].batch.visible_instance_count > 0,"pooled particles")
+	check(not lab.contact(Vector2(-1,0.1)),"invalid hit rejected")
+	lab.free()
+
 	quit(1 if failures else 0)
 

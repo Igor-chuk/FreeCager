@@ -1,10 +1,11 @@
 @tool
 extends RefCounted
 const K = preload("kernel.gd")
+const Effects = preload("effects.gd")
 const Motion = preload("motion.gd")
 const Playback = preload("take.gd")
 const META = &"_forge_take"
-const FIELDS = ["fps", "frames", "loop", "active", "overlay", "mix", "keys", "bones", "bindings", "ik"]
+const FIELDS = ["fps", "frames", "loop", "active", "overlay", "mix", "keys", "bones", "bindings", "ik","flows","panel"]
 
 
 static func only(a, names):
@@ -102,7 +103,58 @@ static func normalize(r, meshes):
 		clips[key.clip] = true
 	if clips.size() > 32 or (r.overlay and not clips.has(r.overlay)):
 		return "Use up to 32 clips and key the overlay before mixing."
-	return ""
+	return response(r, meshes)
+
+
+static func response(r, meshes):
+	if r.has("panel"):
+		var p = r.panel
+		if not only(p,["part","seed","material","support","count","floor_y","gravity","rebound","dent","flex","radius","toughness","hits"]) or not meshes.has(p.get("part")):
+			return "Choose a panel part."
+		var mesh = meshes[p.part]
+		var b = mesh.get_aabb()
+		if mesh.get_surface_count() != 1 or b.size.x<0.05 or b.size.y<0.05 or b.size.z<0.001:
+			return "Use a simple single-material panel in local XY."
+		var a = mesh.surface_get_arrays(0)
+		if a[Mesh.ARRAY_VERTEX].size() != 24 or a[Mesh.ARRAY_INDEX].size() != 36:
+			return "Use a single unmodified rectangular box."
+		var corners = {}
+		for point in a[Mesh.ARRAY_VERTEX]:
+			var coordinate = (point-b.position)/b.size
+			if not coordinate.is_equal_approx(coordinate.round()):
+				return "Panel edges must be axis-aligned."
+			corners[coordinate.round()] = true
+		if corners.size()!=8:
+			return "Use a rectangular box."
+		var static_root = r.bones.any(func(j):return j.name==p.part and j.get("parent","")=="")
+		if not static_root or r.bindings.any(func(j):return j.part==p.part or j.bone==p.part or j.get("second","")==p.part) or r.keys.any(func(k):return k.bone==p.part) or r.bones.any(func(j):return j.get("parent","")==p.part):
+			return "Make the panel an independent static part; animate other parts."
+		p.merge({"material":"wood","support":"bottom","seed":137,"count":48,"radius":0.24,
+			"gravity":9.81,"rebound":0.18,"floor_y":b.position.y,"toughness":1.0,"hits":[]})
+		var soft = p.material == "rubber"
+		p.merge({"dent":0.0 if soft else 0.045,"flex":0.10 if soft else 0.025})
+		if not p.material in ["glass","wood","clay","rubber"] or not p.support in ["bottom","top","sides"]:
+			return "Material: wood, glass, clay, rubber; support: bottom, top or sides."
+		if not K.index(p.seed,2147483648) or not K.index(p.count,97) or p.count < 8 or not K.number(p.radius,0.02,2) or not K.number(p.toughness,0.02,100) or not K.number(p.gravity,0.1,50) or not K.number(p.floor_y) or p.floor_y>b.position.y+0.001 or not K.number(p.rebound,0,1) or not K.number(p.flex,0,1) or not K.number(p.dent,0,1):
+			return "Check floor ≤ panel bottom, cells 8–96, gravity .1–50, rebound / dent / flex 0–1."
+		if not p.hits is Array or p.hits.size()>16 or not p.hits.all(func(h):return Effects.valid_hit(h,r.frames)):
+			return "Use ≤16 contacts, u/v in 0–1, force .01–8, frame inside take."
+		p.hits.sort_custom(func(x,y):return x.frame<y.frame)
+	if not r.get("flows",[]) is Array or r.get("flows",[]).size()>8:
+		return "Use up to eight flow layers."
+	var particles = 0
+	for f in r.get("flows",[]):
+		if not only(f,["kind","count","seed","wind","origin","start","floor_y","life","size","speed","swirl","radius","color","opacity","burst"]) or not f.get("kind") in Effects.Flow.TYPES:
+			return "Use dust, leaves, spray or foam."
+		var style = Effects.Flow.TYPES.find(f.kind)
+		f.merge({"seed":137,"count":96,"wind":[0.18,0,0],"origin":[0,0,0],"radius":0.2,"start":0,
+			"floor_y":-100,"life":[2,5,0.8,1.5][style],"size":[0.25,0.1,0.06,0.18][style],
+			"speed":[0.45,0.6,2.1,0.2][style],"swirl":0.1,"burst":false,
+			"color":["b9a489","91a450","d7eaff","e7fcff"][style],"opacity":[0.25,0.94,0.8,0.45][style]})
+		if not K.index(f.seed,2147483648) or not K.index(f.count,2049) or f.count < 1 or not K.vector(f.wind) or not K.vector(f.origin) or not K.number(f.radius,0,100) or not K.number(f.start,0,36000) or not K.number(f.floor_y) or not K.number(f.life,0.05,120) or not K.number(f.size,0.001,100) or not K.number(f.speed,0,100) or not K.number(f.swirl,-20,20) or not f.burst is bool or not f.color is String or not Color.html_is_valid(f.color) or not K.number(f.opacity,0,1):
+			return "Invalid flow layer. Check color, timing, shape, opacity and particle count."
+		particles += f.count
+	return "2048 active particles per take." if particles > 2048 else ""
 
 
 static func skin(mesh, rig, bind):

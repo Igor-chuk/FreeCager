@@ -21,6 +21,8 @@ var camera
 var curve_points = []
 var fields = {}
 var menus = {}
+var hits_note
+var effects
 var details
 var timeline
 var frame = 0.0
@@ -197,6 +199,8 @@ func opening(ui):
 	keys_tab(page(tabs,"Keys"))
 	rig_tab(page(tabs,"Rig"))
 	mix_tab(page(tabs,"Clips"))
+	panel_tab(page(tabs,"Panel"))
+	flow_tab(page(tabs,"FX"))
 	tracks = Control.new()
 	tracks.custom_minimum_size.y = 56
 	tracks.draw.connect(draw_curve)
@@ -234,6 +238,134 @@ func page(tabs,id):
 	v.add_theme_constant_override("separation",8)
 	scroll.add_child(v)
 	return v
+
+
+func panel_tab(v):
+	label_to(v,"Fracture   ·   static XY box only", Ink)
+	var bar = row(v)
+	menu(bar,"panel",meshes.keys(),120)
+	menu(bar,"material",["wood","clay","glass","rubber"])
+	menu(bar,"support",["bottom","top","sides"])
+	bar = row(v)
+	btn(bar,"Contact here","Record at this frame. Scrub or Play to see the response.",record_hit.bind("add"),true)
+	btn(bar,"Apply","Keep recorded contacts and replace panel settings.",record_hit.bind("edit"))
+	btn(bar,"Clear","Remove all panel events.",record_hit.bind("clear"))
+	btn(bar,"Disable","Remove the panel response from this draft.",record_hit.bind("off"))
+	for pair in [["Cells",48,8,96,1,"Seed",137,0,999999,1],
+		["Radius",0.24,0.02,2,0.01,"Tough",1,0.02,100,0.01],
+		["Flex",0.025,0,1,0.001,"Dent",0.045,0,1,0.001],
+		["Bounce",0.18,0,1,0.01,"Gravity",9.81,0.1,50,0.01]]:
+		bar = row(v)
+		for j in [0,5]:
+			label_to(bar,pair[j])
+			spin(bar,pair[j],pair[j+1],pair[j+2],pair[j+3],pair[j+4])
+	label_to(v,"Contact   ·   u, v from lower left   /   strength", Ink)
+	bar = row(v)
+	spin(bar,"U",0.35,0,1)
+	spin(bar,"V",0.62,0,1)
+	spin(bar,"Force",1.4,0.01,8)
+	hits_note = label_to(v,"")
+	hits_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	menus.material.item_selected.connect(func(_i):
+		var soft = menus.material.text=="rubber"
+		fields.Flex.value = 0.1 if soft else 0.025
+		fields.Dent.value = 0 if soft else 0.045)
+
+
+func record_hit(action):
+	if action=="off":
+		edit({}, "panel")
+		return
+	var cfg = {"part":menus.panel.text,"support":menus.support.text,"material":menus.material.text}
+	for k in ["Cells","Seed","Tough","Radius","Bounce","Gravity","Dent","Flex"]:
+		cfg[{"Cells":"count","Tough":"toughness","Bounce":"rebound"}.get(k,k.to_lower())]=fields[k].value
+	cfg.hits = [] if action=="clear" else draft.get("panel",{}).get("hits",[]).duplicate(true)
+	if action=="add":
+		cfg.hits.append({"frame":round(frame),"u":fields.U.value,"v":fields.V.value,"force":fields.Force.value})
+	edit({"panel":cfg})
+
+
+func flow_tab(v):
+	var bar = row(v)
+	menu(bar,"layer",["New layer"],118,func(_i): load_flow())
+	menu(bar,"kind",B.Effects.Flow.TYPES)
+	bar = row(v)
+	label_to(bar,"Count")
+	spin(bar,"Count",96,1,2048,1)
+	label_to(bar,"Radius")
+	spin(bar,"Spread",0.2,0,100)
+	bar = row(v)
+	menu(bar,"spawn",["Continuous","Burst"],130)
+	btn(bar,"Apply layer","Create or update a seeded particle layer.",update_flow.bind(true),true)
+	btn(bar,"Delete","Remove selected layer.",update_flow.bind(false))
+	triple(v,"Origin","Emitter  ·  model XYZ")
+	triple(v,"Wind","Wind  ·  XYZ per second")
+	put("Wind",[0.18,0,0])
+	bar = row(v)
+	label_to(bar,"Swirl")
+	spin(bar,"Swirl",0.1,-20,20)
+	label_to(bar,"Start (s)")
+	spin(bar,"StartSec",0,0,36000)
+	label_to(v,"Select New layer to stack up to eight effects.")
+
+
+func load_flow():
+	var i = menus.layer.selected-1
+	if i<0:
+		return
+	var f = draft.flows[i]
+	menus.kind.select(B.Effects.Flow.TYPES.find(f.kind))
+	menus.spawn.select(1 if f.burst else 0)
+	fields.Count.value = f.count
+	fields.Spread.value = f.radius
+	fields.Swirl.value = f.swirl
+	fields.StartSec.value = f.start
+	put("Origin",f.origin)
+	put("Wind",f.wind)
+
+
+func update_flow(apply):
+	var layers = draft.get("flows",[]).duplicate(true)
+	var i = menus.layer.selected-1
+	if apply:
+		var f = {"kind":menus.kind.text,"count":int(fields.Count.value),"wind":read("Wind"),
+			"origin":read("Origin"),"radius":fields.Spread.value,"swirl":fields.Swirl.value,
+			"start":fields.StartSec.value,"burst":menus.spawn.selected==1}
+		if i >= 0:
+			if layers[i].kind == f.kind:
+				f.merge(layers[i])
+			layers[i] = f
+		else:
+			layers.append(f)
+			i = layers.size()-1
+	elif i>=0:
+		layers.remove_at(i)
+		i = -1
+	if edit({"flows":layers}):
+		menus.layer.select(i+1)
+		load_flow()
+
+
+func reflect_effects():
+	var p = draft.get("panel")
+	if p:
+		menus.panel.select(meshes.keys().find(p.part))
+		menus.support.select(["bottom","top","sides"].find(p.support))
+		menus.material.select(["wood","clay","glass","rubber"].find(p.material))
+		fields.Cells.value = p.count
+		fields.Seed.value = p.seed
+		fields.Tough.value = p.toughness
+		fields.Bounce.value = p.rebound
+		fields.Gravity.value = p.gravity
+		fields.Dent.value = p.dent
+		fields.Flex.value = p.flex
+		fields.Radius.value = p.radius
+	hits_note.text = ("Recorded frames: "+str(p.hits.map(func(h):return h.frame))) if p else "No response yet. Record and press Play."
+	var list = ["New layer"]
+	for f in draft.get("flows",[]):
+		list.append("%d  ·  %s" % [list.size(),f.kind])
+	populate("layer",list)
+	load_flow()
 
 
 func keys_tab(v):
@@ -397,8 +529,10 @@ func jump(direction):
 	seek(next)
 
 
-func edit(changes):
+func edit(changes,drop = ""):
 	var next = draft.duplicate(true)
+	if drop:
+		next.erase(drop)
 	next.merge(changes,true)
 	var error = B.normalize(next,meshes)
 	if error:
@@ -428,6 +562,8 @@ func rebuild():
 		subject.free()
 	subject = B.build(meshes,draft)
 	viewport.add_child(subject)
+	effects = B.Effects.new(subject,draft)
+	reflect_effects()
 	bones = draft.bones.map(func(b): return b.name)
 	populate("bone",bones)
 	populate("second",["Rigid"]+bones)
@@ -597,6 +733,7 @@ func _process(delta):
 
 func update_pose():
 	Motion.pose(subject,draft,frame)
+	effects.sample(frame)
 	timeline.set_value_no_signal(round(frame))
 	caption.text = "%d / %d  ·  %dfps" % [round(frame),draft.frames,draft.fps]
 	tracks.queue_redraw()

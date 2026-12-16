@@ -182,7 +182,7 @@ class Shape(BaseModel):
 class RenderLook(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     mode: Literal["Model", "Render"] | None = None
-    lighting: Literal["Neutral", "Warm", "Overcast", "Softbox"] | None = None
+    lighting: Literal["Neutral", "Warm", "Overcast", "Softbox", "Canopy", "Quay"] | None = None
     shadows: bool | None = None
     ground: bool | None = None
     effects: bool | None = None
@@ -230,7 +230,50 @@ class MotionKey(MotionData):
     curve: Literal["step", "linear", "cubic"] = "linear"
 
 
+class Contact(MotionData):
+    frame: float = Field(ge=0, le=36000)
+    u: float = Field(ge=0, le=1, description="Fraction across the panel from the left.")
+    v: float = Field(ge=0, le=1, description="Fraction up from the base.")
+    force: float = Field(ge=0.01, le=8)
+
+
+class Panel(MotionData):
+    part: Name
+    seed: int = Field(137, ge=0, le=2147483647)
+    material: Literal["wood", "glass", "clay", "rubber"] = "wood"
+    support: Literal["bottom", "top", "sides"] = "bottom"
+    count: int = Field(48, ge=8, le=96)
+    floor_y: float | None = None
+    gravity: float = Field(9.81, ge=0.1, le=50)
+    rebound: float = Field(0.18, ge=0, le=1)
+    dent: float | None = Field(None, ge=0, le=1)
+    flex: float | None = Field(None, ge=0, le=1)
+    radius: float = Field(0.24, ge=0.02, le=2)
+    toughness: float = Field(1, ge=0.02, le=100)
+    hits: list[Contact] = Field(default_factory=list, max_length=16)
+
+
+class FlowLayer(MotionData):
+    kind: Literal["dust", "leaves", "spray", "foam"]
+    seed: int = Field(137, ge=0, le=2147483647)
+    count: int = Field(96, ge=1, le=2048)
+    origin: XYZ = (0, 0, 0)
+    wind: XYZ = (0.18, 0, 0)
+    radius: float = Field(0.2, ge=0, le=100)
+    start: float = Field(0, ge=0, le=36000, description="Seconds from start of take.")
+    burst: bool = False
+    floor_y: float = -100
+    life: float | None = Field(None, ge=0.05, le=120)
+    size: float | None = Field(None, ge=0.001, le=100)
+    speed: float | None = Field(None, ge=0, le=100)
+    swirl: float = Field(0.1, ge=-20, le=20)
+    color: str | None = Field(None, pattern=r"^#?[a-fA-F0-9]{6}$")
+    opacity: float | None = Field(None, ge=0, le=1)
+
+
 class Take(MotionData):
+    panel: Panel | None = None
+    flows: list[FlowLayer] = Field(default_factory=list, max_length=8)
     fps: int = Field(24, ge=1, le=120)
     frames: int = Field(48, ge=1, le=36000)
     loop: bool = True
