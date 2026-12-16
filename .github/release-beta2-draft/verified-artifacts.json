@@ -1,0 +1,54 @@
+[
+  {
+    "id": 16978849891,
+    "name": "FreeCager-0.0.1-beta.2-linuxbsd-x86_64",
+    "expired": false,
+    "digest": "sha256:0dc72dc36895bec4572658b25118222e9377d77b586d49a26a9ced197687bcd8",
+    "size": 248270502,
+    "head": "036b89050888f56b4cd56811ba0531e700fd4dd2",
+    "run": 49754299074,
+    "repo": 1484919548,
+    "job": 153273134323,
+    "variant": "linuxbsd-x86_64",
+    "label": "Linux x86_64 Vulkan"
+  },
+  {
+    "id": 16977139876,
+    "name": "FreeCager-0.0.1-beta.2-windows-x86_64",
+    "expired": false,
+    "digest": "sha256:5a222cab349f8282898ca7239e79f5ba02fd8cea90fc89947769c678ad56c880",
+    "size": 210321286,
+    "head": "46ebbd7fbc1935efa5d28b0e0b2679ee56cb3cbe",
+    "run": 49745133239,
+    "repo": 1484919548,
+    "job": 153242818427,
+    "variant": "windows-x86_64",
+    "label": "Windows x86_64 Vulkan"
+  },
+  {
+    "id": 16975494823,
+    "name": "FreeCager-0.0.1-beta.2-macos-arm64",
+    "expired": false,
+    "digest": "sha256:c3eb66ae708c1a23379384a3aa9b0bd24fe502ca621c8ae1bd627d7c30dc80c6",
+    "size": 189058751,
+    "head": "46ebbd7fbc1935efa5d28b0e0b2679ee56cb3cbe",
+    "run": 49745133239,
+    "repo": 1484919548,
+    "job": 153242818299,
+    "variant": "macos-arm64",
+    "label": "macOS Apple Silicon Metal"
+  },
+  {
+    "id": 16980070989,
+    "name": "FreeCager-0.0.1-beta.2-macos-x86_64",
+    "expired": false,
+    "digest": "sha256:17de6c96f2d3f38437057e9907f6fa3471dddc9102fa91dfe2766c6d18c2235d",
+    "size": 200208469,
+    "head": "46ebbd7fbc1935efa5d28b0e0b2679ee56cb3cbe",
+    "run": 49745133239,
+    "repo": 1484919548,
+    "job": 153242818161,
+    "variant": "macos-x86_64",
+    "label": "macOS Intel Compatibility"
+  }
+]

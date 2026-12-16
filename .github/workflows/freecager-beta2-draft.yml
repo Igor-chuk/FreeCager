@@ -1,0 +1,29 @@
+name: FreeCager 0.0.1-beta.2 verified draft
+'on':
+  push:
+    branches: [release-build/0.0.1-beta.2-draft]
+permissions:
+  contents: read
+concurrency:
+  group: freecager-0.0.1-beta.2-draft
+  cancel-in-progress: false
+jobs:
+  draft:
+    if: github.repository == 'Igor-chuk/FreeCager'
+    name: Verify the four exact platform builds and prepare unpublished draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Check out verification recipe only
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/release-beta2-draft
+          persist-credentials: false
+      - name: Verify archived builds and stage prerelease without publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/release-beta2-draft/aggregate.py
