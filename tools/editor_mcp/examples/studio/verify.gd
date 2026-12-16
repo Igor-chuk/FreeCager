@@ -1,0 +1,183 @@
+extends SceneTree
+## Standalone acceptance checks for the same assets used by Field Notes.
+## Optional --save-examples writes new editable studies, never replaces files.
+const Gait = preload("gait.gd")
+const Workshop = preload("bench.gd")
+const K = preload("res://addons/cage_forge/kernel.gd")
+const Builder = preload("res://addons/cage_forge/take_builder.gd")
+var failures = 0
+
+
+func check(state,label):
+	if state:
+		print("PASS: ",label)
+	else:
+		printerr("FAIL: ",label)
+		failures += 1
+
+
+func _initialize():
+	call_deferred("run")
+
+
+func restore(name,source,recipe):
+	var model = Node3D.new()
+	model.name = "Study"
+	var original = MeshInstance3D.new()
+	original.name = "Source"
+	original.mesh = K.bake(source)
+	original.visible = false
+	model.add_child(original)
+	var take = Builder.build(Builder.split(source),recipe,true)
+	take.name = name
+	take.playing = true
+	take.set_meta("_forge_source","Source")
+	model.add_child(take)
+	var camera = Camera3D.new()
+	camera.position = Vector3(1.7,1.56,6 if name=="Recovery" else 3.8)
+	camera.look_at_from_position(camera.position,Vector3(0,1.05,0))
+	camera.fov = 40
+	model.add_child(camera)
+	var key = DirectionalLight3D.new()
+	key.rotation_degrees = Vector3(-42,-33,0)
+	key.light_energy = 1.5
+	model.add_child(key)
+	for child in model.find_children("*","",true,false):
+		child.owner = model
+	var pack = PackedScene.new()
+	check(pack.pack(model)==OK,name+" pack")
+	model.free()
+	var path = "user://"+name+".tscn"
+	if "--save-examples" in OS.get_cmdline_user_args():
+		path = "res://"+name+".tscn"
+		if FileAccess.file_exists(path):
+			print("Not replacing existing "+path)
+			path = "user://"+name+".tscn"
+	check(ResourceSaver.save(pack,path)==OK,name+" save")
+	var study = ResourceLoader.load(path,"",ResourceLoader.CACHE_MODE_IGNORE).instantiate()
+	root.add_child(study)
+	check(K.valid(study.get_node("Source").mesh.get_meta(K.KEY)),name+" editable source survived reload")
+	study.get_node(name).playing = false
+	return study
+
+
+func gait_case(human):
+	var maker = Gait.Figure.new()
+	if human:
+		maker.hiker()
+	else:
+		maker.stag()
+	var name = "Walker" if human else "Stag"
+	var built = maker.build(name)
+	if not built:
+		check(false,name+" build")
+		return
+	var spec = built.take.get_meta(Builder.META)
+	built.take.free()
+	var study = restore(name,built.doc,spec)
+	var actor = study.get_node(name)
+	var rig = actor.get_node("Rig")
+	var strongest = 0
+	var mixed = 0
+	var bad = 0
+	for part in rig.get_children():
+		var weights = part.mesh.surface_get_arrays(0)[Mesh.ARRAY_WEIGHTS]
+		for i in range(0,weights.size(),4):
+			var count = 0
+			var total = 0.0
+			for j in 4:
+				if weights[i+j]>.002:
+					count+=1
+				total += weights[i+j]
+			strongest = maxi(count,strongest)
+			if count>1:
+				mixed += 1
+			if abs(total-1.0)>0.0001:
+				bad += 1
+	print(name," mixed=",mixed," max_slots=",strongest," joints=",rig.get_bone_count())
+	check(mixed>250 and strongest>=3 and bad==0,name+" smooth envelope, normalized weights")
+	var peak = 0.0
+	var origin
+	var changes = 0.0
+	for frame in range(0,49,2):
+		actor.seek_frame(frame)
+		for goal in spec.ik:
+			var p = rig.get_bone_global_pose(rig.find_bone(goal.tip))
+			var target = actor.get_node("Goals/"+goal.tip).position
+			peak = maxf(peak,p.origin.distance_to(target))
+		var knee = rig.get_bone_global_pose(rig.find_bone("LeftKnee" if human else "NearFrontKnee"))
+		if frame == 0:
+			origin = knee
+		changes = maxf(changes,knee.origin.distance_to(origin.origin))
+	print(name," maximum tip error [m]=",peak," knee travel [m]=",changes)
+	check(peak<.015 and changes>.07,name+" goal tracking and joint movement")
+	actor.seek_frame(0)
+	check(origin.is_equal_approx(rig.get_bone_global_pose(rig.find_bone("LeftKnee" if human else "NearFrontKnee"))),name+" seek identity")
+	study.free()
+
+
+func volume(mesh):
+	var sum = 0.0
+	for i in mesh.get_surface_count():
+		var a = mesh.surface_get_arrays(i)
+		var v = a[Mesh.ARRAY_VERTEX]
+		var ids = a[Mesh.ARRAY_INDEX]
+		for j in range(0,v.size() if ids == null else ids.size(),3):
+			if ids == null:
+				sum += v[j].dot(v[j+2].cross(v[j+1]))
+			else:
+				sum += v[ids[j]].dot(v[ids[j+2]].cross(v[ids[j+1]]))
+	return sum/6
+
+
+func workshop_case():
+	var bench = Workshop.new()
+	root.add_child(bench)
+	bench.generate(false)
+	if bench.take == null:
+		check(false,"workshop build")
+		bench.free()
+		return
+	var study = restore("Recovery",bench.source.mesh.get_meta(K.KEY),bench.take.recipe)
+	bench.free()
+	var actor = study.get_node("Recovery")
+	var lab = actor.effects.bodies
+	var events = actor.recording()
+	actor.seek_frame(30)
+	var impact = lab.cutter.surface(events[0])
+	check(impact.is_equal_approx(actor.effects.pulses.front().source),"dust starts on curved outer surface")
+	var count = lab.detached_count()
+	var first = lab.cells[0].node.transform
+	var shape = lab.cells[0].node.mesh.get_aabb()
+	print("cells=",lab.cells.size()," detached=",count," surfaces=",lab.original.mesh.get_surface_count())
+	check(lab.original.mesh.get_surface_count()>=4 and count>0 and count<lab.cells.size(),"curved layered part, multiple materials and partial release")
+	actor.seek_frame(75)
+	check(lab.detached_count()>count,"second contact releases more cells")
+	check(not actor.contact(Vector2(.01,.975)),"reject contact outside silhouette")
+	actor.seek_frame(0)
+	check(lab.detached_count()==0,"rewind intact")
+	check(actor.replay([]) and actor.contact(Vector2(.31,.59),1.7),"accept different live contact")
+	actor.seek_frame(30)
+	check(not shape.is_equal_approx(lab.cells[0].node.mesh.get_aabb()) and lab.cells[0].node.position.x<first.origin.x,"new topology for new position")
+	actor.replay(events)
+	check(first.is_equal_approx(lab.cells[0].node.transform),"replay recovered identical piece transform")
+	# Test cuts with the dent term disabled: total volume should match the
+	# two disjoint moulded layers, not a filled-in box or convex hull.
+	lab.config.dent = 0
+	actor.replay([])
+	actor.contact(Vector2(.46,.51),1.7)
+	var base_volume = volume(lab.original.mesh)
+	var pieces = 0.0
+	for cell in lab.cells:
+		pieces += volume(cell.node.mesh)
+	print("input volume=",base_volume," chipped volume=",pieces)
+	check(base_volume>0 and abs(pieces/base_volume-1.0)<.0005,"cut conservation within 0.05% on two layers")
+	study.free()
+
+
+func run():
+	gait_case(true)
+	gait_case(false)
+	workshop_case()
+	quit(1 if failures else 0)
+
