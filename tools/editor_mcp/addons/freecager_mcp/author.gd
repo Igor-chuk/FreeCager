@@ -57,7 +57,8 @@ func scene(root, a):
 		var scripts = EditorInterface.get_script_editor().get_unsaved_files()
 		if not scripts.is_empty():
 			return C.error(
-				"UNSAVED_SCRIPTS", "Save or review open script buffers in FreeCager before saving a scene."
+				"UNSAVED_SCRIPTS",
+				"Save or review open script buffers in FreeCager before saving a scene."
 			)
 		for other in EditorInterface.get_unsaved_scenes():
 			if other != root.scene_file_path:
@@ -165,12 +166,121 @@ func edit(root, a):
 	result = tx.run(root, a.changes, host.rights.code, false)
 	if result.has("error"):
 		return result
+	return _register_edit(root, result, tx, "MCP: " + a.label.left(80), false)
+
+
+# Only report observed successful state. Never substitute newer stamps
+# into an old request, auto-retry a failed write, or grant access here.
+func _forge_stamp(root, model, source = ""):
+	var revision = {"scene_id": str(root.get_instance_id()), "version": _version(root)}
+	if model:
+		revision["model"] = model
+	if source:
+		revision["source_id"] = source
+	return revision
+
+
+func forge(op, root, a):
+	if not root and op != "forge_capabilities":
+		return C.error("NO_SCENE")
+	if (
+		op not in ["forge_capabilities", "forge_inspect", "forge_capture"]
+		and not (op == "forge_render" and a.get("settings") == null)
+	):
+		var denied = _guard(root, a)
+		if denied:
+			return denied
+		if not a.get("scene_id") or a.get("version") == null:
+			return C.error(
+				"FORGE_CONTEXT_REQUIRED", "Pass scene_id and version from forge_inspect."
+			)
+		if (
+			(
+				op in ["forge_export", "forge_shot"]
+				or (op == "forge_edit" and not a.get("dry_run", true))
+			)
+			and (not a.get("confirm") is bool or not a.confirm)
+		):
+			return C.error("CONFIRM_REQUIRED", "Review first, then pass confirm=true.")
+		if (
+			op in ["forge_export", "forge_shot"]
+			and not C.valid(a.get("path", ""), ["glb"] if op == "forge_export" else ["tscn"])
+		):
+			return C.error("BAD_PATH")
+	var ui = host.get_tree().get_first_node_in_group("_cage_forge_workspace")
+	if (
+		not ui is EditorPlugin
+		or not ui.get_script()
+		or ui.get_script().resource_path != "res://addons/cage_forge/plugin.gd"
+	):
+		return C.error(
+			"FORGE_UNAVAILABLE", "Install and enable CAGE Forge alongside FreeCager MCP."
+		)
+	if op == "forge_capabilities":
+		return ui.Interface.request(ui, op, root, a)
+	if op == "forge_capture":
+		if a.has("ticket"):
+			var render = ui.stage.take_render(a.ticket)
+			if not render.has("image"):
+				return render
+			var photo = C.image_result(render.image, 1920)
+			photo["guard"] = render.guard
+			photo["camera"] = render.camera
+			photo["offscreen"] = true
+			photo.merge(render.get("draft_info", {}))
+			return photo
+		if not ui.panel.is_visible_in_tree():
+			return C.error("NO_FRAME", "Switch to Forge first and wait for a rendered frame.")
+		var width = a.get("width", 960)
+		var height = a.get("height")
+		if not ui.K.index(width, 1921) or width < 160:
+			return C.error("INVALID_SIZE", "Choose an integer width 160..1920.")
+		var capture
+		ui.refresh()
+		var revision = _forge_stamp(root, ui.active, ui.Interface.source(ui, root, ui.active))
+		if height != null:
+			if not ui.K.index(height, 1081) or height < 160:
+				return C.error("INVALID_SIZE", "Choose an integer height 160..1080.")
+			if DisplayServer.get_name() == "headless":
+				return C.error("NO_DISPLAY", "Use a graphical FreeCager editor.")
+			return ui.stage.begin_render(Vector2i(width, height), revision)
+		capture = C.capture(ui.stage.viewport, int(width))
+		if not capture.has("error"):
+			capture["guard"] = revision
+			capture["camera"] = ui.stage.camera_state()
+			capture["offscreen"] = false
+		return capture
+	var result = ui.Interface.request(ui, op, root, a)
+	if result.has("error"):
+		return result
+	if result.has("transaction"):
+		var tx = result.transaction
+		result.erase("transaction")
+		result = _register_edit(root, result, tx, "MCP: Forge " + a.model, true)
+		var switched = ui.active != a.model
+		ui.active = a.model
+		ui.part = result.part
+		ui.refresh(switched)
+		ui.select_mode("Part")
+		result["source_id"] = str(tx.node.mesh.get_instance_id())
+	var model_id = result.get("model", a.get("model", ui.active))
+	var revision = _forge_stamp(root, model_id, ui.Interface.source(ui, root, model_id))
+	result["guard"] = revision
+	result["scene_id"] = revision.scene_id
+	result["version"] = revision.version
+	if result.has("_draft"):
+		var draft = result._draft
+		result.erase("_draft")
+		return ui.stage.begin_render(Vector2i(960, 640), revision, draft, result)
+	return result
+
+
+func _register_edit(root, result, tx, label, execute):
 	var id = root.get_instance_id()
 	var stack = stacks.get(id, {"done": [], "undone": [], "version": _version(root)})
 	if stack.version != _version(root):
 		stack = {"done": [], "undone": []}
-	var label = "MCP: " + a.label.left(80)
-	tx.commit(label, true, false)
+	tx.commit(label, true, execute)
 	stack["done"].append({"tx": tx, "title": label})
 	if stack.done.size() > 50:
 		stack.done.pop_front()
@@ -190,12 +300,20 @@ func history(root, a):
 	if not root:
 		return C.error("NO_SCENE")
 	var stack = stacks.get(root.get_instance_id(), {})
-	if not stack or _version(root) != stack.version or _stack(root).get_current_action_name() != stack.latest:
-		return C.error("HISTORY_CHANGED", "Only undo contiguous MCP edits. Use the editor for other actions.")
+	if (
+		not stack
+		or _version(root) != stack.version
+		or _stack(root).get_current_action_name() != stack.latest
+	):
+		return C.error(
+			"HISTORY_CHANGED", "Only undo contiguous MCP edits. Use the editor for other actions."
+		)
 	var undo = a.action == "undo"
 	var source = stack.done if undo else stack.undone
 	if not source:
 		return C.error("NO_ACTION")
+	if source.back().tx.has_method("can_reverse") and not source.back().tx.can_reverse(undo):
+		return C.error("HISTORY_CHANGED", "Forge model was changed outside this history.")
 	var entry = source.pop_back()
 	# EditorUndoRedoManager has no bound undo_history method in 4.7. Never
 	# manipulate its inner UndoRedo: that would bypass the editor's saved stack.
@@ -209,7 +327,11 @@ func history(root, a):
 		if problem:
 			stacks.erase(root.get_instance_id())
 			return problem
-	return {"action": a.action, "change": entry.title, "version": stack.version}
+	var result = {"action": a.action, "change": entry.title, "version": stack.version}
+	if entry.tx.has_method("forge_revision"):
+		var revision = entry.tx.forge_revision()
+		result["guard"] = _forge_stamp(root, revision.model, revision.source_id)
+	return result
 
 
 func snapshot(root, a):
@@ -242,7 +364,11 @@ func snapshot(root, a):
 					var object = link.callable.get_object()
 					if object is Node:
 						links.append(
-							[str(sig.name), str(root.get_path_to(object)), str(link.callable.get_method())]
+							[
+								str(sig.name),
+								str(root.get_path_to(object)),
+								str(link.callable.get_method())
+							]
 						)
 		if links:
 			entry["signal_connections"] = links
@@ -275,7 +401,9 @@ func snapshot(root, a):
 		else:
 			for prop in prev[path]:
 				if prop not in nodes[path]:
-					diff.append({"path": path, "property": prop, "from": prev[path][prop], "removed": true})
+					diff.append(
+						{"path": path, "property": prop, "from": prev[path][prop], "removed": true}
+					)
 			for prop in nodes[path]:
 				if prev[path].get(prop) != nodes[path][prop]:
 					diff.append(
@@ -322,7 +450,11 @@ func _asset_value(field, seen, depth):
 	if depth > 12:
 		return {"unsupported": true}
 	if field is Resource:
-		return _asset_state(field, seen, depth) if field.is_built_in() else {"external": field.resource_path}
+		return (
+			_asset_state(field, seen, depth)
+			if field.is_built_in()
+			else {"external": field.resource_path}
+		)
 	if field is Array:
 		if field.size() > 1024:
 			return {"unsupported": true}
@@ -373,7 +505,8 @@ func _patch_shared(path, a):
 		)
 	):
 		return C.error(
-			"UNSUPPORTED_SHARED_TYPE", "Use an instance resource edit, or edit the original in Inspector"
+			"UNSUPPORTED_SHARED_TYPE",
+			"Use an instance resource edit, or edit the original in Inspector"
 		)
 	var before = _asset_state(asset, {})
 	if "unsupported" in JSON.stringify(before):
@@ -381,7 +514,8 @@ func _patch_shared(path, a):
 	var cached = ResourceLoader.get_cached_ref(path)
 	if cached and _asset_state(cached, {}) != before:
 		return C.error(
-			"UNSAVED_SHARED_RESOURCE", "Live cached values differ from disk. Resolve in Inspector first."
+			"UNSAVED_SHARED_RESOURCE",
+			"Live cached values differ from disk. Resolve in Inspector first."
 		)
 	var codec = Values.new()
 	var previous = {}

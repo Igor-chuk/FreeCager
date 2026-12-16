@@ -8,6 +8,7 @@ from typing import Annotated, Literal
 
 import access
 import author
+import forge
 import game
 import project_tools
 from bridge import Project
@@ -111,6 +112,7 @@ async def workspace(screen: Literal["2D", "3D", "Script"]) -> t.CallToolResult:
 
 
 author.register(server, call)
+forge.register(server, call)
 game.register(server, call)
 project_tools.register(server, call)
 access.register(server, call)

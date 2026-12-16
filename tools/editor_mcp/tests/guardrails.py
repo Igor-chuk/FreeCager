@@ -32,6 +32,17 @@ class Installation(unittest.TestCase):
         self.assertEqual(self.config.read_text(), "config_version=5\n")
         self.assertTrue(list((self.root / ".godot").glob("mcp-backup-*/plugin.cfg")))
 
+    def test_forge_install_is_separate(self):
+        install = [*self.install, "--forge"]
+        subprocess.run(install, capture_output=True, check=True)
+        self.assertFalse((self.root / "addons/freecager_mcp").exists())
+        subprocess.run(self.install, capture_output=True, check=True)
+        self.assertNotEqual(subprocess.run(install, capture_output=True).returncode, 0)
+        subprocess.run([*install, "--update"], capture_output=True, check=True)
+        self.assertTrue(list((self.root / ".godot").glob("forge-backup-*/plugin.cfg")))
+        self.assertTrue((self.root / "addons/freecager_mcp/plugin.cfg").is_file())
+        self.assertEqual(self.config.read_text(), "config_version=5\n")
+
     def test_reject_unrelated_addon(self):
         dest = self.root / "addons" / "freecager_mcp"
         dest.mkdir(parents=True)

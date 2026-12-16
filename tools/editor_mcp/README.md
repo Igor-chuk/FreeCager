@@ -4,6 +4,8 @@
 
 [Русский: установка и первый запуск](#быстрый-старт) · [Examples](#first-pass) · [Coverage and limits](#coverage) · [Tests](#verification)
 
+**3D modeling / Моделирование:** [AI workflow: previews, curves, edge chains and camera](FORGE-WORKFLOW.md) · [CAGE Forge quick start, controls and typed MCP](FORGE.md). It is an optional native editor workspace. Install it separately with `python install.py --project /path/to/game --forge`. [Mistral example recipe](examples/mistral.json).
+
 ## Install
 
 Tested with the **FreeCager 4.7.2 Linux x86_64 RT Preview** editor, Python 3.12 and `mcp==2.3.0`. Python 3.10+ is required. Stock Godot does not provide the CAGE classes, policies or Cager dialect. Windows, macOS, physical GPU RT and other fork revisions are not certified by these tests.
