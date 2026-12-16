@@ -54,7 +54,7 @@ for col, name in enumerate(per_view):
     for row, asset in enumerate(["Reference", "Vanta", "Mistral", "Nightjar"]):
         im = c if row == 0 else Image.open(frames / f"{asset}{col}.png").convert("RGB")
         if row:
-            md = mask(im)
+            md = mask(Image.open(frames / f"{asset}{col}_mask.png").convert("RGB"))
             n = lambda m: m.histogram()[255]
             i = n(ImageChops.multiply(pm, md)) / max(1, n(ImageChops.lighter(pm, md)))
             out.setdefault(asset, []).append(round(i, 3))

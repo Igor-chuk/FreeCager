@@ -114,10 +114,13 @@ func fit(part = ""):
 	manually_framed = false
 	var b = display.mesh.get_aabb() if display.mesh else AABB(Vector3(-1, -1, -1), Vector3.ONE * 2)
 	if doc.parts.has(part):
-		var verts = doc.parts[part].v
-		b = AABB(verts[0], Vector3.ZERO)
-		for v in verts:
-			b = b.expand(v)
+		var first = true
+		for entry in evaluated:
+			if entry.part != part:
+				continue
+			for v in entry.shell.v:
+				b = AABB(v, Vector3.ZERO) if first else b.expand(v)
+				first = false
 	target = b.get_center()
 	var aspect = maxf(size.x / maxf(1, size.y), 0.1)
 	var basis = camera.transform.basis
@@ -129,10 +132,10 @@ func fit(part = ""):
 		# corners of an axis-aligned box around a swept / diagonal hull.
 		span = 0.01
 		var fov = tan(deg_to_rad(camera.fov) * 0.5)
-		for id in doc.parts:
-			if not part.is_empty() and id != part:
+		for entry in evaluated:
+			if not part.is_empty() and entry.part != part:
 				continue
-			for v in doc.parts[id].v:
+			for v in entry.shell.v:
 				var q = (v - target) * basis
 				span = maxf(span, 2.0 * (q.z * fov + maxf(absf(q.x) / aspect, absf(q.y)) * 1.18))
 	sync()

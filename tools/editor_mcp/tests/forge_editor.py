@@ -267,6 +267,82 @@ async def exercise(session, project, phase):
         demo = await invoke("forge_edit", **args, dry_run=False, confirm=True)
         assert demo["triangles"] == preview["triangles"]
         (out / "stats.json").write_text(json.dumps(demo, indent=2))
+        if label == "Vanta":
+            data = await invoke("forge_inspect", model=label, part="Nose__Slot2")
+            assert data["materials"]["OxideBrush"]["type"] == "Brushed"
+            assert data["materials"]["PanelCoat"]["type"] == "PBR"
+            assert (
+                data["geometry"]["modifiers"]
+                and data["geometry"]["modifiers"][0]["kind"] == "Array"
+                and data["geometry"]["modifiers"][0]["count"] == 7
+            )
+            assert len(data["parts"]) < data["evaluated_shells"], data
+            mirror = await invoke("forge_inspect", model=label, part="Fins__FrontRunner")
+            assert mirror["geometry"]["modifiers"][0]["kind"] == "Mirror"
+            count = data["triangles"]
+            toggled = await invoke(
+                "forge_edit",
+                **stamp(data, True),
+                operations=[
+                    {
+                        "op": "modifiers",
+                        "part": "Nose__Slot2",
+                        "stack": [{"kind": "Array", "count": 7, "offset": [0, 0, 0.039], "enabled": False}],
+                    }
+                ],
+                dry_run=False,
+                confirm=True,
+            )
+            assert toggled["evaluated_shells"] == data["evaluated_shells"] - 6
+            await invoke("history", action="undo")
+            demo = await invoke("forge_inspect", model=label)
+            assert demo["triangles"] == count
+            invalid = await invoke(
+                "forge_edit",
+                **stamp(demo, True),
+                operations=[
+                    {
+                        "op": "modifiers",
+                        "part": "Nose__Slot2",
+                        "stack": [{"kind": "Array", "count": 12, "offset": [1, 0, 0]}] * 6,
+                    }
+                ],
+                dry_run=False,
+                confirm=True,
+                fail="FORGE_INVALID",
+            )
+            assert invalid.get("hint")
+            # Verify actual rendered shader output changes on the same camera and geometry.
+            await invoke("forge_view", **stamp(demo), view="Studio", guides=False)
+            await asyncio.sleep(0.45)
+            await invoke("forge_capture", shot="Brushed-before")
+            final_color = await invoke(
+                "forge_edit",
+                **stamp(demo, True),
+                operations=[
+                    {
+                        "op": "material",
+                        "part": "OxideBrush",
+                        "params": {
+                            "type": "Brushed",
+                            "color": "0c717d",
+                            "metallic": 0.55,
+                            "roughness": 0.24,
+                            "grain": 0.97,
+                            "grain_scale": 128,
+                        },
+                    }
+                ],
+                dry_run=False,
+                confirm=True,
+            )
+            assert final_color["triangles"] == count
+            await asyncio.sleep(0.45)
+            await invoke("forge_capture", shot="Brushed-live")
+            assert (out / "Brushed-before.png").read_bytes() != (out / "Brushed-live.png").read_bytes()
+            await invoke("history", action="undo")
+            demo = await invoke("forge_inspect", model=label)
+            assert demo["materials"]["OxideBrush"]["color"] == "484640"
         for view in ["Side", "Front", "Rear", "Top", "Studio"]:
             await invoke("forge_view", **stamp(demo), view=view, guides=False)
             await asyncio.sleep(0.45)
@@ -314,6 +390,9 @@ async def exercise(session, project, phase):
     assert r["runtime_trace_requested"] == mode["runtime_trace_available"], r
     b = (project / "RenderShot.tscn").read_bytes()
     assert b"Camera3D" in b and b"DirectionalLight3D" in b and b"_cage_forge_v1" not in b
+    if opts.recipe and label == "Vanta":
+        assert b'[sub_resource type="ShaderMaterial"' in b and b"shader_parameter/grain" in b
+
     shutil.copyfile(project / "RenderShot.tscn", out / "RenderShot.tscn")
     await invoke("forge_shot", **shot, path="res://RenderShot.tscn", confirm=True, fail="FORGE_INVALID")
     await invoke("forge_render", **context, settings={"shadows": False, "ground": False})

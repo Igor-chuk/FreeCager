@@ -20,6 +20,14 @@ func walk_bounds(n):
 	return bounds
 
 
+func snap(vp, path):
+	for j in 3:
+		await process_frame
+	await RenderingServer.frame_post_draw
+	var px = vp.get_texture().get_image()
+	assert(px.save_png(path) == OK)
+
+
 func _main():
 	var q = OS.get_cmdline_user_args()
 	if q.size() < 2:
@@ -66,17 +74,23 @@ func _main():
 			],
 			"native_length": box.size.x
 		}
+		var meshes = model.find_children("*", "MeshInstance3D", true, false)
+		if model is MeshInstance3D:
+			meshes.push_front(model)
+		var original = meshes.map(func(n): return n.material_override)
+		var matte = StandardMaterial3D.new()
+		matte.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		matte.albedo_color = Color.BLACK
 		for i in 4:
 			var target = Vector3(0, 1.35, 0)
 			camera.look_at_from_position(target + row[i] * 10, target, Vector3.UP)
-			# Let the actual viewport present the updated mesh and camera.
-			for j in 3:
-				await process_frame
-			await RenderingServer.frame_post_draw
-			var px = vp.get_texture().get_image()
-			assert(
-				px.save_png(out.path_join(path.get_file().get_basename() + str(i) + ".png")) == OK
-			)
+			var stem = path.get_file().get_basename() + str(i)
+			await snap(vp, out.path_join(stem + ".png"))
+			for n in meshes:
+				n.material_override = matte
+			await snap(vp, out.path_join(stem + "_mask.png"))
+			for n in meshes.size():
+				meshes[n].material_override = original[n]
 		actor.free()
 	var f = FileAccess.open(out.path_join("dimensions.json"), FileAccess.WRITE)
 	f.store_string(JSON.stringify(measurements, "\t"))

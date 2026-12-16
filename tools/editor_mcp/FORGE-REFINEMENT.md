@@ -88,12 +88,74 @@ The supplied reference's two side widths and frontal heights are not an
 orthographic calibration, so scale them explicitly and disclose it.
 Keep reference/Nightjar files outside the source tree.
 
-Silhouette-mask overlap on this particular alignment improved from about
-0.55 across all Mistral views to 0.65 front/rear and 0.78 on both sides for
-Vanta; Nightjar remains ahead (~0.69 front/rear and ~0.91 sides). This is
-a coarse image-based check, not a reconstruction accuracy ground truth or
-artist-speed benchmark. Texture character and fit of details still favor
-Nightjar. The goal of surpassing it isn't established by this candidate.
+### What the <5% request can measure
+
+Using shared camera/scale and floor/center alignment, the measured silhouette
+IoU front / rear / left / right was **78.5 / 76.0 / 87.6 / 87.8%** for Vanta;
+**57.4 / 56.9 / 55.0 / 55.8%** for Mistral, and **71.3 / 68.8 / 92.7 / 93.3%**
+for Nightjar. This is pixel-mask agreement, not a reconstruction ground
+truth or artist-speed benchmark. For the modeled assets, the masks are
+separate unlit silhouettes rendered by the same camera, so material
+brightness cannot turn a white lamp or a highlight into a contour gap. Vanta improved the frontal/rear outline;
+Nightjar is still closer on the sides and has finer surface treatment.
+
+A strictly matched four-view target of 95% against this sheet is impossible
+under the same-scale orthographic requirement. Take the two masks from the
+exact PNG for the front and horizontally mirrored rear. Any single 3D object's
+exact opposite orthographic silhouettes are identical after mirroring,
+regardless of its underlying modeling system. The reproduction script
+[forge_reference_limit.py](tests/forge_reference_limit.py) exhaustively
+maximizes pixel overlap over **all translations at equal scale**; each grid
+cell's fractional-offset overlap is bilinear in the adjacent integer values,
+so fractional translations do not lift that maximum for these masks. The
+original mask pair has max IoU 89.46–89.56% across four foreground thresholds.
+Jaccard distance d = 1−IoU is a metric. If both comparisons against a single
+mesh exceeded 95%, their distances would sum to <0.10, but even after the
+best alignment the two supplied masks differ by at least 0.1044. Therefore
+the worse of the two views cannot exceed **94.79%**. The stricter feet/center
+registration gives 88.43–88.55% pair IoU. The mirrored left/right pair
+is far more consistent (best 98.25–98.28%). Independently changing the image
+scale and camera for each panel would be a different task. Neither the
+mathematical limit nor the comparison values imply this asset is at that
+limit; it remains a starting point for the refinement of individual details.
+Measured errors are 21.5 / 24.0 / 12.4 / 12.2%, not less than 5%.
+
+Reproduce the check: python tests/forge_reference_limit.py original.png
+Reference-Limit.png with NumPy, Pillow and SciPy on the original 1448×1086 PNG.
+
+### Non-destructive shape and finish
+
+- In Model, select a source part and click **Modifiers…**. Add Mirror
+  (axis and plane coordinate) and Array (count including the original,
+  exact XYZ offset). Change the order with ↑/↓, toggle individual rows,
+  then **Apply stack**. The displayed geometry evaluates the stack
+  from top to bottom. Part-mode clicking a copy selects its source;
+  component editing targets the unmodified base. No welding or boolean
+  union at a mirror plane. Bounds/counts include generated shells, detail
+  inspection lists the original polygons. Undo/reopen restores the stack.
+- In **Materials…** create or edit a named **PBR** or **Brushed** finish and
+  apply it to the selected part. Both expose albedo, metallic, roughness
+  and emissive color/strength. Brushed is an actual embedded ShaderMaterial;
+  native render evaluates its spatial grain/scale and retains the shader
+  in the editable TSCN or saved shot. GLB keeps the standard PBR
+  approximation, planar UVs and evaluated geometry, not Godot shader code
+  or a Forge stack. No eval or remote code. Standalone texture painting
+  and exporting procedural grain to texture maps are not implemented.
+- MCP: atomic operation modifiers with a part and full stack, e.g.
+  stack=[{kind:Mirror,axis:z},{kind:Array,count:3,offset:[0.1,0,0]}].
+  A row with enabled=false stays in the stack without creating instances.
+  An empty stack clears all modifiers. The operation material uses part
+  as a valid material name and params={type:Brushed,color:484640,
+  roughness:0.38,metallic:0.63,grain:0.63,grain_scale:101}. Then use
+  finish in the same or a later transaction. Use forge_inspect to
+  read the material palette and the selected part's modifiers. Built-in
+  finishes are immutable; no imported paths or arbitrary shader sources.
+- Vanta uses Mirror on paired shell assemblies and Array on the inset
+  lamp dividers. The low-poly body uses a named PBR coat and the metal
+  housing has the Brushed shader. The recipe creates 131 evaluated
+  shells / 11,164 triangles without copying Nightjar or generating
+  silhouettes from flat cards. The aim is a usable game asset, not a
+  procedural emulation of a real machine.
 
 Test platform: FreeCager 4.7.2 Linux x86_64, actual OpenGL Compatibility on
 llvmpipe. Verified native lights, shadows, raster preview, typed guards,

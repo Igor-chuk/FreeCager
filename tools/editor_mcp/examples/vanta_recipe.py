@@ -231,7 +231,7 @@ loft(
     [
         [1.378, 0.813, 0, 0.17, 0.343],
         [1.563, 0.969, 0, 0.212, 0.378],
-        [1.987, 0.925, 0, 0.174, 0.321],
+        [1.987, 0.901, 0, 0.188, 0.321],
         [2.438, 0.885, 0, 0.091, 0.262],
         [2.533, 0.874, 0, 0.039, 0.224],
     ],
@@ -406,7 +406,7 @@ pair("Fins__Shoulder")
 # Build profile in x/y and swing around X: broad planform and bounded taper, not blocks.
 plate(
     "Fins__FrontRunner",
-    [(-2.106, -1.69), (-1.871, -1.61), (-0.706, -0.719), (-0.518, -0.48), (-0.817, -0.448), (-1.912, -1.071)],
+    [(-2.106, -1.69), (-1.871, -1.61), (-0.706, -0.794), (-0.518, -0.575), (-0.817, -0.539), (-1.912, -1.071)],
     0,
     0.094,
     "carbon",
@@ -418,7 +418,7 @@ plate(
 pair("Fins__FrontRunner")
 plate(
     "Fins__RearRunner",
-    [(1.018, -0.537), (1.378, -0.55), (2.23, -1.45), (1.955, -1.43), (0.987, -0.927), (0.777, -0.739)],
+    [(1.018, -0.537), (1.378, -0.55), (2.23, -1.326), (1.955, -1.302), (0.987, -0.927), (0.777, -0.739)],
     0.0,
     0.075,
     "carbon",
@@ -440,6 +440,103 @@ cube("Controls__Clamp", (-0.832, 1.485, 0.403), (0.139, 0.12, 0.174), "carbon", 
 pair("Controls__Clamp")
 cube("Controls__Instrument", (-0.995, 1.415, 0), (0.188, 0.132, 0.341), "void", 0.30, (0, 0, 31))
 cube("Controls__Glass", (-0.939, 1.472, 0), (0.129, 0.034, 0.26), "panel", 0.25, (0, 0, 31))
+
+
+def align_observed_features(ops):
+    """Adjust closed parts at reference landmarks; do not generate contour cards."""
+    nose_shift = 0.09
+    tail_shift = 0.08
+    barrel_shift = 0.13
+    neck_adjust = -0.067
+    # Tool coordinates are X length, Y height, Z width.
+    for op in ops:
+        id = op["part"]
+        if "at" in op:
+            op["at"] = list(op["at"])
+        if id == "Nose__Cowl":
+            for j, r in enumerate(op["rings"]):
+                r[1] += nose_shift
+                r[4] += 0.043 if j else 0.022
+        elif id == "Body__Belly":
+            for r in op["rings"]:
+                r[1] += 0.058
+        elif id == "Body__Spine":
+            for j, r in enumerate(op["rings"][:2]):
+                r[1] += 0.124
+                r[3] *= 0.76
+        elif id == "Pod__Stay" and "at" in op:
+            op["at"][1] += 0.053
+            op["at"][2] += 0.076
+        elif id == "Nose__Underside":
+            for j, r in enumerate(op["rings"]):
+                r[1] += nose_shift + (0.027 if j < 2 else -0.02)
+        elif id in ["Nose__UpperDeck", "Body__Console"]:
+            for r in op["rings"]:
+                r[1] += nose_shift
+        elif id.startswith("Nose__") and "at" in op and op["op"] != "duplicate":
+            op["at"][1] += nose_shift
+        elif id in ["Seat__Tail", "Seat__Kamm", "Seat__Pan", "Seat__Welt", "Seat__Pad"]:
+            for r in op["rings"]:
+                r[1] += tail_shift
+        elif id == "Seat__RearLamp" and "at" in op:
+            op["at"][1] += tail_shift
+        elif id == "Fins__Shoulder" and op["op"] == "loft":
+            for r in op["rings"]:
+                r[1] += 0.223
+                r[4] += 0.021
+        elif id.startswith("Controls__") and "at" in op:
+            op["at"][1] += neck_adjust
+        elif id.startswith(("Pod__Intake", "Pod__Vane", "Pod__Spinner")) and "at" in op:
+            op["at"][0] += 0.248
+        elif id.startswith(("Pod__Rear", "Pod__Nozzle", "Pod__Rim", "Pod__SleeveRib")) and "at" in op:
+            op["at"][1] += barrel_shift
+        elif id == "Pod__CentralSleeve":
+            # Make the seat-side gap and rear sleeve read separately.
+            op["radial"] = [[x, r - (0.025 if 0.01 < x < 0.92 else 0)] for x, r in op["radial"]]
+        elif id == "Fins__RearRunner" and "at" in op:
+            op["at"][1] += 0.015
+        elif id == "Markers__Housing" and op["op"] == "loft":
+            for r in op["rings"]:
+                r[1] -= 0.032
+                r[3] += 0.023
+                r[4] += 0.025
+        elif id.startswith("Markers__") and "at" in op:
+            op["at"][1] -= 0.032
+    # Sculpted lower intake guard, seen below the ring in both end views.
+    ops.append({
+        "op": "loft",
+        "part": "Pod__LowerGuard",
+        "finish": "carbon",
+        "chamfer": 0.45,
+        "rings": [
+            [-1.742, -0.742, 0, 0.068, 0.229],
+            [-1.514, -0.855, 0, 0.173, 0.185],
+            [-1.115, -0.819, 0, 0.137, 0.22],
+            [-0.91, -0.69, 0, 0.084, 0.269],
+        ],
+    })
+    ops.append({
+        "op": "box",
+        "part": "Pod__LowerInset",
+        "finish": "soot",
+        "chamfer": 0.28,
+        "at": [-1.742, -0.752, 0],
+        "size": [0.024, 0.12, 0.217],
+        "rotate": [0, 0, -12],
+    })
+    ops.append({
+        "op": "loft",
+        "part": "Pod__BraceCollar",
+        "finish": "carbon",
+        "chamfer": 0.33,
+        "rings": [
+            [-1.684, 0.219, 0.46, 0.042, 0.063],
+            [-1.573, 0.126, 0.52, 0.094, 0.064],
+            [-1.392, -0.028, 0.544, 0.070, 0.048],
+        ],
+    })
+    ops.append({"op": "duplicate", "part": "Pod__BraceCollar", "mirror": "z", "as": "Pod__BraceCollar_R"})
+    return ops
 
 
 def author_non_destructively(ops):
@@ -465,6 +562,8 @@ def author_non_destructively(ops):
     curve = {"panel": "PanelCoat", "gunmetal": "OxideBrush"}
     built = []
     for op in ops:
+        if op["part"] == "Pod__Rim3":
+            continue
         if op["op"] == "duplicate" and op.get("mirror") == "z":
             built.append({
                 "op": "modifiers",
@@ -497,7 +596,7 @@ def round_tree(x):
 
 
 if __name__ == "__main__":
-    out = author_non_destructively(out)
+    out = author_non_destructively(align_observed_features(out))
     assert len(out) <= 128, len(out)
     Path(__file__).with_name("vanta.json").write_text(
         "[\n" + ",\n".join("  " + json.dumps(round_tree(op), separators=(",", ":")) for op in out) + "\n]\n"
