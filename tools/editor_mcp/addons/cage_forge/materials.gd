@@ -2,7 +2,8 @@
 extends RefCounted
 ## Local material presets. The procedural shader is shipped with Forge; MCP
 ## supplies only bounded values. No paths, downloaded images or source code.
-const LIMIT = 24
+const Maps = preload("maps.gd")
+const LIMIT = 32
 const KEYS = [
 	"type", "color", "metallic", "roughness", "emission", "energy", "grain", "grain_scale"
 ]
@@ -58,7 +59,7 @@ static func canonical(input):
 		if k not in KEYS:
 			return {}
 		m[k] = input[k]
-	if m.type not in ["PBR", "Brushed"] or not color(m.color) or not color(m.emission):
+	if m.type not in ["PBR", "Brushed"] + Maps.TYPES or not color(m.color) or not color(m.emission):
 		return {}
 	for k in ["metallic", "roughness", "grain"]:
 		if not scalar(m[k], 0, 1):
@@ -107,6 +108,8 @@ static func make(name_, d, use_shader):
 	m.albedo_color = Color.html(d.color)
 	m.metallic = d.metallic
 	m.roughness = d.roughness
+	if d.type in Maps.TYPES:
+		Maps.assign(m, d)
 	if d.energy > 0:
 		m.emission_enabled = true
 		m.emission = Color.html(d.emission)
@@ -115,6 +118,12 @@ static func make(name_, d, use_shader):
 
 
 static func same(a, b):
+	if a is ImageTexture and b is ImageTexture:
+		if a.get_script() or a.get_size() != b.get_size():
+			return false
+		var x = a.get_image()
+		var y = b.get_image()
+		return x and y and x.get_format() == y.get_format() and x.get_data() == y.get_data()
 	if a is float and b is float:
 		return is_equal_approx(a, b)
 	if a is Color and b is Color:

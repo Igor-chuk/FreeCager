@@ -2,10 +2,14 @@
 extends RefCounted
 ## Pure, local-space polygon editor. Faces are CCW in document space; only
 ## the final fan triangulation for RenderingServer reverses winding.
+const Finish = preload("finishing.gd")
 const Mods = preload("modifiers.gd")
 const Materials = preload("materials.gd")
 const KEY = &"_cage_forge_v1"
-const MAX_PARTS = 192
+const MAX_PARTS = 256
+const MAX_SHELLS = 768
+const TOTAL_VERTICES = 65536
+const TOTAL_FACES = 98304
 const MAX_VERTICES = 16384
 const MAX_FACES = 16384
 const EPS = 0.00001
@@ -31,7 +35,7 @@ const FINISH = {
 	"ice": ["b7f4ff", 0.0, 0.2, 2.4],
 	"signal": ["ff3f2a", 0.0, 0.2, 2.2],
 }
-const CREATE = ["box", "cylinder", "loft", "profile", "lathe"]
+const CREATE = ["box", "cylinder", "loft", "profile", "lathe", "tube"]
 const BASE = ["op", "part"]
 const OPTIONS = {
 	"box": ["size", "at", "rotate", "finish", "chamfer"],
@@ -39,6 +43,9 @@ const OPTIONS = {
 	"loft": ["rings", "sides", "chamfer", "at", "rotate", "finish"],
 	"profile": ["outline", "depth", "sweep", "at", "rotate", "finish"],
 	"lathe": ["radial", "sides", "bands", "at", "rotate", "finish"],
+	"tube": ["path", "steps", "sides", "finish", "replace"],
+	"round": ["face", "width", "segments", "distance", "finish"],
+	"shade": ["angle", "weighted", "split_material", "uv_scale"],
 	"extrude": ["face", "distance", "inset", "finish"],
 	"inset": ["face", "inset", "finish"],
 	"bevel": ["edge", "width", "finish"],
@@ -150,6 +157,10 @@ static func verify(p, custom = {}) -> String:
 			or v.abs()[v.abs().max_axis_index()] > 10000.0
 		):
 			return "Position outside the workspace."
+	if p.has("shading") and not Finish.valid_shading(p.shading):
+		return "Invalid surface controls."
+	if p.has("tube") and (not p.tube is Dictionary or not Finish.path_valid(p.tube)):
+		return "Invalid tube controls."
 	var edges = {}
 	var used = {}
 	var volume = 0.0
@@ -206,8 +217,10 @@ static func evaluate(doc):
 	for id in ids:
 		var base = doc.parts[id]
 		var available = mini(
-			MAX_PARTS - result.size(),
-			mini((MAX_VERTICES - total_v) / base.v.size(), (MAX_FACES - total_f) / base.f.size())
+			MAX_SHELLS - result.size(),
+			mini(
+				(TOTAL_VERTICES - total_v) / base.v.size(), (TOTAL_FACES - total_f) / base.f.size()
+			)
 		)
 		if available < 1:
 			return fail("Evaluated mesh exceeds budget.")
@@ -245,7 +258,7 @@ static func valid(doc):
 			return false
 		nv += p.v.size()
 		nf += p.f.size()
-		if nv > MAX_VERTICES or nf > MAX_FACES:
+		if nv > TOTAL_VERTICES or nf > TOTAL_FACES:
 			return false
 	return not evaluate(doc).has("error")
 
@@ -379,6 +392,14 @@ static func lathe(p, a, mat, custom):
 
 
 static func build(p, a, mat, custom):
+	if a.op == "tube":
+		var err = Finish.path_vertices(p, a)
+		if err:
+			return err
+		connect_rings(p, p.tube.sides, mat)
+		p["shading"] = Finish.SHADING.duplicate()
+		p.shading.angle = 62.0
+		return ""
 	if a.op == "profile":
 		return profile(p, a, mat)
 	if a.op == "lathe":
@@ -574,20 +595,33 @@ static func step(doc, a):
 	var parts = doc.parts
 	var err = ""
 	if a.op in CREATE:
-		if parts.has(id):
+		var replace = a.get("replace", false)
+		if not replace is bool:
+			return "Replace must be true or false."
+		if replace and (not parts.has(id) or not parts[id].has("tube")):
+			return "Only an unmodified tube path can be replaced."
+		if parts.has(id) and not replace:
 			return "Part '%s' already exists." % id
 		var new = {"v": [], "f": [], "m": []}
+		if replace and not a.has("finish"):
+			mat = parts[id].m[0]
 		err = build(new, a, mat, custom)
 		if not err:
 			err = change(new, a, range(new.v.size()))
 		if err:
 			return err
+		if replace:
+			new["mods"] = parts[id].get("mods", []).duplicate(true)
+			new["shading"] = parts[id].get("shading", Finish.SHADING).duplicate()
 		parts[id] = new
 	elif not parts.has(id):
 		return "Unknown part '%s'." % id
 	else:
 		var p = parts[id]
-		if (a.has("face") or a.op in ["inset", "extrude"]) and not index(a.get("face"), p.f.size()):
+		if (
+			(a.has("face") or a.op in ["inset", "extrude", "round"])
+			and not index(a.get("face"), p.f.size())
+		):
 			return "Select a valid face."
 		if (a.has("edge") or a.op == "bevel") and edge_of(p, a.get("edge")).size() != 2:
 			return "Select a valid edge."
@@ -596,6 +630,31 @@ static func step(doc, a):
 		if int(a.has("vertex")) + int(a.has("edge")) + int(a.has("face")) > 1:
 			return "Use one component selector."
 		match a.op:
+			"shade":
+				err = Finish.shade(p, a)
+			"round":
+				var width = a.get("width")
+				var distance = a.get("distance", width)
+				var segments = a.get("segments", 3)
+				if (
+					not number(width, EPS)
+					or not number(distance, EPS)
+					or not index(segments, 9)
+					or segments < 1
+				):
+					return "Round needs positive width and height, 1–8 segments."
+				var face = int(a.face)
+				if p.v.size() + p.f[face].size() * segments > MAX_VERTICES:
+					return "Round exceeds shell budget."
+				err = Finish.round_cap(
+					p,
+					face,
+					width,
+					distance,
+					int(segments),
+					a.get("finish", p.m[face]),
+					normal(p, p.f[face])
+				)
 			"modifiers":
 				err = Mods.validate(a.get("stack"))
 				if not err:
@@ -634,6 +693,10 @@ static func step(doc, a):
 				err = extrude(p, a)
 			"bevel":
 				err = bevel(p, a)
+		# Direct mesh edits intentionally detach the parametric path. Rebuilding
+		# later must never silently discard geometry or painted face slots.
+		if a.op not in ["modifiers", "shade"] and not (a.op == "finish" and not a.has("face")):
+			p.erase("tube")
 	if err:
 		return err
 	split_warped(parts[id])
@@ -645,7 +708,7 @@ static func step(doc, a):
 	for p in parts.values():
 		nv += p.v.size()
 		nf += p.f.size()
-	if parts.size() > MAX_PARTS or nv > MAX_VERTICES or nf > MAX_FACES:
+	if parts.size() > MAX_PARTS or nv > TOTAL_VERTICES or nf > TOTAL_FACES:
 		return "Document budget exceeded."
 	return ""
 
@@ -681,30 +744,70 @@ static func palette(doc):
 	return result
 
 
+static func recipe(doc, payload):
+	# GUI recipes may bundle multiple bounded MCP batches as one undoable edit.
+	if not payload is Dictionary:
+		return plan(doc, payload)
+	var batches = payload.get("batches")
+	if payload.size() != 1 or not batches is Array or batches.is_empty() or batches.size() > 6:
+		return fail("A recipe contains 1–6 operation batches.")
+	var result = {"doc": doc}
+	for i in batches.size():
+		result = plan(result.doc, batches[i])
+		if result.has("error"):
+			result.hint = "Batch %d: %s" % [i + 1, result.hint]
+			return result
+	return result
+
+
 static func bake(doc, editable = true, native_shader = true):
 	var mesh = ArrayMesh.new()
 	var groups = {}
+	var styles = palette(doc)
 	# TSCN sorts Dictionary keys. Evaluation owns the stable order.
 	for entry in evaluate(doc).shells:
 		var p = entry.shell
+		var normals = p.f.map(func(f): return normal(p, f))
+		var smoothed = Finish.corner_normals(p, normals)
+		var corner = 0
+		var tiles = p.get("shading", Finish.SHADING).uv_scale
 		for i in p.f.size():
 			var f = p.f[i]
 			var mat = p.m[i]
 			if not groups.has(mat):
-				groups[mat] = [[], [], [], []]
+				groups[mat] = [[], [], [], [], []]
 			var g = groups[mat]
-			var n = normal(p, f)
+			var n = normals[i]
+			var mapped = styles[mat].type in Materials.Maps.TYPES
 			var u = (Vector3.RIGHT if abs(n.y) > 0.9 else Vector3.UP.cross(n)).normalized()
 			u = (u - n * u.dot(n)).normalized()
 			var v = n.cross(u)
+			var repeat = tiles
+			if mapped:
+				# Box projection: neighboring triangles use a common chart.
+				# No import-specific UV transform is required by GLB clients.
+				var axis = n.abs().max_axis_index()
+				var projection = [Vector3.RIGHT, Vector3.UP, Vector3.BACK][axis] * signf(n[axis])
+				u = Vector3.RIGHT if axis == 1 else Vector3.UP.cross(projection)
+				v = projection.cross(u)
+				repeat *= styles[mat].grain_scale / 64.0
 			var offset = g[0].size()
 			for id in f:
+				var cn = smoothed[corner] if smoothed else n
+				# Very high-valence fans can wrap past a hemisphere. Never
+				# emit inverted normals, even if each intermediate edge passed.
+				if cn.dot(n) < 0.05:
+					cn = n
 				g[0].append(p.v[id])
-				g[1].append(n)
-				g[2].append(Vector2(p.v[id].dot(u), p.v[id].dot(v)))
+				g[1].append(cn)
+				g[2].append(Vector2(p.v[id].dot(u), p.v[id].dot(v)) * repeat)
+				if mapped:
+					var t = v.cross(n).normalized()
+					t = (t - cn * t.dot(cn)).normalized()
+					g[4].append_array([t.x, t.y, t.z, 1.0])
+				corner += 1
 			for k in range(1, f.size() - 1):
 				g[3].append_array([offset, offset + k + 1, offset + k])
-	var styles = palette(doc)
 	for mat in groups:
 		var g = groups[mat]
 		var arrays = []
@@ -713,6 +816,8 @@ static func bake(doc, editable = true, native_shader = true):
 		arrays[Mesh.ARRAY_NORMAL] = PackedVector3Array(g[1])
 		arrays[Mesh.ARRAY_TEX_UV] = PackedVector2Array(g[2])
 		arrays[Mesh.ARRAY_INDEX] = PackedInt32Array(g[3])
+		if g[4]:
+			arrays[Mesh.ARRAY_TANGENT] = PackedFloat32Array(g[4])
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 		var surface = mesh.get_surface_count() - 1
 		mesh.surface_set_material(surface, Materials.make(mat, styles[mat], native_shader))

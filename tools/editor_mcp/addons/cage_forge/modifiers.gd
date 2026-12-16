@@ -6,6 +6,7 @@ extends RefCounted
 const MAX_STACK = 6
 const ALLOWED = {
 	"Mirror": ["kind", "enabled", "axis", "pivot"],
+	"Polar": ["kind", "enabled", "count", "axis", "origin"],
 	"Array": ["kind", "enabled", "count", "offset"],
 }
 
@@ -32,13 +33,24 @@ static func validate(stack):
 			or not ALLOWED.has(m.kind)
 			or not m.get("enabled", true) is bool
 		):
-			return "Modifier requires Mirror or Array and an optional boolean enabled."
+			return "Modifier requires Mirror, Array or Polar and an optional boolean enabled."
 		for key in m:
 			if key not in ALLOWED[m.kind]:
 				return "Unsupported modifier field: " + str(key)
 		if m.kind == "Mirror":
 			if m.get("axis") not in ["x", "y", "z"] or not amount(m.get("pivot", 0)):
 				return "Mirror expects axis x/y/z and an optional plane coordinate."
+		elif m.kind == "Polar":
+			var n = m.get("count")
+			if (
+				not amount(n)
+				or n != int(n)
+				or n < 2
+				or n > 32
+				or m.get("axis") not in ["x", "y", "z"]
+				or not vector(m.get("origin"))
+			):
+				return "Polar expects 2–32 copies, axis x/y/z and an XYZ origin."
 		else:
 			var n = m.get("count")
 			if (
@@ -62,7 +74,7 @@ static func shells(source, limit):
 	for m in stack:
 		if not m.get("enabled", true):
 			continue
-		var n = int(m.count) if m.kind == "Array" else 2
+		var n = 2 if m.kind == "Mirror" else int(m.count)
 		if list.size() * n > limit:
 			return {"error": "Modifier stack exceeds the evaluated shell budget."}
 		var copies = list.size()
@@ -77,6 +89,12 @@ static func shells(source, limit):
 						p.v[k] = v
 					for f in p.f:
 						f.reverse()
+				elif m.kind == "Polar":
+					var center = vec(m.origin)
+					var axis = [Vector3.RIGHT, Vector3.UP, Vector3.BACK]["xyz".find(m.axis)]
+					var turn = Basis(axis, TAU * i / n)
+					for k in p.v.size():
+						p.v[k] = center + turn * (p.v[k] - center)
 				else:
 					var d = vec(m.offset) * i
 					for k in p.v.size():

@@ -54,6 +54,9 @@ static func inspect_model(ui, root, a):
 	var page = {
 		"part": part, "offset": start, "vertices": [], "faces": [], "modifiers": p.get("mods", [])
 	}
+	page["shading"] = p.get("shading", K.Finish.SHADING)
+	if p.has("tube"):
+		page["tube"] = p.tube
 	for i in range(start, mini(p.v.size(), start + limit)):
 		page.vertices.append({"id": i, "position": K.xyz(p.v[i])})
 	for i in range(start, mini(p.f.size(), start + limit)):

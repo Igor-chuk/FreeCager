@@ -681,7 +681,7 @@ func _load_recipe(path):
 		return
 	var name_ = next_id("Model", model_names())
 	var tx = D.new()
-	var result = tx.prepare(root, name_, true, ops, false)
+	var result = tx.prepare(root, name_, true, ops, false, true)
 	if result.has("error"):
 		notify_user("Recipe: " + result.hint, true)
 		return

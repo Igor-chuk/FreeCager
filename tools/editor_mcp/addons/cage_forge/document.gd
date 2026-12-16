@@ -73,6 +73,8 @@ static func consistent(obj, doc):
 		var bb = expected.surface_get_arrays(i)
 		if aa[Mesh.ARRAY_INDEX] != bb[Mesh.ARRAY_INDEX]:
 			return false
+		if aa[Mesh.ARRAY_TANGENT] != bb[Mesh.ARRAY_TANGENT]:
+			return false
 		for key in [Mesh.ARRAY_VERTEX, Mesh.ARRAY_NORMAL, Mesh.ARRAY_TEX_UV]:
 			if aa[key] == null or aa[key].size() != bb[key].size():
 				return false
@@ -82,7 +84,7 @@ static func consistent(obj, doc):
 	return true
 
 
-func prepare(scene, path, create, ops, dry):
+func prepare(scene, path, create, ops, dry, is_recipe = false):
 	if not scene is Node3D or EditorInterface.is_playing_scene():
 		return K.fail("Stop play and open a Node3D scene.")
 	if not K.identifier(path):
@@ -105,7 +107,7 @@ func prepare(scene, path, create, ops, dry):
 			return K.fail(
 				"Geometry or materials were changed outside Forge. Restore them or edit a new copy."
 			)
-	var plan = K.plan(old, ops)
+	var plan = K.recipe(old, ops) if is_recipe else K.plan(old, ops)
 	if plan.has("error"):
 		return plan
 	var info = K.summary(plan.doc)

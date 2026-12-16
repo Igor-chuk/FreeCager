@@ -32,7 +32,12 @@ static func path_valid(path, extension = "glb"):
 static func check_round_trip(bytes, expected, tris):
 	var reader = GLTFDocument.new()
 	var state = GLTFState.new()
-	if reader.append_from_buffer(bytes, "", state) != OK:
+	if (
+		reader.append_from_buffer(
+			bytes, "", state, GLTFDocument.IMPORT_FLAG_FORCE_DISABLE_MESH_COMPRESSION
+		)
+		!= OK
+	):
 		return K.fail("GLB could not be decoded.")
 	var tree = reader.generate_scene(state)
 	if tree == null:
@@ -64,10 +69,34 @@ static func check_round_trip(bytes, expected, tris):
 				):
 					good = false
 					break
+				# Independent of vertex splitting/deduplication in glTF.
+				# Compare the actual per-corner values, not the old flat-normal
+				# assumption. Creased fans must still face the right hemisphere.
+				var source = expected.surface_get_arrays(i)
+				var ref = source[Mesh.ARRAY_INDEX]
+				if ref.size() != ix.size():
+					good = false
+					break
 				for j in range(0, ix.size(), 3):
 					var face = Plane(v[ix[j]], v[ix[j + 1]], v[ix[j + 2]])
-					if face.normal.dot(n[ix[j]]) < 0.995:
-						good = false
+					# Writer and reader can choose different starting corners.
+					var start = 0
+					while start < 3 and v[ix[j]] != source[Mesh.ARRAY_VERTEX][ref[j + start]]:
+						start += 1
+					for c in range(j, j + 3):
+						var k = ix[c]
+						var original = ref[j + (c - j + start) % 3]
+						if (
+							face.normal.dot(n[k]) <= 0.0
+							or n[k].dot(source[Mesh.ARRAY_NORMAL][original]) < 0.9999
+							or not v[k].is_equal_approx(source[Mesh.ARRAY_VERTEX][original])
+							or not a[Mesh.ARRAY_TEX_UV][k].is_equal_approx(
+								source[Mesh.ARRAY_TEX_UV][original]
+							)
+						):
+							good = false
+							break
+					if not good:
 						break
 					count += 1
 	tree.free()
@@ -115,6 +144,6 @@ static func save(root, model, path):
 	EditorInterface.get_resource_filesystem().scan()
 	report["path"] = path
 	report["model"] = model
-	report["shader_projection"] = "Custom brushed shaders export their base PBR finish; shader code is retained only in TSCN."
+	report["shader_projection"] = "Alloy, Hide and Knurl embed portable PBR textures. Custom brushed shaders export their base PBR finish; shader code is retained only in TSCN."
 
 	return report
