@@ -8,6 +8,15 @@ const MAX_VERTICES = 16384
 const MAX_FACES = 16384
 const EPS = 0.00001
 const FINISH = {
+	"carbon": ["292b2c", 0.19, 0.46],
+	"panel": ["414244", 0.27, 0.46],
+	"gunmetal": ["4a4844", 0.61, 0.33],
+	"satin": ["77736b", 0.68, 0.39],
+	"void": ["0c0c0d", 0.03, 0.86],
+	"leather": ["282727", 0.03, 0.79],
+	"reflector": ["581312", 0.20, 0.36],
+	"whiteled": ["fdf4e7", 0.02, 0.24, 1.65],
+	"redled": ["d4160b", 0.03, 0.29, 1.8],
 	"slate": ["778391", 0.48, 0.42],
 	"graphite": ["303640", 0.54, 0.38],
 	"steel": ["a9b5b9", 0.82, 0.27],
@@ -19,12 +28,14 @@ const FINISH = {
 	"ice": ["b7f4ff", 0.0, 0.2, 2.4],
 	"signal": ["ff3f2a", 0.0, 0.2, 2.2],
 }
-const CREATE = ["box", "cylinder", "loft"]
+const CREATE = ["box", "cylinder", "loft", "profile", "lathe"]
 const BASE = ["op", "part"]
 const OPTIONS = {
 	"box": ["size", "at", "rotate", "finish", "chamfer"],
 	"cylinder": ["length", "radius", "sides", "at", "rotate", "finish"],
 	"loft": ["rings", "sides", "chamfer", "at", "rotate", "finish"],
+	"profile": ["outline", "depth", "sweep", "at", "rotate", "finish"],
+	"lathe": ["radial", "sides", "bands", "at", "rotate", "finish"],
 	"extrude": ["face", "distance", "inset", "finish"],
 	"inset": ["face", "inset", "finish"],
 	"bevel": ["edge", "width", "finish"],
@@ -215,7 +226,123 @@ static func split_warped(p):
 				break
 
 
+static func connect_rings(p, count, mat, bands = []):
+	var start = range(count)
+	start.reverse()
+	add_face(p, start, mat)
+	add_face(p, range(p.v.size() - count, p.v.size()), mat)
+	for k in range(int(p.v.size() / count) - 1):
+		for i in count:
+			var j = (i + 1) % count + k * count
+			var h = i + k * count
+			add_face(p, [h, j, j + count, h + count], bands[k] if bands else mat)
+
+
+static func outline_points(rows, l, h, radial = false):
+	if not rows is Array or rows.size() < l or rows.size() > h:
+		return []
+	var out = []
+	for row in rows:
+		if (
+			not row is Array
+			or row.size() != 2
+			or not number(row[0])
+			or not number(row[1], EPS if radial else -10000.0)
+		):
+			return []
+		out.append(Vector2(row[0], row[1]))
+	return out
+
+
+static func profile(p, a, mat):
+	var points = outline_points(a.get("outline"), 3, 64)
+	var depth = a.get("depth")
+	var sweep = outline_points([a.get("sweep", [0, 0])], 1, 1)
+	if not points or not number(depth, EPS) or not sweep:
+		return "Profile requires 3–64 CCW [x,y] corners and positive depth; sweep is [x,y]."
+	for sign_ in [-1, 1]:
+		for q in points:
+			var r = q + sweep[0] * (sign_ * 0.5)
+			p.v.append(Vector3(r.x, r.y, sign_ * depth / 2))
+	var convex = true
+	var area = 0.0
+	for i in points.size():
+		var x = points[i - 1]
+		var y = points[i]
+		area += x.cross(y)
+		if (y - x).cross(points[(i + 1) % points.size()] - y) < EPS:
+			convex = false
+		for j in range(i + 2, points.size()):
+			if i == 0 and j == points.size() - 1:
+				continue
+			if (
+				Geometry2D.segment_intersects_segment(
+					y, points[(i + 1) % points.size()], points[j], points[(j + 1) % points.size()]
+				)
+				!= null
+			):
+				return "Profile crosses itself."
+	if area < EPS:
+		return "Profile must be counter-clockwise."
+	if convex:
+		connect_rings(p, points.size(), mat)
+	else:
+		var tris = Geometry2D.triangulate_polygon(PackedVector2Array(points))
+		if tris.size() != (points.size() - 2) * 3:
+			return "Outline is not a simple polygon."
+		for i in range(0, tris.size(), 3):
+			var u = tris[i]
+			var v = tris[i + 1]
+			var w = tris[i + 2]
+			add_face(p, [w, v, u], mat)
+			add_face(p, [u + points.size(), v + points.size(), w + points.size()], mat)
+		for i in points.size():
+			var j = (i + 1) % points.size()
+			add_face(p, [i, j, j + points.size(), i + points.size()], mat)
+	return ""
+
+
+static func lathe(p, a, mat):
+	var radial = outline_points(a.get("radial"), 2, 64, true)
+	var sides = a.get("sides", 32)
+	if not radial or not index(sides, 65) or sides < 3:
+		return "Lathe needs 2–64 [x,radius] stations and 3–64 sides."
+	if radial[-1].x <= radial[0].x + EPS:
+		return "Last cap must be right of the first cap. Rotate the finished shell to face left."
+	var bands = a.get("bands", [])
+	if not bands is Array or (bands.size() != 0 and bands.size() != radial.size() - 1):
+		return "Lathe bands should have one finish per adjacent station pair."
+	for key in bands:
+		if not key is String or not FINISH.has(key):
+			return "Bad lathe finish."
+	var section = radial + [Vector2(radial[-1].x, 0), Vector2(radial[0].x, 0)]
+	for i in section.size():
+		var r = section[i]
+		var q = section[(i + 1) % section.size()]
+		if r.distance_to(q) < EPS:
+			return "Repeated lathe station."
+		for j in range(i + 2, section.size()):
+			if i == 0 and j == section.size() - 1:
+				continue
+			if (
+				Geometry2D.segment_intersects_segment(
+					r, q, section[j], section[(j + 1) % section.size()]
+				)
+				!= null
+			):
+				return "Self-intersecting radial profile."
+	for q in radial:
+		for i in int(sides):
+			p.v.append(Vector3(q.x, q.y * cos(TAU * i / sides), q.y * sin(TAU * i / sides)))
+	connect_rings(p, int(sides), mat, bands)
+	return ""
+
+
 static func build(p, a, mat):
+	if a.op == "profile":
+		return profile(p, a, mat)
+	if a.op == "lathe":
+		return lathe(p, a, mat)
 	var rings = []
 	var chamfer = a.get("chamfer", 0.0)
 	var sides = a.get("sides", 24 if a.op == "cylinder" else 0)
@@ -266,15 +393,7 @@ static func build(p, a, mat):
 		x = r[0]
 		for q in profile:
 			p.v.append(Vector3(x, r[1] + q[0] * r[3], r[2] + q[1] * r[4]))
-	var start = range(count)
-	start.reverse()
-	add_face(p, start, mat)
-	add_face(p, range(p.v.size() - count, p.v.size()), mat)
-	for k in rings.size() - 1:
-		for i in count:
-			var j = (i + 1) % count + k * count
-			var h = i + k * count
-			add_face(p, [h, j, j + count, h + count], mat)
+	connect_rings(p, count, mat)
 	return ""
 
 

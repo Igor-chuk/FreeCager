@@ -12,15 +12,62 @@ XYZ = tuple[float, float, float]
 Index = Annotated[int, Field(ge=0, le=16383)]
 Edge = tuple[Index, Index]
 Station = tuple[float, float, float, float, float]
-Finish = Literal["slate", "graphite", "steel", "bronze", "rubber", "ceramic", "oxide", "teal", "ice", "signal"]
+Finish = Literal[
+    "slate",
+    "graphite",
+    "steel",
+    "bronze",
+    "rubber",
+    "ceramic",
+    "oxide",
+    "teal",
+    "ice",
+    "signal",
+    "carbon",
+    "panel",
+    "gunmetal",
+    "satin",
+    "void",
+    "leather",
+    "reflector",
+    "whiteled",
+    "redled",
+]
 
 
 class Shape(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    op: Literal["box", "cylinder", "loft", "transform", "extrude", "inset", "bevel", "duplicate", "finish", "delete"]
+    op: Literal[
+        "box",
+        "cylinder",
+        "loft",
+        "profile",
+        "lathe",
+        "transform",
+        "extrude",
+        "inset",
+        "bevel",
+        "duplicate",
+        "finish",
+        "delete",
+    ]
     part: Name
     size: XYZ | None = Field(None, description="Box dimensions, default unit cube.")
     at: XYZ | None = Field(None, description="Translate new shell after rotating about local origin.")
+    outline: list[tuple[float, float]] | None = Field(
+        None, min_length=3, max_length=64, description="CCW simple XY polygon for profile."
+    )
+    depth: float | None = Field(None, gt=0, description="Profile thickness along Z.")
+    sweep: tuple[float, float] | None = Field(None, description="Profile XY shift from lower to upper Z face.")
+    radial: list[tuple[float, float]] | None = Field(
+        None,
+        min_length=2,
+        max_length=64,
+        description="Lathe stations [X,radius], positive radius; reverse toward last cap to model a recess.",
+    )
+    bands: list[Finish] | None = Field(
+        None, max_length=63, description="Optional lathe finishes by station pair; caps use finish."
+    )
     radius: float | None = None
     length: float | None = Field(None, description="Cylinder along X. Rotate Z 90 degrees to stand upright.")
     sides: int | None = Field(None, ge=3, le=64, description="Circular profile for cylinder/loft.")
@@ -74,7 +121,7 @@ def register(server, call):
         confirm: bool = False,
         source_id: str = "",
     ) -> t.CallToolResult:
-        """Atomically model in the active Node3D scene, one undo step. Specify create=true for a new direct child. Start dry; apply with dry_run=false AND confirm=true. Use current scene_id/version from forge_inspect; pass source_id for mesh identity. Operations: box/cylinder/loft, transform (optionally one face/edge/vertex), extrude/inset (cap keeps face ID), bevel (reinspect indices), finish, duplicate, delete. Example: [{"op":"box","part":"Core","size":[2,1,1],"chamfer":0.2},{"op":"extrude","part":"Core","face":1,"distance":0.2,"inset":0.3}]. Never saves the scene."""
+        """Atomically model in the active Node3D scene, one undo step. Specify create=true for a new direct child. Start dry; apply with dry_run=false AND confirm=true. Use current scene_id/version from forge_inspect; pass source_id for mesh identity. Operations: box/cylinder/loft/profile/lathe, transform (optionally one face/edge/vertex), extrude/inset (cap keeps face ID), bevel (reinspect indices), finish, duplicate, delete. Example: [{"op":"box","part":"Core","size":[2,1,1],"chamfer":0.2},{"op":"extrude","part":"Core","face":1,"distance":0.2,"inset":0.3}]. Never saves the scene."""
         args = locals().copy()
         args["operations"] = [op.model_dump(mode="json", by_alias=True, exclude_none=True) for op in operations]
         return await call("forge_edit", args)

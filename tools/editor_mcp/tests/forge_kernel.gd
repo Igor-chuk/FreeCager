@@ -19,6 +19,39 @@ func _init():
 		return
 	var doc = start.doc
 	check(K.valid(doc), "valid document")
+	var tray = (
+		K
+		. plan(
+			K.empty(),
+			[
+				{
+					"op": "profile",
+					"part": "Plate",
+					"outline": [[-1, 0], [1, 0], [0, 1]],
+					"depth": 0.15,
+					"sweep": [0.2, 0.1]
+				},
+				{
+					"op": "lathe",
+					"part": "Cowl",
+					"radial": [[0, 0.8], [1, 0.7], [1, 0.61], [0.65, 0.56], [0.3, 0.45]],
+					"sides": 48,
+					"bands": ["carbon", "satin", "gunmetal", "void"]
+				},
+			]
+		)
+	)
+	check(tray.has("doc") and K.valid(tray.doc), str(tray.get("hint", "new profiles valid")))
+	if tray.has("doc"):
+		check(K.summary(tray.doc).triangles == 484, "two closed authored solids")
+		var radial = tray.doc.parts.Cowl
+		check(K.normal(radial, radial.f[2]).dot(Vector3.UP) > 0.9, "outer lathe faces outward")
+		check(K.normal(radial, radial.f[2 + 3 * 48]).dot(Vector3.UP) < -0.9, "recess faces inward")
+	var bad = K.plan(
+		K.empty(),
+		[{"op": "lathe", "part": "Cowl", "radial": [[0, 0.8], [1, 0.21], [1, 0.63], [0.65, 0.12]]}]
+	)
+	check(bad.has("error"), "reject crossed radial profile")
 	for op in [
 		{"op": "extrude", "face": 1, "distance": 0.2, "inset": 0.2},
 		{"op": "inset", "face": 5, "inset": 0.1},
