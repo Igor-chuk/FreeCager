@@ -31,6 +31,13 @@ func run():
 		check(K.bake(welded.doc).get_surface_count()==3,"all three finish slots retained")
 	joint.second.face=1
 	check(K.plan(K.empty(),ops+[joint]).has("error"),"reject mismatched normal")
+	joint.second.face = 0
+	var mixed = [{"op":"cylinder","part":"Hub","sides":9,"at":[-1,0,0],"finish":"teal","length":.68,"radius":.63},
+		{"op":"loft","part":"Collar","rings":[[-.38,0,0,.29,.41],[.38,0,0,.37,.45]],"sides":16,"at":[1.1,.2,0],"rotate":[0,0,18],"finish":"graphite"}]
+	var bent = K.plan(K.empty(),mixed+[joint])
+	check(bent.has("doc") and K.valid(bent.doc) and K.bake(bent.doc).get_surface_count()==3,"9 to 16 corners, tilted 18°, sealed and painted: "+bent.get("error",""))
+	mixed[1].rotate[2] = 45
+	check(K.plan(K.empty(),mixed+[joint]).has("error"),"reject excessive cap tilt")
 	var lights = preload("res://addons/cage_forge/look.gd").new()
 	var stage = Node3D.new()
 	root.add_child(stage)

@@ -597,7 +597,7 @@ func _bridge():
 		var q = state.doc.parts[id]
 		for i in q.f.size():
 			var target = q.f[i]
-			if target.size() != f.size() or normal.dot(K.normal(q,target)) > -0.999999:
+			if normal.dot(K.normal(q,target)) > -0.866025:
 				continue
 			var gap = normal.dot(K.center(q,target)-pivot)
 			if gap <= 0.0001:
@@ -606,7 +606,7 @@ func _bridge():
 			choices.append("%s   f%d    ·    %.4f gap" % [id,i,gap])
 	label("BRIDGE    /    %s    f%d" % [state.part,state.face])
 	if not choices:
-		label("No matching caps. Choose another face or part.\nUse opposed parallel faces with equal vertex counts.")
+		label("No matching caps. Choose another face or part.\nUse opposing faces with a clear gap and up to 30° tilt.")
 		button("Close",hide)
 		return
 	state.target = menu(choices)

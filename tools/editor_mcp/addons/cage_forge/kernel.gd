@@ -748,6 +748,42 @@ static func fillet(p, a, feedback):
 	return ""
 
 
+## Mouths keep their original boundary vertices. The intermediate profiles
+## sample both closed perimeters; the end seams are advanced as a zipper.
+static func rim(end):
+	end.arc = [0.0]
+	var perimeter = 0.0
+	for i in end.ids.size():
+		var a = end.shell.v[end.ids[i]]
+		var b = end.shell.v[end.ids[(i+1)%end.ids.size()]]
+		perimeter += a.distance_to(b)
+		end.arc.append(perimeter)
+	for i in end.arc.size():
+		end.arc[i] /= perimeter
+
+
+static func rim_at(end, fraction):
+	var i = clampi(end.arc.bsearch(fraction,false)-1,0,end.ids.size()-1)
+	var weight = inverse_lerp(end.arc[i],end.arc[i+1],fraction)
+	return end.shell.v[end.ids[i]].lerp(end.shell.v[end.ids[(i+1)%end.ids.size()]],weight)
+
+
+static func zipper(out, a, b, u, v, mat):
+	var i = 0
+	var j = 0
+	while i<a.size() or j<b.size():
+		var lo = a[i%a.size()]
+		var hi = b[j%b.size()]
+		var d0 = (u[i]+u[i+1])*0.5 if i<a.size() else INF
+		var d1 = (v[j]+v[j+1])*0.5 if j<b.size() else INF
+		if d0<=d1:
+			i += 1
+			add_face(out,[lo,a[i%a.size()],hi],mat)
+		else:
+			j += 1
+			add_face(out,[lo,b[j%b.size()],hi],mat)
+
+
 ## Two distinct modes: a separate fitted collar or one contiguous manifold.
 ## Restrict the joint to convex, opposed supporting planes. The untouched
 ## endpoint solids then lie entirely outside the connector's open slab.
@@ -770,30 +806,39 @@ static func bridge(parts, a, mat):
 		ends.append({"shell":p,"face":int(ref.face),"ids":ids.duplicate(),"axis":axis,"center":c})
 	var left = ends[0]
 	var right = ends[1]
-	var n = left.ids.size()
+	var n = maxi(left.ids.size(),right.ids.size())
 	var spans = a.get("segments",4)
 	var waist = a.get("waist",1.0)
 	var weld = a.get("weld",false)
 	if not index(spans,9) or spans < 1 or not number(waist,0.1,3) or not weld is bool:
 		return "Use 1–8 spans, waist 0.1–3 and a boolean weld."
-	if a.first.part == a.second.part or n != right.ids.size():
-		return "Use distinct parts with matching corner counts."
-	if left.axis.dot(right.axis) > -0.999999 or (right.center-left.center).dot(left.axis) < EPS*10:
-		return "Choose two opposed parallel faces with a gap."
+	if a.first.part == a.second.part:
+		return "Use distinct parts."
+	if left.axis.dot(right.axis) > -0.866025:
+		return "Choose opposed caps within 30 degrees of parallel."
+	for end in ends:
+		var other = right if end == left else left
+		for point in other.shell.v:
+			if (point-end.center).dot(end.axis) < EPS*10:
+				return "The complete shells must be separated by both cap planes."
+		rim(end)
 	if weld and (left.shell.get("mods",[]) or right.shell.get("mods",[])):
 		return "Weld requires unmodified shells. Make a separate collar instead."
 	right.ids.reverse()
 	# Match corresponding vertices by minimum squared stretch, without twisting either ring.
 	var shortest = INF
 	var turn = 0
-	for offset in n:
+	rim(right)
+	for offset in right.ids.size():
 		var distance = 0.0
 		for i in n:
-			distance += left.shell.v[left.ids[i]].distance_squared_to(right.shell.v[right.ids[(i+offset)%n]])
+			var u = float(i)/n
+			distance += rim_at(left,u).distance_squared_to(rim_at(right,fposmod(u+right.arc[offset],1.0)))
 		if distance < shortest:
 			shortest = distance
 			turn = offset
 	right.ids = right.ids.slice(turn)+right.ids.slice(0,turn)
+	rim(right)
 	var out = {"v":[],"f":[],"m":[]}
 	var rings = []
 	for end in ends:
@@ -805,7 +850,7 @@ static func bridge(parts, a, mat):
 				if j != end.face:
 					add_face(out,end.shell.f[j].map(func(i): return i+start),end.shell.m[j])
 		else:
-			var ids = range(out.v.size(),out.v.size()+n)
+			var ids = range(out.v.size(),out.v.size()+end.ids.size())
 			rings.append(ids)
 			for i in end.ids:
 				out.v.append(end.shell.v[i])
@@ -814,6 +859,8 @@ static func bridge(parts, a, mat):
 				cap.reverse()
 			add_face(out,cap,mat)
 	var prev = rings[0]
+	var arc = left.arc
+	var regular = range(n+1).map(func(i):return float(i)/n)
 	for k in range(1,int(spans)+1):
 		var next = rings[1]
 		if k < spans:
@@ -823,12 +870,16 @@ static func bridge(parts, a, mat):
 			var scale = 1.0 + (waist-1.0)*pow(sin(PI*t),2)
 			next = range(out.v.size(),out.v.size()+n)
 			for i in n:
-				var p = left.shell.v[left.ids[i]]-left.center
-				var q = right.shell.v[right.ids[i]]-right.center
-				out.v.append(c+p.lerp(q,ease)*scale)
-		for i in n:
-			var j = (i+1)%n
-			add_face(out,[prev[i],prev[j],next[j],next[i]],mat)
+				var p = rim_at(left,regular[i])-left.center
+				var q = rim_at(right,regular[i])-right.center
+				var vertex = c+p.lerp(q,ease)*scale
+				for end in ends:
+					if (vertex-end.center).dot(end.axis) <= EPS:
+						return "Collar would cut into a cap. Increase the gap or reduce the waist."
+				out.v.append(vertex)
+		var upper = right.arc if k == int(spans) else regular
+		zipper(out,prev,next,arc,upper,mat)
+		arc = upper
 		prev = next
 	if weld:
 		parts.erase(a.first.part)

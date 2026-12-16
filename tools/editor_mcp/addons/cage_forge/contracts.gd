@@ -19,7 +19,7 @@ const REQUIRED = {
 	"material": ["params"]
 }
 const RULES = {
-	"bridge":"New part between two distinct opposed parallel source caps with matching vertex counts. first/second = {part,face}. 1–8 segments, waist multiplier .1–3. Default keeps parents. weld=true consumes both unmodified sources, retaining face finishes; undo restores them.",
+	"bridge":"New part between two distinct opposed supporting caps (0–30° tilt, unequal rim counts allowed) separated by both planes. first/second = {part,face}. 1–8 segments, waist multiplier .1–3. Default keeps parents. weld=true consumes both unmodified sources, retaining face finishes; undo restores them.",
 	"box":
 	"Positive XYZ size. chamfer 0..0.98 clips YZ corners. Default unit cube; faces 0/1 are -/+X.",
 	"cylinder": "Positive length and radius on X. sides 3..64; default 24.",
