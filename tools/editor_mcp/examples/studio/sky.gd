@@ -11,7 +11,7 @@ float n(vec2 p){
 void sky(){
 	vec3 ray=EYEDIR;
 	float elevation=max(0.,ray.y);
-	vec3 horizon=dusk?vec3(.88,.616,.801):vec3(1.12,1.08,.94);
+	vec3 horizon=dusk?vec3(.88,.616,.801):vec3(.913,.934,.851);
 	vec3 zenith=dusk?vec3(.33,.289,.567):vec3(.17,.43,.75);
 	vec3 sky=mix(horizon,zenith,smoothstep(.0,.65,elevation));
 	vec2 p=ray.xz/(elevation+.1)*.86;
@@ -28,7 +28,7 @@ void sky(){
 		sky=mix(sky,vec3(.689,.533,.719),.64*(1.-smoothstep(.01,.19,elevation)));
 	}
 	float peak=max(0.,dot(normalize(sun),ray));
-	if(!dusk) sky+=vec3(1.0,.78,.46)*(pow(peak,9.)*.3+pow(peak,320.)*.98+pow(peak,6800.)*4.);
+	if(!dusk) sky+=vec3(1.0,.78,.46)*(pow(peak,9.)*.063+pow(peak,320.)*.29+pow(peak,6800.)*1.26);
 	COLOR = mix(vec3(.035,.044,.054),sky,smoothstep(-.25,0.,ray.y));
 }
 """
@@ -40,7 +40,7 @@ static func make(dusk):
 	var material = ShaderMaterial.new()
 	material.shader = shader
 	material.set_shader_parameter("dusk",dusk)
-	material.set_shader_parameter("sun",Vector3(-0.42,0.28,-1.0) if not dusk else Vector3(-0.93,0.02,-1))
+	material.set_shader_parameter("sun",Vector3(-.268,.356,-1.0) if not dusk else Vector3(-0.93,0.02,-1))
 	var sky = Sky.new()
 	sky.sky_material = material
 	sky.radiance_size = Sky.RADIANCE_SIZE_128

@@ -179,9 +179,53 @@ func workshop_case():
 	study.free()
 
 
+func art_case(fast):
+	var field=preload("main.gd").new()
+	root.add_child(field)
+	if field.fast!=fast or field.page!=0:
+		field.fast=fast
+		field.switch(0)
+	var grove=field.chapter
+	var batches=0
+	var density=0
+	var geometry_valid=true
+	for n in grove.get_children():
+		if n is MultiMeshInstance3D and n.name.begins_with("Meadow"):
+			batches+=1
+			density+=n.multimesh.instance_count
+			geometry_valid=geometry_valid and n.multimesh.mesh.get_surface_count()==1
+		if n is MultiMeshInstance3D and n.name.begins_with("Crown"):
+			geometry_valid=geometry_valid and n.multimesh.mesh.get_surface_count()==1
+		if n is MeshInstance3D and n.name=="Timber":
+			var bounds=n.mesh.get_aabb()
+			geometry_valid=geometry_valid and bounds.position.is_finite() and bounds.size.is_finite() and bounds.size.y<80.
+	check(batches==3 and density>300 and geometry_valid,"nonempty canopy batches; fast="+str(fast))
+	var pose=field.camera.global_transform
+	grove.advance(0.,field.camera,Vector3.ZERO,false)
+	check(not grove.shafts.visible and pose.is_equal_approx(field.camera.global_transform),"Canopy baseline camera")
+	grove.advance(0.,field.camera,Vector3.ZERO,true)
+	check(grove.shafts.visible and pose.is_equal_approx(field.camera.global_transform),"Canopy scatter camera")
+	field.switch(1)
+	var harbor=field.chapter
+	var p=harbor.launch.transform
+	pose=field.camera.global_transform
+	check(K.valid(harbor.launch.source) and harbor.launch.source.parts.Linnet.rails.sections.size()==18,"18 editable hull stations")
+	check(harbor.city.points.size()==16 and harbor.spray.size()==6 and harbor.crest and harbor.mirror,"marina FX layers")
+	harbor.advance(3.0,field.camera,Vector3.ZERO,true)
+	check(p.origin.distance_to(harbor.launch.position)>8. and harbor.crest.position.x==harbor.launch.position.x,"wake follows moving boat")
+	harbor.advance(0.,field.camera,Vector3.ZERO,false)
+	check(not harbor.crest.visible and pose.is_equal_approx(field.camera.global_transform) and p.is_equal_approx(harbor.launch.transform),"Quay baseline camera and hull")
+	harbor.advance(0.,field.camera,Vector3.ZERO,true)
+	check(harbor.crest.visible and pose.is_equal_approx(field.camera.global_transform) and p.is_equal_approx(harbor.launch.transform),"Quay reflection camera and hull")
+	field.free()
+
+
 func run():
 	gait_case(true)
 	gait_case(false)
 	workshop_case()
+	if "--environments" in OS.get_cmdline_user_args():
+		art_case(false)
+		art_case(true)
 	quit(1 if failures else 0)
 
