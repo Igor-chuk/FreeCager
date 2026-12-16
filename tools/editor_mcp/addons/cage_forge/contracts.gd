@@ -11,7 +11,7 @@ const REQUIRED = {
 	"round": ["face", "width"],
 	"extrude": ["face", "distance"],
 	"inset": ["face", "inset"],
-	"bevel": ["edge", "width"],
+	"bevel": ["width"],
 	"duplicate": ["as"],
 	"finish": ["finish"],
 	"modifiers": ["stack"],
@@ -38,7 +38,7 @@ const RULES = {
 	"Positive distance along the face normal. Optional inset fraction 0..0.98. Cap retains its face ID.",
 	"inset": "Fraction toward face center in (0,0.98]. Cap retains its face ID.",
 	"bevel":
-	"Isolated convex edge. Positive plane offset (width); lower it if it reaches any other corner. Reinspect indices.",
+	"Exactly one of edge or edges (1..32 connected, unbranched pairs, open chain or loop). Exposed convex edges; unsupported recessed/flat edges fail. Inward circular profile, segments 1..8 (default 1). Width is positive bisector chord offset, not radius. clamp=true explicitly allows reduced width; see bevels[].width. IDs refer to the original shell for this operation. Reinspect after edits.",
 	"transform":
 	"At least one of delta, rotate, scale (positive). At most one of face, edge or vertex. Default pivot is selection center.",
 	"duplicate": "New part name in as. Optional mirror x/y/z about the origin or supplied pivot.",
@@ -87,7 +87,11 @@ const EXAMPLES = {
 	"extrude":
 	[BASE_BOX, {"op": "extrude", "part": "Panel", "face": 4, "distance": 0.2, "inset": 0.15}],
 	"inset": [BASE_BOX, {"op": "inset", "part": "Panel", "face": 4, "inset": 0.3}],
-	"bevel": [BASE_BOX, {"op": "bevel", "part": "Panel", "edge": [0, 1], "width": 0.05}],
+	"bevel":
+	[
+		BASE_BOX,
+		{"op": "bevel", "part": "Panel", "edges": [[0, 1], [1, 2]], "segments": 3, "width": 0.05}
+	],
 	"transform": [BASE_BOX, {"op": "transform", "part": "Panel", "delta": [0, 0.2, 0]}],
 	"duplicate":
 	[BASE_BOX, {"op": "duplicate", "part": "Panel", "as": "Second", "delta": [1.2, 0, 0]}],
@@ -112,9 +116,15 @@ const EXAMPLES = {
 
 
 static func contract(kind, allowed):
-	return {
+	var result = {
 		"required": ["op", "part"] + REQUIRED.get(kind, []),
 		"allowed": ["op", "part"] + allowed,
 		"rules": RULES[kind],
 		"example_operations": EXAMPLES[kind].duplicate(true)
 	}
+	if kind == "bevel":
+		result["exactly_one"] = ["edge", "edges"]
+	if kind == "rails":
+		result["required_on_create"] = ["sections"]
+		result["at_least_one_on_replace"] = ["sections", "steps", "linear_spans"]
+	return result

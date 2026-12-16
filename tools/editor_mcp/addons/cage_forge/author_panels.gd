@@ -12,7 +12,7 @@ var selector
 var edit_fields = {}
 
 
-func reset(which, doc, part, face = -1):
+func reset(which, doc, part, face = -1, edge = []):
 	for n in get_children():
 		remove_child(n)
 		n.queue_free()
@@ -35,6 +35,8 @@ func reset(which, doc, part, face = -1):
 		_path()
 	elif which == "Rails":
 		_rails()
+	elif which == "Fillet":
+		_fillet(edge)
 	elif which == "Round":
 		_round()
 	else:
@@ -630,15 +632,13 @@ func _schedule_preview(_value = null):
 func _preview():
 	if not state.has("preview") or not visible:
 		return
-	var operation = _rail_operation()
+	var operation = _fillet_operation() if kind == "Fillet" else _rail_operation()
 	var local = K.empty()
 	local.parts[state.part] = state.doc.parts[state.part]
 	local["materials"] = state.doc.get("materials", {})
 	var result = K.plan(local, [operation])
 	if result.has("error"):
-		state.preview.display.mesh = null
-		state.report.text = result.hint
-		state.report.tooltip_text = result.hint
+		show_issue(result.hint)
 		return
 	var info = K.summary(result.doc)
 	state.preview.bind_model(K.bake(result.doc, false), result.doc, true)
@@ -647,3 +647,182 @@ func _preview():
 		% [info.vertices, info.triangles]
 	)
 	state.report.tooltip_text = ""
+	if kind == "Fillet":
+		var info_ = result.bevels[0]
+		var width = "Width %.6f" % info_.width
+		if info_.clamped:
+			width += " (clamped)"
+		state.report.text = (
+			"%s\n%d vertices • %d triangles (selected part)"
+			% [width, info.vertices, info.triangles]
+		)
+		state.commit.disabled = false
+
+
+func show_issue(reason):
+	if not state.has("preview"):
+		_open_preview()
+	state.preview.display.mesh = null
+	state.report.text = reason
+	state.report.tooltip_text = reason
+	if kind == "Fillet":
+		state.commit.disabled = true
+
+
+func _fillet(edge):
+	var p = state.doc.parts[state.part]
+	state["route"] = edge.duplicate()
+	state["undo"] = []
+	state["neighbors"] = {}
+	var shortest = p.v[edge[0]].distance_to(p.v[edge[1]])
+	for f in p.f:
+		for i in f.size():
+			var a = f[i - 1]
+			var b = f[i]
+			if not state.neighbors.has(a):
+				state.neighbors[a] = []
+			state.neighbors[a].append(b)
+			if a in edge:
+				shortest = minf(shortest, p.v[a].distance_to(p.v[b]))
+	label("EDGE FILLET   /   " + state.part)
+	label("Inward arc • exposed convex edges only")
+	var controls = line()
+	label("Width", controls)
+	state["width"] = spin(
+		0.00001, 10000.0, 0.00001, maxf(0.00001, snappedf(shortest * 0.1, 0.00001)), controls
+	)
+	label("Segments", controls)
+	state["steps"] = spin(1, 8, 1, 3, controls)
+	state["clamp_width"] = CheckBox.new()
+	state.clamp_width.text = "Allow a smaller width if needed"
+	body.add_child(state.clamp_width)
+	var colors = line()
+	label("Strip finish", colors)
+	state["finish"] = menu(["Inherit per edge"] + K.palette(state.doc).keys(), 0, colors)
+	state.finish.fit_to_longest_item = false
+	state.finish.custom_minimum_size.x = 238
+	state.finish.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	state["route_label"] = label("")
+	state.route_label.custom_minimum_size.x = 440
+	state.route_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	var add = line()
+	state["next_edge"] = menu(["Next"], 0, add)
+	state.next_edge.fit_to_longest_item = false
+	state.next_edge.custom_minimum_size.x = 196
+	state.next_edge.item_selected.connect(_redraw_route)
+	state["extend"] = button("Add edge", _extend, add)
+	state["less"] = button("Remove last", _less, add)
+	state["guides"] = CheckBox.new()
+	state.guides.text = "Show source chain + next edge in gold"
+	state.guides.button_pressed = true
+	state.guides.toggled.connect(_redraw_route)
+	body.add_child(state.guides)
+	state["commit"] = button("Apply fillet", _commit_fillet)
+	button("Cancel", hide)
+	_neighbors()
+	_open_preview()
+	# Begin on the selected side instead of showing the hidden back of a fillet.
+	var faces = K.edge_of(p, edge)
+	var tangent = (p.v[edge[1]] - p.v[edge[0]]).normalized()
+	var normal = (K.normal(p, p.f[faces[0]]) + K.normal(p, p.f[faces[1]])).normalized()
+	var direction = (normal + tangent * 0.41).normalized()
+	state.preview.orbit = Vector2(
+		atan2(direction.x, direction.z), asin(clampf(direction.y, -1.0, 1.0))
+	)
+	state.preview.sync()
+	state.preview.overlay.draw.connect(_draw_route)
+	_preview.call_deferred()
+
+
+func _neighbors():
+	var route = state.route
+	state.route_label.text = (
+		("1 edge   /   " if route.size() == 2 else "%d edges   /   " % (route.size() - 1))
+		+ " → ".join(route.map(func(id): return str(id)))
+	)
+	state.route_label.tooltip_text = state.route_label.text
+	var menu_ = state.next_edge
+	menu_.clear()
+	state["options"] = []
+	var seen = {}
+	if route.size() <= 32 and route[0] != route[-1]:
+		for i in [0, -1]:
+			var tail = route[i]
+			for v in state.neighbors[tail]:
+				var close = route.size() > 2 and v == route[-1 if i == 0 else 0]
+				var key = K.Fillet.key(tail, v)
+				if seen.has(key) or v in route and not close:
+					continue
+				seen[key] = true
+				var next = route.duplicate()
+				if i == 0:
+					next.push_front(v)
+				else:
+					next.append(v)
+				state.options.append({"edge": [tail, v], "route": next})
+				menu_.add_item(("Close: " if close else "Next: ") + str(tail) + " → " + str(v))
+	state.extend.disabled = state.options.is_empty()
+	state.less.disabled = state.undo.is_empty()
+	menu_.disabled = state.options.is_empty()
+	if menu_.disabled:
+		menu_.add_item("Closed or at limit")
+	menu_.select(0)
+	_redraw_route()
+	_schedule_preview()
+
+
+func _extend():
+	state.undo.append(state.route)
+	state.route = state.options[state.next_edge.selected].route
+	_neighbors()
+
+
+func _less():
+	state.route = state.undo.pop_back()
+	_neighbors()
+
+
+func _redraw_route(_value = null):
+	if state.has("preview"):
+		state.preview.overlay.queue_redraw()
+
+
+func _draw_route():
+	if kind != "Fillet" or not state.has("preview") or not state.guides.button_pressed:
+		return
+	var canvas = state.preview.overlay
+	var camera = state.preview.camera
+	var p = state.doc.parts[state.part]
+	var edges = _fillet_operation().edges
+	if not state.options.is_empty():
+		edges.append(state.options[state.next_edge.selected].edge)
+	for i in edges.size():
+		var a = p.v[edges[i][0]]
+		var b = p.v[edges[i][1]]
+		if camera.is_position_behind(a) or camera.is_position_behind(b):
+			continue
+		var tint = Stage.ACCENT if i < state.route.size() - 1 else Color("ffc268")
+		canvas.draw_line(
+			camera.unproject_position(a), camera.unproject_position(b), tint, 2.4, true
+		)
+
+
+func _fillet_operation():
+	var edges = []
+	for i in range(1, state.route.size()):
+		edges.append([state.route[i - 1], state.route[i]])
+	var op = {
+		"op": "bevel",
+		"edges": edges,
+		"part": state.part,
+		"width": read_number(state.width),
+		"segments": int(read_number(state.steps)),
+		"clamp": state.clamp_width.button_pressed
+	}
+	if state.finish.selected > 0:
+		op["finish"] = state.finish.get_item_text(state.finish.selected)
+	return op
+
+
+func _commit_fillet():
+	apply_ops.emit([_fillet_operation()])

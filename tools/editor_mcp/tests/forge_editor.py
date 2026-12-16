@@ -32,6 +32,7 @@ parser.add_argument(
     action="store_true",
     help="Test keyboard/mouse render actions at 1280x720 on an isolated X11 desktop",
 )
+parser.add_argument("--fillet-x11", action="store_true", help="Isolated 1280x720 XTest: chain and preview fillets")
 parser.add_argument("--recipe", type=Path)
 opts = parser.parse_args()
 out = opts.output.resolve()
@@ -128,6 +129,12 @@ async def exercise(session, project, phase):
         assert not (project / "denied.glb").exists()
         return
     if phase == "reopen":
+        panel = await invoke("forge_inspect", model="Lantern", part="Panel")
+        assert panel["geometry"] == json.loads((out / "fillet.json").read_text())
+        shell = await invoke("forge_inspect", model="Lantern", part="Housing")
+        assert shell["geometry"]["rails"]["steps"] == 4 and len(shell["geometry"]["vertices"]) == 36
+        export = await invoke("forge_export", **shell["guard"], path="res://reopened_lantern.glb", confirm=True)
+        assert export["round_trip"] and export["triangles"] == panel["triangles"]
         state = await invoke("forge_inspect", part="Box1", model="Model1")
         assert state["polygons"] == 14 and state["geometry"]["faces"][4]["finish"] == "oxide", state
         changed = await invoke(
@@ -544,6 +551,86 @@ async def exercise(session, project, phase):
     post = await invoke("status")
     assert [post[k] for k in ["version", "unsaved"]] == [snapshot[k] for k in ["version", "unsaved"]], post
 
+    # Paired mounted brackets and a curved housing. Exercise the reported
+    # edge IDs, then round the adjacent chain as one undoable transaction.
+    plate = {
+        "op": "profile",
+        "part": "Panel",
+        "outline": [
+            [-0.55, 0.410],
+            [0.36, 0.410],
+            [0.53, 0.47],
+            [0.53, 0.62],
+            [0.41, 0.671],
+            [-0.45, 0.671],
+            [-0.55, 0.611],
+        ],
+        "depth": 0.055,
+        "at": [0, 0, 0.405],
+    }
+    mirror = {"op": "modifiers", "part": "Panel", "stack": [{"kind": "Mirror", "axis": "z"}]}
+    housing = capabilities["operations"]["rails"]["example_operations"][0]
+    source = await invoke(
+        "forge_edit",
+        model="Lantern",
+        scene_id=post["scene_id"],
+        version=post["version"],
+        create=True,
+        operations=[plate, mirror, housing],
+        select_part="Panel",
+        dry_run=False,
+        confirm=True,
+    )
+    single = {"op": "bevel", "part": "Panel", "edge": [11, 12], "width": 0.012, "segments": 3}
+    trial = await invoke("forge_edit", **source["guard"], operations=[single])
+    assert trial["bevels"][0]["segments"] == 3 and trial["triangles"] > source["triangles"]
+    bevel = {
+        "op": "bevel",
+        "part": "Panel",
+        "edges": [[10, 11], [11, 12]],
+        "width": 0.012,
+        "segments": 3,
+        "finish": "steel",
+    }
+    invalid = await invoke(
+        "forge_edit",
+        **trial["guard"],
+        operations=[{"op": "finish", "part": "Housing", "finish": "oxide"}, {**bevel, "edges": [[10, 11], [3, 4]]}],
+        dry_run=False,
+        confirm=True,
+        fail="FORGE_INVALID",
+    )
+    assert invalid["failed_index"] == 1 and "connected" in invalid["hint"]
+    assert (await invoke("forge_inspect", guard_only=True))["guard"] == source["guard"]
+    await invoke("forge_edit", **trial["guard"], operations=[{**bevel, "width": 0.3}], fail="FORGE_INVALID")
+    clamped = await invoke("forge_edit", **trial["guard"], operations=[{**bevel, "width": 0.3, "clamp": True}])
+    assert clamped["bevels"][0]["clamped"] and clamped["bevels"][0]["width"] < 0.3
+    dry = await invoke("forge_edit", **clamped["guard"], operations=[bevel])
+    assert dry["bevels"][0]["edges"] == 2 and not dry["bevels"][0]["clamped"]
+    complete = await invoke("forge_edit", **dry["guard"], operations=[bevel], dry_run=False, confirm=True)
+    assert dry["triangles"] == complete["triangles"] and complete["max"] == source["max"]
+    before = await invoke("history", action="undo")
+    assert before["guard"]["source_id"] == source["guard"]["source_id"]
+    after = await invoke("history", action="redo")
+    assert after["guard"]["source_id"] == complete["guard"]["source_id"]
+    panel = await invoke("forge_inspect", model="Lantern", part="Panel")
+    assert sum(face["finish"] == "steel" for face in panel["geometry"]["faces"]) == 6
+    (out / "fillet.json").write_text(json.dumps(panel["geometry"], indent=2))
+    await invoke(
+        "forge_view",
+        **panel["guard"],
+        view="Studio",
+        part="Panel",
+        frame_part=True,
+        azimuth=33,
+        elevation=22,
+        guides=False,
+    )
+    await invoke("forge_capture", width=1280, height=800, shot="07-fillet")
+    exported = await invoke("forge_export", **panel["guard"], path="res://lantern.glb", confirm=True)
+    assert exported["round_trip"] and exported["triangles"] == complete["triangles"]
+    await invoke("scene", action="save", confirm=True)
+
 
 async def exercise_compact(session, project):
     """Native small-window regression; no semantic clicks or synthetic results."""
@@ -569,6 +656,27 @@ async def exercise_compact(session, project):
     desktop = Desktop(1280, 720)
     desktop.inputs((894, 20))
     await invoke("capture", view="editor", width=1280, shot="workspace")
+    if opts.fillet_x11:
+        data = await invoke("forge_inspect", part="Panel")
+        await invoke("forge_view", **data["guard"], view="Studio", part="Panel", edge=[0, 1], frame_part=True)
+        await invoke("capture", view="editor", width=1280, shot="edge")
+        desktop.inputs((1097, 426))
+        await asyncio.sleep(0.7)
+        await invoke("capture", view="editor", width=1280, shot="first")
+        desktop.inputs((497, 410), (574, 412), (497, 413))
+        desktop.inputs((580, 260), "Control_L+a", "4", "Return", (264, 451))
+        await asyncio.sleep(0.7)
+        await invoke("capture", view="editor", width=1280, shot="strip")
+        assert (await invoke("forge_inspect", part="Panel"))["geometry"] == data["geometry"]
+        desktop.inputs((501, 492))
+        edited = await invoke("forge_inspect", part="Panel")
+        assert edited["polygons"] == 6 + 2 * 4, edited
+        desktop.inputs("Control_L+z")
+        assert (await invoke("forge_inspect", part="Panel"))["geometry"] == data["geometry"]
+        desktop.inputs("Control_L+Shift_L+z")
+        assert (await invoke("forge_inspect", part="Panel"))["geometry"] == edited["geometry"]
+        print("PASS 1280x720: add, remove, preview, apply and undo/redo a two-edge four-segment bevel.")
+        return
     desktop.inputs((1100, 97))
     before = await invoke("forge_render")
     assert before["look"]["mode"] == "Render" and abs(before["look"]["key"] - 1.07) < 1e-8, before
@@ -778,7 +886,7 @@ renderer/rendering_method="gl_compatibility"
         params = StdioServerParameters(
             command=sys.executable, args=[str(HERE / "server.py"), "--project", str(project)]
         )
-        for phase in ["compact"] if opts.compact_x11 else ["fresh", "reopen", "readonly"]:
+        for phase in ["compact"] if opts.compact_x11 or opts.fillet_x11 else ["fresh", "reopen", "readonly"]:
             env = dict(
                 os.environ,
                 HOME=temp,
@@ -822,7 +930,7 @@ renderer/rendering_method="gl_compatibility"
                     await asyncio.sleep(2.6)
                     async with stdio_client(params) as (read, write):
                         async with ClientSession(read, write) as session:
-                            if opts.compact_x11:
+                            if opts.compact_x11 or opts.fillet_x11:
                                 await exercise_compact(session, project)
                             else:
                                 await exercise(session, project, phase)
@@ -830,7 +938,7 @@ renderer/rendering_method="gl_compatibility"
                     editor.terminate()
                     editor.wait(timeout=12)
             assert "SCRIPT ERROR:" not in log.read_text(), log.read_text()
-        if not opts.compact_x11:
+        if not (opts.compact_x11 or opts.fillet_x11):
             print("PASS", calls, "stdio calls", flush=True)
 
 

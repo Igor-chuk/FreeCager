@@ -97,7 +97,7 @@ class Shape(BaseModel):
     split_material: bool | None = Field(None, description="shade: keep boundaries between finishes sharp.")
     uv_scale: float | None = Field(None, ge=0.01, le=100, description="shade: multiply UV tiling on this part.")
     segments: int | None = Field(
-        None, ge=1, le=8, description="round: number of real quarter-ellipse strips along the cap edge."
+        None, ge=1, le=8, description="round: outward cap strips; bevel: inward arc segments per selected edge."
     )
     sections: list[CrossSection] | None = Field(
         None, min_length=2, max_length=64, description="rails: ordered along +X, same corner count at all sections."
@@ -142,6 +142,15 @@ class Shape(BaseModel):
     face: Index | None = None
     vertex: Index | None = None
     edge: Edge | None = Field(None, description="Adjacent vertex indices, either order.")
+    edges: list[Edge] | None = Field(
+        None,
+        min_length=1,
+        max_length=32,
+        description="bevel: one connected chain or loop of original vertex pairs. Do not combine with edge.",
+    )
+    clamp: bool | None = Field(
+        None, description="bevel: allow width to shrink to a safe limit. Effective width in bevels[].width."
+    )
     delta: XYZ | None = None
     rotate: XYZ | None = Field(None, description="Degrees, Godot YXZ Euler.")
     scale: XYZ | None = Field(None, description="Positive per-axis factors.")

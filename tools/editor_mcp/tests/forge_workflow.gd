@@ -99,7 +99,125 @@ func rails():
 	check(not K.valid(m), "invalid control count on reload")
 
 
+func fillets():
+	var base = K.plan(K.empty(), [{"op": "box", "part": "Panel"}]).doc
+	var single = {"op": "bevel", "part": "Panel", "edge": [0, 1], "width": 0.05}
+	var multi = {
+		"op": "bevel",
+		"part": "Panel",
+		"edges": [[0, 1], [1, 2]],
+		"width": 0.06,
+		"segments": 3,
+		"finish": "steel"
+	}
+	var legacy = K.plan(base, [single])
+	check(legacy.has("doc") and legacy.doc.parts.Panel.v.size() == 10, "one strip as before")
+	for n in range(1, 9):
+		var arc = single.duplicate()
+		arc["segments"] = n
+		var one = K.plan(base, [arc])
+		check(one.has("doc"), "arc %d: %s" % [n, one.get("hint", "")])
+		if one.has("doc"):
+			check(one.doc.parts.Panel.f.size() == 6 + n and K.valid(one.doc), "inward arc strips")
+			var tangent = legacy.doc.parts.Panel.v.slice(6)
+			for v in tangent:
+				check(
+					one.doc.parts.Panel.v.any(func(x): return x.distance_to(v) < 0.00001),
+					"arc endpoints fixed"
+				)
+		for path in [[[0, 1], [1, 2]], [[0, 1], [1, 2], [2, 3], [3, 0]], [[1, 2], [0, 1], [3, 2]]]:
+			var op = multi.duplicate()
+			op.edges = path
+			op.segments = n
+			var result = K.plan(base, [op])
+			check(result.has("doc"), "arc strips %d: %s %s" % [n, path, result.get("hint", "")])
+			if result.has("doc"):
+				var p = result.doc.parts.Panel
+				check(
+					p.m.count("steel") == path.size() * n and K.valid(result.doc),
+					"mitre and finish count"
+				)
+				check(
+					p.v.all(func(v): return v.abs()[v.abs().max_axis_index()] <= 0.50001),
+					"inward only"
+				)
+	var lamp = (
+		K
+		. plan(
+			K.empty(),
+			[
+				{
+					"op": "profile",
+					"part": "Panel",
+					"outline":
+					[
+						[-0.55, 0.410],
+						[0.36, 0.410],
+						[0.53, 0.47],
+						[0.53, 0.62],
+						[0.41, 0.671],
+						[-0.45, 0.671],
+						[-0.55, 0.611]
+					],
+					"depth": 0.055,
+					"at": [0, 0, 0.405]
+				},
+				{"op": "modifiers", "part": "Panel", "stack": [{"kind": "Mirror", "axis": "z"}]}
+			]
+		)
+		. doc
+	)
+	for path in [[[11, 12]], [[10, 11], [11, 12]], [[11, 12], [12, 13]]]:
+		var op = multi.duplicate()
+		op.width = 0.012
+		op.edges = path
+		var result = K.plan(lamp, [op])
+		check(
+			result.has("doc") and K.valid(result.doc),
+			"mirrored lamp %s %s" % [path, result.get("hint", "")]
+		)
+		if result.has("doc"):
+			check(K.summary(result.doc).max == K.summary(lamp).max, "mounted lamp extents")
+	var snapshot = base.duplicate(true)
+	for extras in [
+		{"edges": []},
+		{"edges": [[0, 1], [1, 0]]},
+		{"edges": [[0, 1], [2, 3]]},
+		{"edges": [[0, 1], [1, 2], [1, 5]]},
+		{"edges": [[0, 1], [1, 3]]},
+		{"edges": [[0, 1.3]]},
+		{"edges": [[0, 999]]},
+		{"edges": null},
+		{"edge": [0, 1]},
+		{"width": 0},
+		{"width": 5.0},
+		{"clamp": 1},
+		{"segments": 1.5},
+		{"segments": 9}
+	]:
+		var bad = multi.duplicate(true)
+		bad.merge(extras, true)
+		var result = K.plan(base, [{"op": "finish", "part": "Panel", "finish": "oxide"}, bad])
+		check(
+			(
+				result.has("error")
+				and result.failed_index == 1
+				and not result.has("doc")
+				and base == snapshot
+			),
+			"reject and roll back invalid bevel " + str(extras)
+		)
+	multi.width = 2.0
+	multi["clamp"] = true
+	var limited = K.plan(base, [multi])
+	check(
+		limited.has("doc") and limited.bevels[0].clamped and limited.bevels[0].width < 2.0,
+		"opt-in clamp and actual width"
+	)
+
+
 func _init():
 	rails()
+	fillets()
 	print("WORKFLOW ", checks, " checks, ", failures, " failures")
 	quit(1 if failures else 0)

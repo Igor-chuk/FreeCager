@@ -115,6 +115,8 @@ func prepare(scene, path, create, ops, dry, is_recipe = false, focus = ""):
 			return K.fail("select_part must exist in the completed model.")
 		plan.part = focus
 	var info = K.summary(plan.doc)
+	if not plan.get("bevels", []).is_empty():
+		info["bevels"] = plan.bevels
 	info.merge({"model": path, "part": plan.part, "dry_run": dry, "operations": ops.size()})
 	if not dry:
 		after = K.bake(plan.doc)

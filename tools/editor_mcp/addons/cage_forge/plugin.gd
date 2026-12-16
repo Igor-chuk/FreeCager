@@ -569,7 +569,10 @@ func open_author(which):
 			"Use Add shape → Tube path or Rail loft. Direct mesh edits detach the controls.", true
 		)
 		return
-	art_panels.reset(which, stage.doc, part, face)
+	if which == "Fillet" and (mode != "Edge" or edge.size() != 2):
+		notify_user("Choose an edge to start a chain.", true)
+		return
+	art_panels.reset(which, stage.doc, part, face, edge)
 	art_panels.popup_centered()
 
 
@@ -586,6 +589,9 @@ func apply_author(ops):
 	# Check the actual recipe against the document, not the widgets. Unchanged
 	# Apply closes the popup without replacing the mesh or recording Undo.
 	var plan = K.plan(stage.doc, ops)
+	if plan.has("error") and art_panels.title in ["Rails", "Fillet"]:
+		art_panels.show_issue(plan.hint)
+		return
 	if plan.has("error") or plan.doc == stage.doc:
 		art_panels.hide()
 		notify_user(plan.get("hint", "No changes to apply."), plan.has("error"))
@@ -974,6 +980,12 @@ func select_mode(value):
 				"Cut an isolated convex edge (B)",
 				component.bind("bevel"),
 				true
+			)
+			button(
+				feature,
+				"Fillet…",
+				"Preview an inward bevel on this edge or a connected chain.",
+				open_author.bind("Fillet")
 			)
 		_:
 			note(feature, "Drag point to move")

@@ -2,6 +2,7 @@
 extends RefCounted
 ## Pure, local-space polygon editor. Faces are CCW in document space; only
 ## the final fan triangulation for RenderingServer reverses winding.
+const Fillet = preload("fillet.gd")
 const RailCurve = preload("curvature.gd")
 const Contracts = preload("contracts.gd")
 const Finish = preload("finishing.gd")
@@ -51,7 +52,7 @@ const OPTIONS = {
 	"shade": ["angle", "weighted", "split_material", "uv_scale"],
 	"extrude": ["face", "distance", "inset", "finish"],
 	"inset": ["face", "inset", "finish"],
-	"bevel": ["edge", "width", "finish"],
+	"bevel": ["edge", "edges", "width", "segments", "clamp", "finish"],
 	"transform": ["delta", "rotate", "scale", "pivot", "face", "edge", "vertex"],
 	"duplicate": ["as", "delta", "rotate", "scale", "pivot", "mirror", "finish"],
 	"finish": ["face", "finish"],
@@ -693,7 +694,60 @@ static func capabilities(kind = ""):
 	}
 
 
-static func step(doc, a):
+static func fillet(p, a, feedback):
+	if a.has("edge") == a.has("edges"):
+		return "Choose exactly one: edge or edges."
+	var segments = a.get("segments", 1)
+	var allow_clamp = a.get("clamp", false)
+	if (
+		not number(a.get("width"), EPS)
+		or not index(segments, 9)
+		or segments < 1
+		or not allow_clamp is bool
+	):
+		return "Use positive width, 1–8 integer segments and optional boolean clamp."
+	var edges = [a.edge] if a.has("edge") else a.edges
+	if not edges is Array or edges.size() < 1 or edges.size() > 32:
+		return "Choose 1–32 connected edges."
+	var result
+	if a.has("edge") and segments == 1 and not allow_clamp:
+		# Preserve the legacy B command's exact face order and vertex IDs.
+		var err = bevel(p, a)
+		if err:
+			return err
+		result = {
+			"width": a.width,
+			"requested_width": a.width,
+			"clamped": false,
+			"edges": 1,
+			"segments": 1
+		}
+	else:
+		var spec = {}
+		var keys = []
+		for pair in edges:
+			var adj = edge_of(p, pair)
+			if adj.size() != 2:
+				return "Use existing vertex pairs on two neighboring faces. Reinspect IDs after edits."
+			var edge = Fillet.key(int(pair[0]), int(pair[1]))
+			keys.append(edge)
+			spec[edge] = {
+				"a": normal(p, p.f[adj[0]]),
+				"b": normal(p, p.f[adj[1]]),
+				"finish": a.get("finish", p.m[adj[0]])
+			}
+		var reason = Fillet.validate_chain(keys)
+		if reason:
+			return reason
+		result = Fillet.plan(p, spec, int(segments), a.width, allow_clamp)
+		if result.has("error"):
+			return result.error
+	result["part"] = a.part
+	feedback.append(result)
+	return ""
+
+
+static func step(doc, a, feedback = []):
 	if (
 		not a is Dictionary
 		or not a.get("op") is String
@@ -759,7 +813,7 @@ static func step(doc, a):
 			and not index(a.get("face"), p.f.size())
 		):
 			return "Select a valid face."
-		if (a.has("edge") or a.op == "bevel") and edge_of(p, a.get("edge")).size() != 2:
+		if a.has("edge") and edge_of(p, a.get("edge")).size() != 2:
 			return "Select a valid edge."
 		if a.has("vertex") and not index(a.vertex, p.v.size()):
 			return "Select a valid vertex."
@@ -828,7 +882,7 @@ static func step(doc, a):
 			"extrude", "inset":
 				err = extrude(p, a)
 			"bevel":
-				err = bevel(p, a)
+				err = fillet(p, a, feedback)
 		# Direct mesh edits intentionally detach the parametric path. Rebuilding
 		# later must never silently discard geometry or painted face slots.
 		if a.op not in ["modifiers", "shade"] and not (a.op == "finish" and not a.has("face")):
@@ -857,8 +911,9 @@ static func plan(doc, ops):
 		return fail("Use 1–128 operations.")
 	var next = doc.duplicate(true)
 	var last = ""
+	var feedback = []
 	for i in ops.size():
-		var why = step(next, ops[i])
+		var why = step(next, ops[i], feedback)
 		if why:
 			var result = fail(why)
 			result["failed_index"] = i
@@ -876,7 +931,7 @@ static func plan(doc, ops):
 	var out = evaluate(next)
 	if out.has("error"):
 		return out
-	return {"doc": next, "part": last}
+	return {"doc": next, "part": last, "bevels": feedback}
 
 
 static func palette(doc):
