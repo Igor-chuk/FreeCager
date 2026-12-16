@@ -38,16 +38,16 @@ String _get_version_string(EditorVersionButton::VersionFormat p_format) {
 	String main;
 	switch (p_format) {
 		case EditorVersionButton::FORMAT_BASIC: {
-			return String::utf8("CAGE · ") +  GODOT_VERSION_FULL_CONFIG;
+			return String::utf8("FreeCager · ") + CAGE_DISTRIBUTION_VERSION;
 		} break;
 		case EditorVersionButton::FORMAT_WITH_BUILD: {
-			main = String::utf8("CAGE · ") +  GODOT_VERSION_FULL_CONFIG;
+			main = String::utf8("FreeCager · ") + CAGE_DISTRIBUTION_VERSION;
 		} break;
 		case EditorVersionButton::FORMAT_WITH_NAME_AND_BUILD: {
-			main = String::utf8("CAGE · ") +  GODOT_VERSION_FULL_CONFIG;
+			main = String::utf8("FreeCager · ") + CAGE_DISTRIBUTION_VERSION;
 		} break;
 		default: {
-			ERR_FAIL_V_MSG(GODOT_VERSION_FULL_NAME, "Unexpected format: " + itos(p_format));
+			ERR_FAIL_V_MSG(CAGE_DISTRIBUTION_NAME " " CAGE_DISTRIBUTION_VERSION, "Unexpected format: " + itos(p_format));
 		} break;
 	}
 

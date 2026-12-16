@@ -43,6 +43,8 @@ def build():
         run(sys.executable, "-m", "SCons", *common, f"target={target}")
 
 def test():
+    dist_version_file = ROOT / "FREECAGER_VERSION"
+    dist_version = dist_version_file.read_text(encoding="utf-8").strip() if dist_version_file.is_file() else "4.7.2"
     binary_dir = ROOT / "bin"
     out = ROOT / "rt-platform-output"
     out.mkdir(exist_ok=True)
@@ -81,7 +83,7 @@ def test():
                     run("codesign", "--force", "--sign", "-", "--timestamp=none", exe, timeout=30)
                     run("codesign", "--verify", "--strict", exe, timeout=30)
             exes[target] = exe
-            run(exe, "--headless", "--version", expected="4.7.2", timeout=60)
+            run(exe, "--headless", "--version", expected=dist_version, timeout=60)
         project = work / "fixture"
         shutil.copytree(fixture, project, ignore=shutil.ignore_patterns(".godot", "export_presets.cfg"))
         name = {"windows": "Windows Desktop", "macos": "macOS", "linuxbsd": "Linux"}[OS]
@@ -95,6 +97,8 @@ def test():
             'func _ready() -> void:\n'
             '\tif OS.get_environment("CAGE_HEADLESS_PACK_SMOKE") != "1":\n\t\treturn\n'
             '\tvar scene := load("res://main.tscn") as PackedScene\n'
+            f'\tif Engine.get_version_info().get("distribution_version", "{dist_version}") != "{dist_version}":\n'
+            '\t\tget_tree().quit(22)\n\t\treturn\n'
             '\tif scene == null or not Engine.has_singleton("CageGraphicsSettings") or not ClassDB.class_exists("CagePathTracer3D"):\n'
             '\t\tget_tree().quit(21)\n\t\treturn\n'
             '\tprint("FREECAGER_RT_PACK_SMOKE_OK")\n\tget_tree().quit(0)\n', encoding="utf-8"
@@ -125,7 +129,7 @@ def test():
         shutil.copy2(ROOT / "LICENSE.txt", dist)
         shutil.copy2(ROOT / "COPYRIGHT.txt", dist)
         (dist / "BUILD.txt").write_text(
-            f"Source: {revision}\nTarget: {OS} {ARCH}\nNative headless pack smoke: PASS\n"
+            f"Version: {dist_version}\nSource: {revision}\nTarget: {OS} {ARCH}\nNative headless pack smoke: PASS\n"
             "Physical GPU rendering was not tested by this job. These are CI artifacts, not a release.\n",
             encoding="utf-8"
         )

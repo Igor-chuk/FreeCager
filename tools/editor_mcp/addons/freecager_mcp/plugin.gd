@@ -217,7 +217,7 @@ func _status(root) -> Dictionary:
 	)
 	return {
 		"name": ProjectSettings.get_setting("application/config/name", ""),
-		"editor": Engine.get_version_info().string,
+		"editor": Engine.get_version_info().get("distribution_version", Engine.get_version_info().string),
 		"permissions": rights,
 		"probe": probe_status(),
 		"open": EditorInterface.get_open_scenes(),
