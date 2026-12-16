@@ -1,5 +1,7 @@
 # CAGE Forge • моделирование прямо в FreeCager
-\n[Forge refinement: larger workspace, native Render and Vanta example](FORGE-REFINEMENT.md).
+[Новые инструменты и пример Cinder: сечения, кривые, фаски, нормали, PBR-карты и Softbox](FORGE-QUALITY.md). Для редактируемой модели используйте **Recipe → [cinder.json](examples/cinder.json)**; в режиме Part откройте **Path…** для Cowl__Shell или Controls__Lever.
+
+[Forge refinement: larger workspace, native Render and Vanta example](FORGE-REFINEMENT.md).
 
 Forge — встроенная рабочая область на нативном EditorPlugin API (GDScript), **не** замена рендера, отдельный C++-форк или внешняя программа. Для человека достаточно одной папки плагина. Python, MCP, внешний DCC и сетевой сервис не нужны. Нейросеть подключается по желанию через существующий локальный Editor MCP.
 

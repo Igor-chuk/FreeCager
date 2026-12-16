@@ -446,6 +446,12 @@ async def exercise(session, project, phase):
     if opts.recipe and label == "Vanta":
         assert b'[sub_resource type="ShaderMaterial"' in b and b"shader_parameter/grain" in b
 
+    if opts.recipe and label == "Cinder":
+        await invoke("forge_render", **context, settings={"exposure": 0, "light_yaw": -34, "key": 1.12})
+        await invoke("forge_shot", **shot, path="res://CinderStudio.tscn", trace=False, confirm=True)
+        studio = (project / "CinderStudio.tscn").read_bytes()
+        assert b"CagePathTracer3D" not in studio and b"PanoramaSkyMaterial" in studio
+        shutil.copyfile(project / "CinderStudio.tscn", out / "CinderStudio.tscn")
     shutil.copyfile(project / "RenderShot.tscn", out / "RenderShot.tscn")
     await invoke("forge_shot", **shot, path="res://RenderShot.tscn", confirm=True, fail="FORGE_INVALID")
     await invoke("forge_render", **context, settings={"shadows": False, "ground": False})
