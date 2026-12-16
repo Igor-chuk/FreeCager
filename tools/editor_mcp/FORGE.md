@@ -1,4 +1,7 @@
 # CAGE Forge • моделирование прямо в FreeCager
+
+[Рабочий цикл: черновой PNG, кривые, цепочки фасок, камера и проверка стыков](FORGE-WORKFLOW.md).
+
 [Новые инструменты и пример Cinder: сечения, кривые, фаски, нормали, PBR-карты и Softbox](FORGE-QUALITY.md). Для редактируемой модели используйте **Recipe → [cinder.json](examples/cinder.json)**; в режиме Part откройте **Path…** для Cowl__Shell или Controls__Lever.
 
 [Forge refinement: larger workspace, native Render and Vanta example](FORGE-REFINEMENT.md).
@@ -23,6 +26,7 @@ Forge — встроенная рабочая область на нативно
 | Выделение | 1 — целая деталь, 2 — грань, 3 — ребро, 4 — вершина. Щёлкни по видимой поверхности; в режиме ребра/вершины берётся ближайшее на выбранной грани. Список справа позволяет выбрать и скрытую деталь. |
 | Точная правка | Перетащи ЛКМ. Snap округляет смещение к указанному шагу, Shift временно отключает привязку. X/Y/Z ограничивают ось, повторное нажатие снимает ограничение. Esc отменяет жест до отпускания. Сбоку Move ± на шаг, Rotate ±15°, Scale ×1.1 или обратно по выбранной оси. |
 | Форма | I — внутренний контур, E — выступ наружу, B — фаска отдельного выпуклого ребра. Число справа внизу — шаг и расстояние, для I — доля, например 0.2. Если фаска пропадает в соседнем углу, уменьши шаг. |
+| Новые профили | 1 → Path… на Rail loft: Curve steps и прямые участки. 3 → Fillet… на выбранном ребре: внутренняя фаска на цепочке с предпросмотром. |
 | Сборка | + Cyl. — цилиндр вдоль X, + Hull — профильный корпус. D — копия рядом. Mirror — отражённая копия относительно нуля выбранной оси. Для симметрии сначала смести деталь от центра. **Delete part** / Delete удаляет целую деталь только в режиме Part (1), отменяется через Ctrl+Z. В компонентных режимах Delete ничего не удаляет; последнюю деталь можно убрать, удалив ноду сцены. |
 | Цвет и референс | Paint — материал активной грани в режиме Face, иначе всей детали. Ref — картинка из проекта поверх камеры, ◐ — показать/скрыть. Референс не сохраняется и не попадает в экспорт. Для совмещения используй ортографию, зум и панорамирование. |
 
@@ -32,7 +36,7 @@ Forge — встроенная рабочая область на нативно
 
 For an AI-assisted project, run the [existing MCP installation](README.md#install) **in addition** to the Forge install above. To update a prior add-on, close the editor and add `--update` to that add-on’s install command; the previous copy is backed up under .godot. Enable both add-ons and grant **edit only** in the MCP toolbar of a trusted project. Never grant code or play for modeling alone. There is no listener or extra server for Forge.
 
-1. Call `forge_inspect({})`. Inspect scene_id, version, current selection, model list and bounds. If the user already selected a part, inspect that exact part for vertex IDs, face loops, centers, finishes and normals. Page with offset/limit. Coordinates are local units. Faces use right-handed mathematical CCW; conversion to Godot’s clockwise front winding happens when baking the mesh.
+1. Check `forge_capabilities()` for installed operation fields and examples. Call `forge_inspect({})`. Inspect scene_id, version, current selection, model list and bounds. If the user already selected a part, inspect that exact part for vertex IDs, face loops, centers, finishes and normals. Page with offset/limit. Coordinates are local units. Faces use right-handed mathematical CCW; conversion to Godot’s clockwise front winding happens when baking the mesh.
 2. Build the batch below; substitute the actual scene_id and version. The default is **dry run**. For an existing model omit create, and pass source_id from inspection to reject a swapped mesh even if the scene version happens to match.
 
 ~~~json
@@ -58,8 +62,8 @@ A Recipe file is just the **operations array** above (not the enclosing tool cal
 
 - **box**: size XYZ. **cylinder**: length along X, radius, sides 3–64. **loft**: 2–64 strictly increasing stations [X, Y, Z, half-height, half-depth]. A rectangular profile accepts chamfer, the fraction shaved from each Y/Z corner. For an elliptic loft specify sides instead. New shells optionally take rotate, at and finish. First two cap IDs are 0 (−X), 1 (+X) before rotations.
 - **transform** accepts delta, positive scale and Euler rotate in degrees (YXZ). Default pivot is the component centroid. Specify one selector: face index, vertex index or edge [i,j]; omit all for the part. **duplicate** requires as; optional mirror x/y/z uses the model origin unless pivot is given. **finish** targets part or face. **delete** removes a part.
-- **extrude** requires face and positive distance. Optional inset fraction narrows the cap. **inset** uses a fraction in (0,0.98]. Cap keeps its ID. **bevel** clips a single supported convex edge by a bisector plane; width is the positive plane offset, not a fillet radius. Reinspect indices after cuts. Twisted quads may split into triangles.
-- Each batch permits 1–128 operations. Limits per model: 192 parts, 16,384 vertices and 16,384 polygons. Normals are hard, UVs planar per face. Presets: slate, graphite, steel, bronze, rubber, ceramic, oxide, teal, ice and signal. The last two emit light.
+- **extrude** requires face and positive distance. Optional inset fraction narrows the cap. **inset** uses a fraction in (0,0.98]. Cap keeps its ID. **bevel** clips a supported convex edge or [connected chain](FORGE-WORKFLOW.md), optionally sampling an inward arc; width is the positive plane offset, not a fillet radius. Reinspect indices after cuts. Twisted quads may split into triangles.
+- Each batch permits 1–128 operations. Limits per model: 256 parts, 768 evaluated shells, 65,536 vertices and 98,304 polygons; 16,384 vertices and 16,384 polygons per source part. Normals default to hard, UVs planar per face. Example presets: slate, graphite, steel, bronze, rubber, ceramic, oxide, teal, ice and signal. The last two emit light.
 - This is a hard-surface kit, not a general DCC. No booleans, welding between parts, rigging, sculpting, arbitrary GLB-to-document reconstruction, subdivision, texture painting or UV atlas. Validation rejects malformed loops, open edges, zero area, inconsistent winding and inverted total volume. It does **not** solve arbitrary self-intersections, overlap between shells or manufacturing tolerances. Pilot on a copy of a trusted scene.
 
 ## Reproduce the checks

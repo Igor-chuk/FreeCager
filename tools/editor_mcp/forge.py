@@ -16,6 +16,12 @@ Station = tuple[float, float, float, float, float]
 Finish = Name
 
 
+class SourceFace(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    part: Name
+    face: Index
+
+
 class FinishParameters(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     type: Literal["PBR", "Brushed", "Alloy", "Hide", "Knurl", "Enamel"] | None = None
@@ -181,6 +187,21 @@ class RenderLook(BaseModel):
 
 
 def register(server, call):
+    async def rendered(response):
+        # The editor's transport is synchronous; wait for its real post-draw
+        # event without delaying the UI thread or forcing a nested render.
+        for _ in range(50):
+            ticket = (response.structured_content or {}).get("pending_render")
+            if not ticket:
+                break
+            await asyncio.sleep(0.04)
+            response = await call("forge_capture", {"ticket": ticket})
+        else:
+            return t.CallToolResult(
+                content=[t.TextContent(type="text", text='{"error":"RENDER_TIMEOUT"}')], isError=True
+            )
+        return response
+
     @server.tool()
     async def forge_capabilities(operation: str = "") -> t.CallToolResult:
         """Read exact forge_edit per-op allowed/required fields, constraints, executable example batches, limits and transaction rules from installed Forge. Pass operation (e.g. rails or bevel), or omit for all. No open scene or edit permission required."""
@@ -193,9 +214,24 @@ def register(server, call):
         offset: Annotated[int, Field(ge=0)] = 0,
         limit: Annotated[int, Field(ge=1, le=128)] = 48,
         guard_only: bool = False,
+        measure: Annotated[
+            tuple[SourceFace, SourceFace] | None,
+            Field(
+                description="Compare two source faces in model-local space. Reports center distance, normal angle, signed gap along first normal and near-coplanar overlap warnings. No modifier copies."
+            ),
+        ] = None,
+        tolerance: Annotated[
+            float | None,
+            Field(
+                ge=0, le=1, description="Measure: max allowed gap in local units for overlap warning (default 0.0001)."
+            ),
+        ] = None,
     ) -> t.CallToolResult:
         """Read Forge models and live human selection, scene_id/version, bounds and counts. Pass part for paged vertices, faces, normals, centers, finishes, editable tube or rail controls and shading. Coordinates are model local; faces are CCW and indices start at zero. guard_only=true returns a lightweight model revision. Reuse guard returned by successful Forge calls or Forge history for the same model: model+scene_id+version for view, include source_id for edit/export/shot. Reinspect after a stale error."""
-        return await call("forge_inspect", locals())
+        args = locals().copy()
+        if measure is not None:
+            args["measure"] = [face.model_dump() for face in measure]
+        return await call("forge_inspect", args)
 
     @server.tool()
     async def forge_edit(
@@ -207,6 +243,12 @@ def register(server, call):
         dry_run: bool = True,
         confirm: bool = False,
         source_id: str = "",
+        preview: Annotated[
+            Literal["model", "part", "camera"] | None,
+            Field(
+                description="Dry-run PNG at 960×640. Fit model or isolate select_part, or keep the active model's exact camera. Does not change the live viewport."
+            ),
+        ] = None,
         select_part: Annotated[
             str,
             Field(
@@ -217,7 +259,7 @@ def register(server, call):
         """Atomically model in the active Node3D scene, one undo step. Shape is a union of fields: call forge_capabilities(operation) for the subset allowed per op. Specify create=true for a new direct child. Start dry; apply with dry_run=false AND confirm=true. Use current scene_id/version from forge_inspect; pass source_id for mesh identity. Operations: box/cylinder/loft/profile/lathe/tube/rails, shade, round, material, modifiers, transform (optionally one face/edge/vertex), extrude/inset (cap keeps face ID), bevel (reinspect indices), finish, duplicate, delete. Example: [{"op":"box","part":"Core","size":[2,1,1],"chamfer":0.2},{"op":"extrude","part":"Core","face":1,"distance":0.2,"inset":0.3}]. Never saves the scene."""
         args = locals().copy()
         args["operations"] = [op.model_dump(mode="json", by_alias=True, exclude_none=True) for op in operations]
-        return await call("forge_edit", args)
+        return await rendered(await call("forge_edit", args))
 
     @server.tool()
     async def forge_view(
@@ -250,19 +292,7 @@ def register(server, call):
     ) -> t.CallToolResult:
         """PNG + camera + guard. Width alone caps the visible Forge viewport (no upscale). Supply BOTH width and height for an exact independent render at that aspect, holding vertical framing; horizontal crop may differ. Use capture(view='editor') for overlays and UI."""
         response = await call("forge_capture", {"width": width, "height": height})
-        # The editor's transport is synchronous; wait for its real post-draw
-        # event without delaying the UI thread or forcing a nested render.
-        for _ in range(50):
-            ticket = (response.structured_content or {}).get("pending_render")
-            if not ticket:
-                break
-            await asyncio.sleep(0.04)
-            response = await call("forge_capture", {"ticket": ticket})
-        else:
-            return t.CallToolResult(
-                content=[t.TextContent(type="text", text='{"error":"RENDER_TIMEOUT"}')], isError=True
-            )
-        return response
+        return await rendered(response)
 
     @server.tool()
     async def forge_export(

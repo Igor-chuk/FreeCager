@@ -18,6 +18,11 @@ static func inspect_model(ui, root, a):
 	var id = a.get("model", "")
 	if not id:
 		id = ui.active
+	var pair = a.get("measure")
+	if pair != null and (a.get("guard_only", false) or not id):
+		return K.fail("Measuring needs a model and cannot be combined with guard_only.")
+	if a.get("tolerance") != null and pair == null:
+		return K.fail("Specify a pair of faces to measure.")
 	if a.get("guard_only", false):
 		if not id:
 			return {"models": D.list(root), "model": ""}
@@ -53,6 +58,13 @@ static func inspect_model(ui, root, a):
 	if r.has("error"):
 		return r
 	status["source_id"] = str(r.node.mesh.get_instance_id())
+	if pair != null:
+		var measurement = measure(
+			r.doc, pair, a.get("tolerance") if a.get("tolerance") != null else 0.0001
+		)
+		if measurement.has("error"):
+			return measurement
+		status["measurement"] = measurement
 	status.merge(K.summary(r.doc))
 	status["materials"] = r.doc.get("materials", {})
 	status["finishes"] = K.palette(r.doc).keys()
@@ -90,6 +102,84 @@ static func inspect_model(ui, root, a):
 		page["next_offset"] = start + limit
 	status["geometry"] = page
 	return status
+
+
+# Pairwise source-face diagnostic, not a whole-model collision solver.
+# Kernel polygons are convex. Use their actual edge axes, not matching
+# AABBs (which report even diagonal corners that don't overlap).
+static func overlaps(a, b, normal):
+	for polygon in [a, b]:
+		for i in polygon.size():
+			var axis = normal.cross(polygon[i] - polygon[i - 1]).normalized()
+			if axis.is_zero_approx():
+				continue
+			var low_a = INF
+			var high_a = -INF
+			var low_b = INF
+			var high_b = -INF
+			for v in a:
+				var d = axis.dot(v - a[0])
+				low_a = minf(low_a, d)
+				high_a = maxf(high_a, d)
+			for v in b:
+				var d = axis.dot(v - a[0])
+				low_b = minf(low_b, d)
+				high_b = maxf(high_b, d)
+			if minf(high_a, high_b) - maxf(low_a, low_b) <= 0.000001:
+				return false
+	return true
+
+
+static func measure(doc, pair, tolerance):
+	if not pair is Array or pair.size() != 2 or not K.number(tolerance, 0, 1.0):
+		return K.fail("Choose two source faces and tolerance 0..1 in local units.")
+	var normals = []
+	var polygons = []
+	var centers = []
+	for ref in pair:
+		if (
+			not ref is Dictionary
+			or not K.identifier(ref.get("part"))
+			or not doc.parts.has(ref.part)
+		):
+			return K.fail("Use two existing source part names.")
+		var p = doc.parts[ref.part]
+		if not K.index(ref.get("face"), p.f.size()):
+			return K.fail("Invalid source face. Reinspect the part after a topology edit.")
+		var f = p.f[int(ref.face)]
+		normals.append(K.normal(p, f))
+		centers.append(K.center(p, f))
+		polygons.append(f.map(func(id): return p.v[id]))
+	if pair[0].part == pair[1].part and pair[0].face == pair[1].face:
+		return K.fail("Select different source faces.")
+	var n = normals[0]
+	var angle = rad_to_deg(n.angle_to(normals[1]))
+	var parallel = minf(angle, 180.0 - angle) <= 0.1
+	var delta = centers[1] - centers[0]
+	var maximum = 0.0
+	for v in polygons[1]:
+		maximum = maxf(maximum, absf(n.dot(v - polygons[0][0])))
+	var overlap = overlaps(polygons[0], polygons[1], n) if parallel else null
+	var near = parallel and overlap and maximum <= tolerance
+	var warning = ""
+	if near:
+		warning = (
+			"Overlapping, co-facing surfaces: inspect for flicker."
+			if angle < 90
+			else "Opposed faces in contact or nearly coincident."
+		)
+	return {
+		"faces": pair,
+		"space": "local_source",
+		"center_distance": delta.length(),
+		"normal_angle": angle,
+		"signed_gap": n.dot(delta),
+		"max_abs_gap": maximum,
+		"projected_overlap": overlap,
+		"tolerance": tolerance,
+		"near_coplanar_overlap": near,
+		"warning": warning
+	}
 
 
 static func view_model(ui, root, a):
@@ -308,6 +398,16 @@ static func request(ui, op, root, a):
 	if op == "forge_export":
 		return Exporter.save(root, a.get("model"), a.get("path"))
 	if op == "forge_edit":
+		var preview = a.get("preview")
+		if preview != null:
+			if not a.get("dry_run", true) or not preview in ["model", "part", "camera"]:
+				return K.fail("preview is for dry runs only. Choose model, part or camera.")
+			if DisplayServer.get_name() == "headless":
+				return {
+					"error": "NO_DISPLAY", "hint": "Preview needs a graphical FreeCager editor."
+				}
+			if preview == "camera" and ui.active != a.get("model"):
+				return K.fail("For camera preview, frame this model first with forge_view.")
 		var tx = D.new()
 		var focus = a.get("select_part", "")
 		if focus == "@keep":
@@ -323,7 +423,12 @@ static func request(ui, op, root, a):
 			false,
 			focus
 		)
-		if result.has("error") or a.get("dry_run", true):
+		if result.has("error"):
+			return result
+		if a.get("dry_run", true):
+			if preview != null:
+				result["preview"] = preview
+				result["_draft"] = tx.draft
 			return result
 		result["transaction"] = tx
 		return result

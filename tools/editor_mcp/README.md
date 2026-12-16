@@ -4,7 +4,7 @@
 
 [Русский: установка и первый запуск](#быстрый-старт) · [Examples](#first-pass) · [Coverage and limits](#coverage) · [Tests](#verification)
 
-**3D modeling / Моделирование:** [CAGE Forge quick start, controls and typed MCP](FORGE.md). It is an optional native editor workspace. Install it separately with `python install.py --project /path/to/game --forge`. [Mistral example recipe](examples/mistral.json).
+**3D modeling / Моделирование:** [AI workflow: previews, curves, edge chains and camera](FORGE-WORKFLOW.md) · [CAGE Forge quick start, controls and typed MCP](FORGE.md). It is an optional native editor workspace. Install it separately with `python install.py --project /path/to/game --forge`. [Mistral example recipe](examples/mistral.json).
 
 ## Install
 

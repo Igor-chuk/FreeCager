@@ -227,6 +227,7 @@ func forge(op, root, a):
 			photo["guard"] = render.guard
 			photo["camera"] = render.camera
 			photo["offscreen"] = true
+			photo.merge(render.get("draft_info", {}))
 			return photo
 		if not ui.panel.is_visible_in_tree():
 			return C.error("NO_FRAME", "Switch to Forge first and wait for a rendered frame.")
@@ -267,6 +268,10 @@ func forge(op, root, a):
 	result["guard"] = revision
 	result["scene_id"] = revision.scene_id
 	result["version"] = revision.version
+	if result.has("_draft"):
+		var draft = result._draft
+		result.erase("_draft")
+		return ui.stage.begin_render(Vector2i(960, 640), revision, draft, result)
 	return result
 
 

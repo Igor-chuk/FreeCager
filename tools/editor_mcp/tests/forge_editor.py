@@ -192,6 +192,21 @@ async def exercise(session, project, phase):
         assert dry["dry_run"] and dry["guard"]["version"] == state["version"], name
         assert "source_id" not in dry["guard"]
     assert (await invoke("forge_inspect", guard_only=True))["models"] == []
+    preview = await invoke(
+        "forge_edit",
+        model="Probe",
+        scene_id=state["scene_id"],
+        version=state["version"],
+        create=True,
+        operations=capabilities["operations"]["bevel"]["example_operations"],
+        preview="model",
+        shot="00-draft",
+    )
+    assert preview["dry_run"] and preview["preview"] == "model" and preview["bevels"][0]["edges"] == 2
+    assert (out / "00-draft.png").stat().st_size > 5000
+    untouched = await invoke("forge_inspect")
+    assert untouched["models"] == [] and untouched["guard"] == state["guard"]
+    assert untouched["workspace_visible"] == state["workspace_visible"]
     desktop = None
     if opts.isolated_x11:
         desktop = Desktop()
@@ -581,6 +596,45 @@ async def exercise(session, project, phase):
         dry_run=False,
         confirm=True,
     )
+    # Compare overlapping faces, then move one by seven millimeters.
+    faces = [{"part": "Panel", "face": 1}, {"part": "Trim", "face": 1}]
+    await invoke("forge_inspect", measure=faces, fail="FORGE_INVALID")
+    duplicate = await invoke(
+        "forge_edit",
+        **source["guard"],
+        operations=[{"op": "duplicate", "part": "Panel", "as": "Trim"}],
+        dry_run=False,
+        confirm=True,
+    )
+    near = await invoke("forge_inspect", measure=faces)
+    assert near["measurement"]["near_coplanar_overlap"] and near["measurement"]["warning"]
+    moved = await invoke(
+        "forge_edit",
+        **duplicate["guard"],
+        operations=[{"op": "transform", "part": "Trim", "delta": [0, 0, 0.007]}],
+        dry_run=False,
+        confirm=True,
+    )
+    clear = await invoke("forge_inspect", measure=faces)
+    assert abs(clear["measurement"]["signed_gap"] - 0.007) < 1e-5 and not clear["measurement"]["warning"]
+    assert (await invoke("forge_inspect", measure=faces, tolerance=0.01))["measurement"]["warning"]
+    await invoke(
+        "forge_edit",
+        **moved["guard"],
+        operations=[{"op": "transform", "part": "Trim", "delta": [4, 0, -0.007]}],
+        dry_run=False,
+        confirm=True,
+    )
+    far = await invoke("forge_inspect", measure=faces)
+    assert not far["measurement"]["projected_overlap"] and not far["measurement"]["warning"]
+    for _ in range(3):
+        restored = await invoke("history", action="undo")
+    # MCP reversal itself appends an editor action: the mesh is back,
+    # but a previous version must still fail rather than be silently reused.
+    assert restored["guard"]["source_id"] == source["guard"]["source_id"]
+    assert restored["guard"]["version"] != source["guard"]["version"]
+    await invoke("forge_edit", **source["guard"], operations=[{"op": "box", "part": "Bad"}], fail="STALE_VERSION")
+    source["guard"] = restored["guard"]
     single = {"op": "bevel", "part": "Panel", "edge": [11, 12], "width": 0.012, "segments": 3}
     trial = await invoke("forge_edit", **source["guard"], operations=[single])
     assert trial["bevels"][0]["segments"] == 3 and trial["triangles"] > source["triangles"]
@@ -605,7 +659,17 @@ async def exercise(session, project, phase):
     await invoke("forge_edit", **trial["guard"], operations=[{**bevel, "width": 0.3}], fail="FORGE_INVALID")
     clamped = await invoke("forge_edit", **trial["guard"], operations=[{**bevel, "width": 0.3, "clamp": True}])
     assert clamped["bevels"][0]["clamped"] and clamped["bevels"][0]["width"] < 0.3
-    dry = await invoke("forge_edit", **clamped["guard"], operations=[bevel])
+    await invoke(
+        "forge_edit",
+        **clamped["guard"],
+        operations=[bevel],
+        preview="part",
+        dry_run=False,
+        confirm=True,
+        fail="FORGE_INVALID",
+    )
+    dry = await invoke("forge_edit", **clamped["guard"], operations=[bevel], preview="part", shot="07-fillet-draft")
+    assert dry["guard"] == source["guard"] and dry["preview"] == "part"
     assert dry["bevels"][0]["edges"] == 2 and not dry["bevels"][0]["clamped"]
     complete = await invoke("forge_edit", **dry["guard"], operations=[bevel], dry_run=False, confirm=True)
     assert dry["triangles"] == complete["triangles"] and complete["max"] == source["max"]
@@ -627,6 +691,15 @@ async def exercise(session, project, phase):
         guides=False,
     )
     await invoke("forge_capture", width=1280, height=800, shot="07-fillet")
+    alt = await invoke(
+        "forge_edit",
+        **panel["guard"],
+        operations=[{"op": "finish", "part": "Panel", "finish": "oxide"}],
+        preview="camera",
+        shot="07-camera",
+    )
+    assert alt["guard"] == panel["guard"] and alt["preview"] == "camera"
+    assert (await invoke("forge_inspect", part="Panel"))["geometry"] == panel["geometry"]
     exported = await invoke("forge_export", **panel["guard"], path="res://lantern.glb", confirm=True)
     assert exported["round_trip"] and exported["triangles"] == complete["triangles"]
     await invoke("scene", action="save", confirm=True)

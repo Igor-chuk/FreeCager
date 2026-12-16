@@ -219,7 +219,7 @@ func camera_state():
 
 # Freeze an independent copy of the Forge camera/mesh/lights. Do not
 # draw synchronously from the editor tick or change the real viewport.
-func begin_render(resolution, revision):
+func begin_render(resolution, revision, draft = {}, info = {}):
 	if not pending.is_empty():
 		return {"error": "RENDER_BUSY", "hint": "A Forge snapshot is in progress."}
 	var output = SubViewport.new()
@@ -228,16 +228,65 @@ func begin_render(resolution, revision):
 	output.own_world_3d = true
 	output.render_target_update_mode = SubViewport.UPDATE_ONCE
 	viewport.add_child(output)
-	for node in [display, grid, look.plane] + look.lamps:
-		output.add_child(node.duplicate(0))
 	var lens = camera.duplicate(0)
+	var report = camera_state()
+	if draft.is_empty():
+		for node in [display, grid, look.plane] + look.lamps:
+			output.add_child(node.duplicate(0))
+	else:
+		_install_draft(output, lens, report, draft, info)
 	output.add_child(lens)
 	lens.current = true
 	var ticket = Crypto.new().generate_random_bytes(16).hex_encode()
-	pending = {"ticket": ticket, "output": output, "guard": revision, "camera": camera_state()}
+	pending = {
+		"ticket": ticket, "output": output, "guard": revision, "camera": report, "draft_info": info
+	}
 	RenderingServer.frame_post_draw.connect(_rendered.bind(ticket), CONNECT_ONE_SHOT)
 	get_tree().create_timer(12.0).timeout.connect(_expire_render.bind(ticket), CONNECT_ONE_SHOT)
 	return {"pending_render": ticket}
+
+
+# Render a proposed edit without selecting its model, changing the studio
+# camera/lighting, or committing to the mesh and undo history.
+func _install_draft(output, lens, report, draft, info):
+	var local = draft
+	if info.preview == "part":
+		local = K.empty()
+		local["materials"] = draft.get("materials", {})
+		local.parts[info.part] = draft.parts[info.part]
+	var prop = MeshInstance3D.new()
+	prop.mesh = K.bake(local, false)
+	output.add_child(prop)
+	var bounds = prop.mesh.get_aabb()
+	var rig = Look.new()
+	rig.create(output)
+	rig.configure(look.settings)
+	rig.fit(bounds)
+	lens.environment = rig.environment
+	report.viewport = [output.size.x, output.size.y]
+	if info.preview == "camera":
+		return
+	var focus = bounds.get_center()
+	var axes = lens.transform.basis
+	var aspect = float(output.size.x) / output.size.y
+	var tangent = tan(deg_to_rad(lens.fov) * 0.5)
+	var scale = 0.01
+	for item in K.evaluate(local).shells:
+		for v in item.shell.v:
+			var q = (v - focus) * axes
+			var projected = maxf(absf(q.x) / aspect, absf(q.y)) * 1.16
+			scale = maxf(scale, 2.0 * (projected + (q.z * tangent if perspective else 0.0)))
+	var distance = (
+		scale / (2.0 * tangent) if perspective else maxf(scale * 2.0, bounds.size.length() * 2.0)
+	)
+	var eye = focus + axes.z * distance
+	lens.transform = Transform3D(axes, eye)
+	lens.size = scale
+	lens.near = maxf(0.0001, scale / 1000)
+	lens.far = maxf(distance + bounds.size.length() * 8.0, scale * 10)
+	report.eye = K.xyz(eye)
+	report.target = K.xyz(focus)
+	report.frame_size = scale
 
 
 func _expire_render(ticket):

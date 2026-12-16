@@ -7,6 +7,7 @@ var root: Node3D
 var node: MeshInstance3D
 var before: ArrayMesh
 var after: ArrayMesh
+var draft = {}
 var is_creation = false
 var initial_name: String
 
@@ -118,7 +119,9 @@ func prepare(scene, path, create, ops, dry, is_recipe = false, focus = ""):
 	if not plan.get("bevels", []).is_empty():
 		info["bevels"] = plan.bevels
 	info.merge({"model": path, "part": plan.part, "dry_run": dry, "operations": ops.size()})
-	if not dry:
+	if dry:
+		draft = plan.doc
+	else:
 		after = K.bake(plan.doc)
 		after.resource_name = path
 		if create:
