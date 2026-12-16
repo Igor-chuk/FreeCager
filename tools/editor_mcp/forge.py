@@ -17,7 +17,7 @@ Finish = Name
 
 class FinishParameters(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    type: Literal["PBR", "Brushed", "Alloy", "Hide", "Knurl"] | None = None
+    type: Literal["PBR", "Brushed", "Alloy", "Hide", "Knurl", "Enamel"] | None = None
     color: str | None = Field(None, pattern=r"^#?[a-fA-F0-9]{6}$")
     metallic: float | None = Field(None, ge=0, le=1)
     roughness: float | None = Field(None, ge=0, le=1)
@@ -38,6 +38,14 @@ class Modifier(BaseModel):
     offset: XYZ | None = None
 
 
+class CrossSection(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    x: float = Field(ge=-10000, le=10000)
+    yz: list[tuple[float, float]] = Field(
+        min_length=3, max_length=32, description="Convex CCW local YZ corners in corresponding order."
+    )
+
+
 class Shape(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     op: Literal[
@@ -48,6 +56,7 @@ class Shape(BaseModel):
         "lathe",
         "round",
         "tube",
+        "rails",
         "shade",
         "transform",
         "extrude",
@@ -85,6 +94,12 @@ class Shape(BaseModel):
     uv_scale: float | None = Field(None, ge=0.01, le=100, description="shade: multiply UV tiling on this part.")
     segments: int | None = Field(
         None, ge=1, le=8, description="round: number of real quarter-ellipse strips along the cap edge."
+    )
+    sections: list[CrossSection] | None = Field(
+        None, min_length=2, max_length=64, description="rails: ordered along +X, same corner count at all sections."
+    )
+    strips: list[Finish] | None = Field(
+        None, max_length=32, description="rails: one finish per section edge running the full loft length."
     )
     size: XYZ | None = Field(None, description="Box dimensions, default unit cube.")
     at: XYZ | None = Field(None, description="Translate new shell after rotating about local origin.")
@@ -138,7 +153,7 @@ class Shape(BaseModel):
 class RenderLook(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     mode: Literal["Model", "Render"] | None = None
-    lighting: Literal["Neutral", "Warm", "Overcast"] | None = None
+    lighting: Literal["Neutral", "Warm", "Overcast", "Softbox"] | None = None
     shadows: bool | None = None
     ground: bool | None = None
     effects: bool | None = None
@@ -169,7 +184,7 @@ def register(server, call):
         confirm: bool = False,
         source_id: str = "",
     ) -> t.CallToolResult:
-        """Atomically model in the active Node3D scene, one undo step. Specify create=true for a new direct child. Start dry; apply with dry_run=false AND confirm=true. Use current scene_id/version from forge_inspect; pass source_id for mesh identity. Operations: box/cylinder/loft/profile/lathe/tube, shade, round, material, modifiers, transform (optionally one face/edge/vertex), extrude/inset (cap keeps face ID), bevel (reinspect indices), finish, duplicate, delete. Example: [{"op":"box","part":"Core","size":[2,1,1],"chamfer":0.2},{"op":"extrude","part":"Core","face":1,"distance":0.2,"inset":0.3}]. Never saves the scene."""
+        """Atomically model in the active Node3D scene, one undo step. Specify create=true for a new direct child. Start dry; apply with dry_run=false AND confirm=true. Use current scene_id/version from forge_inspect; pass source_id for mesh identity. Operations: box/cylinder/loft/profile/lathe/tube/rails, shade, round, material, modifiers, transform (optionally one face/edge/vertex), extrude/inset (cap keeps face ID), bevel (reinspect indices), finish, duplicate, delete. Example: [{"op":"box","part":"Core","size":[2,1,1],"chamfer":0.2},{"op":"extrude","part":"Core","face":1,"distance":0.2,"inset":0.3}]. Never saves the scene."""
         args = locals().copy()
         args["operations"] = [op.model_dump(mode="json", by_alias=True, exclude_none=True) for op in operations]
         return await call("forge_edit", args)

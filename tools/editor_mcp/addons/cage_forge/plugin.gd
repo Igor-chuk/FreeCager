@@ -348,8 +348,10 @@ func build():
 	menu.text = "Add shape ▾"
 	bar.add_child(menu)
 	menu.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var kinds = ["cylinder", "loft", "profile", "lathe", "tube"]
-	for text in ["Cylinder", "Section loft", "Side profile", "Recessed lathe", "Tube path"]:
+	var kinds = ["cylinder", "loft", "profile", "lathe", "tube", "rails"]
+	for text in [
+		"Cylinder", "Section loft", "Side profile", "Recessed lathe", "Tube path", "Rail loft"
+	]:
 		menu.get_popup().add_item(text)
 	menu.get_popup().id_pressed.connect(func(i): primitive(kinds[i]))
 	label = title(tools_bar, "NO SELECTION")
@@ -1088,6 +1090,27 @@ func primitive(kind, new_model = false):
 	var name_ = next_id("Model", model_names()) if make else active
 	var defs = {
 		"box": {"size": [1, 1, 1]},
+		"rails":
+		{
+			"sections":
+			[
+				{
+					"x": -0.65,
+					"yz": [[.05, .14], [0, .25], [-.12, .15], [-.12, -.15], [0, -.25], [.05, -.14]]
+				},
+				{
+					"x": 0.0,
+					"yz":
+					[[.26, .20], [.01, .37], [-.28, .19], [-.28, -.19], [.01, -.37], [.26, -.20]]
+				},
+				{
+					"x": 0.65,
+					"yz":
+					[[.12, .15], [-.02, .27], [-.25, .13], [-.25, -.13], [-.02, -.27], [.12, -.15]]
+				}
+			],
+			"strips": ["panel", "carbon", "slate", "carbon", "panel", "gunmetal"]
+		},
 		"tube":
 		{
 			"path":
@@ -1125,7 +1148,8 @@ func primitive(kind, new_model = false):
 			"loft": "Hull",
 			"profile": "Plate",
 			"lathe": "Shell",
-			"tube": "Tube"
+			"tube": "Tube",
+			"rails": "RailLoft"
 		}[kind],
 		{} if make else stage.doc.parts
 	)

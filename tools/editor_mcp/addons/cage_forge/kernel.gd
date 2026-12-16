@@ -35,7 +35,7 @@ const FINISH = {
 	"ice": ["b7f4ff", 0.0, 0.2, 2.4],
 	"signal": ["ff3f2a", 0.0, 0.2, 2.2],
 }
-const CREATE = ["box", "cylinder", "loft", "profile", "lathe", "tube"]
+const CREATE = ["box", "cylinder", "loft", "profile", "lathe", "tube", "rails"]
 const BASE = ["op", "part"]
 const OPTIONS = {
 	"box": ["size", "at", "rotate", "finish", "chamfer"],
@@ -43,6 +43,7 @@ const OPTIONS = {
 	"loft": ["rings", "sides", "chamfer", "at", "rotate", "finish"],
 	"profile": ["outline", "depth", "sweep", "at", "rotate", "finish"],
 	"lathe": ["radial", "sides", "bands", "at", "rotate", "finish"],
+	"rails": ["sections", "strips", "at", "rotate", "finish"],
 	"tube": ["path", "steps", "sides", "finish", "replace"],
 	"round": ["face", "width", "segments", "distance", "finish"],
 	"shade": ["angle", "weighted", "split_material", "uv_scale"],
@@ -391,7 +392,51 @@ static func lathe(p, a, mat, custom):
 	return ""
 
 
+static func rail_loft(p, a, mat, custom):
+	# A station is [X, [Y,Z]... ] geometrically, kept as [x+outline]
+	# records for typed clients. The same ordered corners run like rails
+	# through all sections. Side strips may twist and will be triangulated.
+	var sections = a.get("sections")
+	if not sections is Array or sections.size() < 2 or sections.size() > 64:
+		return "Rail loft needs 2–64 sections along X."
+	var count = 0
+	var last = -INF
+	for r in sections:
+		if not r is Dictionary or r.size() != 2 or not number(r.get("x")) or r.x <= last + EPS:
+			return "Rail loft: order stations by increasing X."
+		var points = outline_points(r.get("yz"), 3, 32)
+		if not points or (count and points.size() != count):
+			return "Rail loft: give every station the same 3–32 YZ pairs."
+		count = points.size()
+		last = r.x
+		for i in count:
+			# Require every other corner strictly inside each half-plane,
+			# not just consecutive triplets; star-shaped caps are invalid.
+			var edge = points[i] - points[i - 1]
+			for j in count:
+				if (
+					j != i
+					and j != (i + count - 1) % count
+					and edge.cross(points[j] - points[i]) <= 0.000000001
+				):
+					return "Rail loft cross-sections must be strictly convex and CCW in YZ."
+			p.v.append(Vector3(r.x, points[i].x, points[i].y))
+	var strips = a.get("strips", [])
+	if not strips is Array or (not strips.is_empty() and strips.size() != count):
+		return "Use one finish per longitudinal strip."
+	for key in strips:
+		if not key is String or (not FINISH.has(key) and not custom.has(key)):
+			return "Unknown strip finish."
+	connect_rings(p, count, mat)
+	if strips:
+		for i in range(2, p.f.size()):
+			p.m[i] = strips[(i - 2) % count]
+	return ""
+
+
 static func build(p, a, mat, custom):
+	if a.op == "rails":
+		return rail_loft(p, a, mat, custom)
 	if a.op == "tube":
 		var err = Finish.path_vertices(p, a)
 		if err:

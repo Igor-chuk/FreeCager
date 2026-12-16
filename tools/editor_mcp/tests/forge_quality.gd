@@ -7,6 +7,19 @@ const E = preload("res://addons/cage_forge/exporter.gd")
 
 
 func _init():
+	var start = {"x": 0, "yz": [[1, 0.2], [0.2, 0.6], [-1, 0.3], [-1, -0.5], [1, -0.2]]}
+	var end = {"x": 1, "yz": [[1, 0.4], [0.6, 0.6], [-0.8, 0.1], [-1, -0.5], [0.8, -0.6]]}
+	var rails = {
+		"op": "rails",
+		"part": "Crown",
+		"sections": [start, end],
+		"strips": ["teal", "slate", "steel", "panel", "panel"]
+	}
+	var built = K.plan(K.empty(), [rails])
+	assert(built.has("doc") and K.valid(built.doc))
+	assert(built.doc.parts.Crown.m[2] == "teal" and built.doc.parts.Crown.m[3] == "slate")
+	rails.sections[1].yz.reverse()
+	assert(K.plan(K.empty(), [rails]).has("error"))
 	var arc = {"kind": "Polar", "axis": "x", "origin": [0, 0, 0], "count": 10}
 	var tube = {
 		"op": "tube",

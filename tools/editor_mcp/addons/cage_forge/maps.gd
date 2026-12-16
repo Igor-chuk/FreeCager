@@ -2,7 +2,7 @@
 extends RefCounted
 ## Portable finish library. These are small tileable embedded PBR maps,
 ## not screen-space noise. Reimport needs neither a script nor this add-on.
-const TYPES = ["Alloy", "Hide", "Knurl"]
+const TYPES = ["Alloy", "Hide", "Knurl", "Enamel"]
 const SIZE = 128
 static var _library = {}
 
@@ -64,6 +64,16 @@ static func generate(kind):
 					var pebble = smoothstep(0, 0.44, second - closest)
 					value = 0.50 * pebble + 0.23 * speck + 0.27 * value_noise(x, y, 8)
 					h.append(pebble + 0.32 * speck)
+				"Enamel":
+					var cloud = (
+						value_noise(x, y, 16) * 0.43
+						+ value_noise(x, y, 8) * 0.24
+						+ value_noise(x, y, 4) * 0.33
+					)
+					var scratch = maxf(0.0, noise(32, 0, (x + 7 * y) % SIZE) - 0.965) * 7.0
+					wear = maxf(0.0, cloud - .64) * .47
+					value = .36 + .42 * cloud + .19 * speck - scratch * cloud
+					h.append(.26 * speck + .10 * cloud + scratch * cloud)
 				"Knurl":
 					var stripe = minf(
 						absf(sin((x + y) * PI / 16.0)), absf(sin((x - y) * PI / 16.0))

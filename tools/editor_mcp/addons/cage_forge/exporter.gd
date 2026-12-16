@@ -32,6 +32,7 @@ static func path_valid(path, extension = "glb"):
 static func check_round_trip(bytes, expected, tris):
 	var reader = GLTFDocument.new()
 	var state = GLTFState.new()
+	state.handle_binary_image_mode = GLTFState.HANDLE_BINARY_IMAGE_MODE_EMBED_AS_UNCOMPRESSED
 	if (
 		reader.append_from_buffer(
 			bytes, "", state, GLTFDocument.IMPORT_FLAG_FORCE_DISABLE_MESH_COMPRESSION

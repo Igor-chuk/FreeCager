@@ -385,7 +385,7 @@ async def exercise(session, project, phase):
         **context,
         settings={
             "mode": "Render",
-            "lighting": "Warm",
+            "lighting": "Softbox" if opts.recipe and label == "Cinder" else "Warm",
             "shadows": True,
             "ground": True,
             "effects": True,
@@ -407,6 +407,8 @@ async def exercise(session, project, phase):
     assert r["runtime_trace_requested"] == mode["runtime_trace_available"], r
     b = (project / "RenderShot.tscn").read_bytes()
     assert b"Camera3D" in b and b"DirectionalLight3D" in b and b"_cage_forge_v1" not in b
+    if opts.recipe and label == "Cinder":
+        assert b"PanoramaSkyMaterial" in b and b"ImageTexture" in b and b"ShaderMaterial" not in b
     if opts.recipe and label == "Vanta":
         assert b'[sub_resource type="ShaderMaterial"' in b and b"shader_parameter/grain" in b
 

@@ -12,7 +12,9 @@ const DEFAULT = {
 	"light_yaw": -34.0,
 	"key": 1.07,
 }
-const PRESETS = ["Neutral", "Warm", "Overcast"]
+const PRESETS = ["Neutral", "Warm", "Overcast", "Softbox"]
+var default_sky: Sky
+var studio_sky: Sky
 var settings := DEFAULT.duplicate()
 var lamps: Array[DirectionalLight3D] = []
 var environment: Environment
@@ -29,6 +31,7 @@ func create(parent):
 	mat.ground_bottom_color = Color("2f3238")
 	mat.ground_horizon_color = Color("8b8c8e")
 	sky.sky_material = mat
+	default_sky = sky
 	environment.sky = sky
 	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 	environment.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
@@ -67,6 +70,45 @@ static func method():
 	return RenderingServer.get_current_rendering_method()
 
 
+# A local floating-point studio panorama for real rough reflections, including
+# Compatibility renderers. No textures are downloaded. The generated Sky is
+# a plain resource; saved shots have no plug-in or script dependency.
+func softbox():
+	if studio_sky:
+		return studio_sky
+	var image = Image.create(384, 192, false, Image.FORMAT_RGBF)
+	for y in 192:
+		var lat = (0.5 - (y + .5) / 192.0) * PI
+		for x in 384:
+			var az = (x + .5) / 384.0 * TAU
+			var dir = Vector3(sin(az) * cos(lat), sin(lat), cos(az) * cos(lat))
+			var amount = 0.038 + 0.125 * maxf(0.0, dir.y)
+			var col = Color(1.0, 0.98, 0.94) * amount
+			var key = (
+				smoothstep(0.02, 0.18, dir.z)
+				* smoothstep(.44, .55, dir.y)
+				* (1.0 - smoothstep(.71, .81, dir.y))
+			)
+			var rim = (
+				smoothstep(0.18, 0.3, -dir.z)
+				* smoothstep(.10, .18, dir.y)
+				* (1.0 - smoothstep(.27, .34, dir.y))
+			)
+			var edge = smoothstep(.80, .89, dir.x) * (1.0 - smoothstep(.086, .126, absf(dir.z)))
+			col += (
+				key * Color(1.77, 1.66, 1.50)
+				+ rim * Color(1.06, 1.28, 1.64)
+				+ edge * Color(1.3, 1.42, 1.54)
+			)
+			image.set_pixel(x, y, Color(col.r, col.g, col.b))
+	image.generate_mipmaps()
+	var panorama = PanoramaSkyMaterial.new()
+	panorama.panorama = ImageTexture.create_from_image(image)
+	studio_sky = Sky.new()
+	studio_sky.sky_material = panorama
+	return studio_sky
+
+
 func apply():
 	var ready = settings.mode == "Render"
 	var neutral = settings.lighting == "Neutral"
@@ -93,6 +135,20 @@ func apply():
 	lamps[2].rotation_degrees = Vector3(16.0, 37.0, 0.0)
 	lamps[2].light_color = Color("dedfdf")
 	lamps[2].light_energy = 0.33 * exposure if ready else 0.38
+	var soft = ready and settings.lighting == "Softbox"
+	environment.sky = softbox() if soft else default_sky
+	plane.mesh.material.albedo_color = Color("c4c6ca") if soft else Color("454850")
+	if soft:
+		environment.background_color = Color("eaeaea")
+		environment.ambient_light_color = Color("ebecf1")
+		environment.ambient_light_energy = 0.27 * exposure
+		lamps[0].rotation_degrees = Vector3(-53, settings.light_yaw, 0)
+		lamps[0].light_color = Color("fff3e5")
+		lamps[0].light_energy = 0.85 * settings.key * exposure
+		lamps[1].rotation_degrees = Vector3(-30, 132.0, 0)
+		lamps[1].light_color = Color("cddcf8")
+		lamps[1].light_energy = .74 * exposure
+		lamps[2].light_energy = .13 * exposure
 	plane.visible = ready and settings.ground
 
 
