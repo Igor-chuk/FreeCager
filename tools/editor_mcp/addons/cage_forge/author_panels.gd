@@ -30,6 +30,8 @@ func reset(which, doc, part, face = -1):
 		_shade()
 	elif which == "Path":
 		_path()
+	elif which == "Rails":
+		_rails()
 	elif which == "Round":
 		_round()
 	else:
@@ -450,3 +452,101 @@ func _delete_point(i):
 	var points = _read_path()
 	points.remove_at(i)
 	_path_rows(points)
+
+
+func _rails():
+	label("RAIL LOFT  /  " + state.part)
+	label("Edit local stations. A finish follows the edge to the next corner at all stations.")
+	var source = state.doc.parts[state.part].rails
+	state["stations"] = source.sections.duplicate(true)
+	state["strips"] = source.strips.duplicate()
+	state["finishes"] = K.palette(state.doc).keys()
+	state["index"] = 0
+	var nav = line()
+	state["prev"] = button("‹ Back", _rail_move.bind(-1), nav)
+	state["counter"] = label("", nav)
+	state["counter"].custom_minimum_size.x = 115
+	state["next"] = button("Next ›", _rail_move.bind(1), nav)
+	state["add"] = button("+ Midpoint", _rail_move.bind(2), nav)
+	state["remove"] = button("Remove", _rail_move.bind(-2), nav)
+	label(" X", nav)
+	state["x"] = spin(-10000, 10000, 0.00001, state.stations[0].x, nav)
+	var scroll = ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(740, 232)
+	body.add_child(scroll)
+	state["grid"] = GridContainer.new()
+	state.grid.columns = 4
+	scroll.add_child(state.grid)
+	for title_ in ["Corner", "Y", "Z", "Finish to next corner"]:
+		label(title_, state.grid)
+	for j in state.strips.size():
+		label(str(j + 1), state.grid)
+		var a = spin(-10000, 10000, 0.00001, 0.0, state.grid)
+		var b = spin(-10000, 10000, 0.00001, 0.0, state.grid)
+		var finish = menu(state.finishes, state.finishes.find(state.strips[j]), state.grid)
+		finish.fit_to_longest_item = false
+		finish.custom_minimum_size.x = 280
+		finish.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		rows.append([a, b, finish])
+	_show_station()
+	button("Apply rail loft", _commit_rails)
+	button("Cancel", hide)
+
+
+func _read_station():
+	var item = state.stations[state.index]
+	item.x = read_number(state.x)
+	for j in rows.size():
+		var row = rows[j]
+		item.yz[j] = [read_number(row[0]), read_number(row[1])]
+		state.strips[j] = state.finishes[row[2].selected]
+
+
+func _show_station():
+	var i = state.index
+	var total = state.stations.size()
+	var item = state.stations[i]
+	state.counter.text = "Station %d / %d" % [i + 1, total]
+	state.prev.disabled = i == 0
+	state.next.disabled = i == total - 1
+	state.add.disabled = i == total - 1 or total >= 64
+	state.remove.disabled = total <= 2
+	set_original(state.x, item.x)
+	for j in rows.size():
+		set_original(rows[j][0], item.yz[j][0])
+		set_original(rows[j][1], item.yz[j][1])
+
+
+func _rail_move(action):
+	_read_station()
+	var i = state.index
+	var list = state.stations
+	if action == 2:
+		var mid = list[i].duplicate(true)
+		mid.x = (mid.x + list[i + 1].x) * 0.5
+		for j in mid.yz.size():
+			for k in 2:
+				mid.yz[j][k] = (mid.yz[j][k] + list[i + 1].yz[j][k]) * 0.5
+		list.insert(i + 1, mid)
+		state.index += 1
+	elif action == -2:
+		list.remove_at(i)
+		state.index = mini(i, list.size() - 1)
+	else:
+		state.index += action
+	_show_station()
+
+
+func _commit_rails():
+	_read_station()
+	apply_ops.emit(
+		[
+			{
+				"op": "rails",
+				"replace": true,
+				"part": state.part,
+				"sections": state.stations,
+				"strips": state.strips
+			}
+		]
+	)

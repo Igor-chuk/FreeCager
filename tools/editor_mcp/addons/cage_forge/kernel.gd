@@ -43,7 +43,7 @@ const OPTIONS = {
 	"loft": ["rings", "sides", "chamfer", "at", "rotate", "finish"],
 	"profile": ["outline", "depth", "sweep", "at", "rotate", "finish"],
 	"lathe": ["radial", "sides", "bands", "at", "rotate", "finish"],
-	"rails": ["sections", "strips", "at", "rotate", "finish"],
+	"rails": ["sections", "strips", "at", "rotate", "finish", "replace"],
 	"tube": ["path", "steps", "sides", "finish", "replace"],
 	"round": ["face", "width", "segments", "distance", "finish"],
 	"shade": ["angle", "weighted", "split_material", "uv_scale"],
@@ -257,6 +257,20 @@ static func valid(doc):
 		var p = doc.parts[id]
 		if not identifier(id) or not verify(p, custom).is_empty():
 			return false
+		if p.has("rails"):
+			var spec = p.rails
+			var copy = {"v": [], "f": [], "m": []}
+			if (
+				not spec is Dictionary
+				or spec.size() != 4
+				or not vector(spec.get("at"))
+				or not vector(spec.get("rotate"))
+				or not spec.get("strips") is Array
+				or spec.strips.is_empty()
+				or rail_loft(copy, spec, p.m[0], custom) != ""
+				or copy.v.size() != p.v.size()
+			):
+				return false
 		nv += p.v.size()
 		nf += p.f.size()
 		if nv > TOTAL_VERTICES or nf > TOTAL_FACES:
@@ -427,6 +441,15 @@ static func rail_loft(p, a, mat, custom):
 	for key in strips:
 		if not key is String or (not FINISH.has(key) and not custom.has(key)):
 			return "Unknown strip finish."
+	p["rails"] = {
+		"sections": sections.duplicate(true),
+		"at": a.get("at", [0, 0, 0]),
+		"rotate": a.get("rotate", [0, 0, 0]),
+		"strips": strips.duplicate() if strips else Array(),
+	}
+	if not p.rails.strips:
+		p.rails.strips.resize(count)
+		p.rails.strips.fill(mat)
 	connect_rings(p, count, mat)
 	if strips:
 		for i in range(2, p.f.size()):
@@ -643,8 +666,13 @@ static func step(doc, a):
 		var replace = a.get("replace", false)
 		if not replace is bool:
 			return "Replace must be true or false."
-		if replace and (not parts.has(id) or not parts[id].has("tube")):
-			return "Only an unmodified tube path can be replaced."
+		if replace and (not parts.has(id) or not parts[id].has(a.op)):
+			return "Only an attached path or rail loft of the same kind can be rebuilt."
+		if replace and a.op == "rails":
+			if not a.has("sections"):
+				return "Replace requires the complete rail sections."
+			a = a.duplicate()
+			a.merge(parts[id].rails)
 		if parts.has(id) and not replace:
 			return "Part '%s' already exists." % id
 		var new = {"v": [], "f": [], "m": []}
@@ -656,8 +684,9 @@ static func step(doc, a):
 		if err:
 			return err
 		if replace:
-			new["mods"] = parts[id].get("mods", []).duplicate(true)
-			new["shading"] = parts[id].get("shading", Finish.SHADING).duplicate()
+			for key in ["mods", "shading"]:
+				if parts[id].has(key):
+					new[key] = parts[id][key].duplicate(true)
 		parts[id] = new
 	elif not parts.has(id):
 		return "Unknown part '%s'." % id
@@ -742,6 +771,9 @@ static func step(doc, a):
 		# later must never silently discard geometry or painted face slots.
 		if a.op not in ["modifiers", "shade"] and not (a.op == "finish" and not a.has("face")):
 			p.erase("tube")
+			p.erase("rails")
+		elif a.op == "finish" and p.has("rails"):
+			p.rails.strips.fill(mat)
 	if err:
 		return err
 	split_warped(parts[id])

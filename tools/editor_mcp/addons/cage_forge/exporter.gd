@@ -26,6 +26,8 @@ static func path_valid(path, extension = "glb"):
 		not FileAccess.file_exists(path)
 		and not DirAccess.dir_exists_absolute(path)
 		and not FileAccess.file_exists(path + ".import")
+		and not DirAccess.dir_exists_absolute(path + ".import")
+		and not DirAccess.open(path.get_base_dir()).is_link(path.get_file() + ".import")
 	)
 
 
@@ -70,6 +72,20 @@ static func check_round_trip(bytes, expected, tris):
 				):
 					good = false
 					break
+				var source_finish = expected.surface_get_material(i)
+				if source_finish is StandardMaterial3D and source_finish.normal_enabled:
+					var decoded = mesh.surface_get_material(i)
+					if (
+						not decoded is StandardMaterial3D
+						or not decoded.normal_enabled
+						or not decoded.normal_texture
+						or not decoded.albedo_texture
+						or not decoded.roughness_texture
+						or not a[Mesh.ARRAY_TANGENT]
+						or a[Mesh.ARRAY_TANGENT].size() != v.size() * 4
+					):
+						good = false
+						break
 				# Independent of vertex splitting/deduplication in glTF.
 				# Compare the actual per-corner values, not the old flat-normal
 				# assumption. Creased fans must still face the right hemisphere.
@@ -102,7 +118,7 @@ static func check_round_trip(bytes, expected, tris):
 					count += 1
 	tree.free()
 	if not good or tris != count:
-		return K.fail("GLB reimport changed bounds, surfaces, normals, UVs or triangle count.")
+		return K.fail("GLB reimport changed bounds, surfaces, normals, UVs, PBR maps or triangle count.")
 	return {"triangles": count, "round_trip": true, "bytes": bytes.size()}
 
 
@@ -133,9 +149,27 @@ static func save(root, model, path):
 		return report
 	if not path_valid(path):
 		return K.fail("Destination changed during export.")
+	# New textured exports should not unpack maps into sibling files during
+	# automatic scene import. Seed only this new GLB's regular .import file;
+	# the editor fills in its canonical UID, import path, etc. on first scan.
+	var embedded = not state.get_images().is_empty()
+	if embedded:
+		var metadata = ConfigFile.new()
+		metadata.set_value("remap", "importer", "scene")
+		metadata.set_value("remap", "type", "PackedScene")
+		metadata.set_value(
+			"params",
+			"gltf/embedded_image_handling",
+			GLTFState.HANDLE_BINARY_IMAGE_MODE_EMBED_AS_UNCOMPRESSED
+		)
+		if metadata.save(path + ".import") != OK:
+			return K.fail("Could not register the GLB import settings.")
 	var file = FileAccess.open(path, FileAccess.WRITE)
 	if not file:
-		return K.fail("Could not create GLB: " + error_string(FileAccess.get_open_error()))
+		var error = FileAccess.get_open_error()
+		if embedded:
+			DirAccess.remove_absolute(path + ".import")
+		return K.fail("Could not create GLB: " + error_string(error))
 	var ok = file.store_buffer(bytes)
 	file.flush()
 	ok = ok and file.get_error() == OK and file.get_length() == bytes.size()
@@ -145,6 +179,6 @@ static func save(root, model, path):
 	EditorInterface.get_resource_filesystem().scan()
 	report["path"] = path
 	report["model"] = model
-	report["shader_projection"] = "Alloy, Hide and Knurl embed portable PBR textures. Custom brushed shaders export their base PBR finish; shader code is retained only in TSCN."
+	report["shader_projection"] = "Alloy, Hide, Knurl and Enamel embed portable PBR textures. Custom brushed shaders export their base PBR finish; shader code is retained only in TSCN."
 
 	return report

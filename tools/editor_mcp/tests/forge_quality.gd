@@ -18,6 +18,27 @@ func _init():
 	var built = K.plan(K.empty(), [rails])
 	assert(built.has("doc") and K.valid(built.doc))
 	assert(built.doc.parts.Crown.m[2] == "teal" and built.doc.parts.Crown.m[3] == "slate")
+	var revised = rails.duplicate(true)
+	revised["replace"] = true
+	revised.erase("strips")
+	revised.sections[1].x = 0.913
+	var loft = K.plan(built.doc, [revised])
+	assert(loft.has("doc") and K.valid(loft.doc))
+	assert(loft.doc.parts.Crown.rails.strips == rails.strips)
+	assert(is_equal_approx(loft.doc.parts.Crown.v[5].x, 0.913))
+	assert(built.doc.parts.Crown.rails.sections[1].x == 1)
+	assert(
+		(
+			K
+			. plan(
+				built.doc, [{"op": "finish", "part": "Crown", "face": 1, "finish": "ice"}, revised]
+			)
+			. has("error")
+		)
+	)
+	var damaged = built.doc.duplicate(true)
+	damaged.parts.Crown.rails.sections[1].yz.clear()
+	assert(not K.valid(damaged))
 	rails.sections[1].yz.reverse()
 	assert(K.plan(K.empty(), [rails]).has("error"))
 	var arc = {"kind": "Polar", "axis": "x", "origin": [0, 0, 0], "count": 10}

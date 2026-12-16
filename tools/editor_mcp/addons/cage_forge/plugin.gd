@@ -404,7 +404,7 @@ func build():
 	button(
 		bar,
 		"Materials…",
-		"Author PBR, Alloy, Hide, Knurl and Brushed finishes.",
+		"Author PBR, Alloy, Hide, Knurl, Enamel and Brushed finishes.",
 		open_author.bind("Materials")
 	)
 	art_panels = AuthorPanels.new()
@@ -562,8 +562,12 @@ func open_author(which):
 	if which == "Round" and (mode != "Face" or face < 0):
 		notify_user("Choose a face to roll its edge.", true)
 		return
+	if which == "Path" and stage.doc.parts[part].has("rails"):
+		which = "Rails"
 	if which == "Path" and not stage.doc.parts[part].has("tube"):
-		notify_user("Add shape → Tube path. Direct mesh edits detach a tube.", true)
+		notify_user(
+			"Use Add shape → Tube path or Rail loft. Direct mesh edits detach the controls.", true
+		)
 		return
 	art_panels.reset(which, stage.doc, part, face)
 	art_panels.popup_centered()
@@ -949,7 +953,10 @@ func select_mode(value):
 				open_author.bind("Surface")
 			)
 			button(
-				feature, "Path…", "Edit a tube by XYZ controls and radii.", open_author.bind("Path")
+				feature,
+				"Path…",
+				"Edit curve radii or rail sections and their finish strips.",
+				open_author.bind("Path")
 			)
 		"Face":
 			button(feature, "Extrude", "Push face by amount (E)", component.bind("extrude"), true)

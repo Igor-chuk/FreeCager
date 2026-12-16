@@ -82,9 +82,12 @@ class Shape(BaseModel):
         max_length=32,
         description="Tube control points [X,Y,Z,radius]. Coordinates in model space, positive radii.",
     )
-    steps: int | None = Field(None, ge=1, le=8, description="Tube cubic samples per span. 1 uses the control polyline.")
+    steps: int | None = Field(
+        None, ge=1, le=8, description="Tube cubic samples per span. 1 uses the control polyline."
+    )
     replace: bool | None = Field(
-        None, description="Only tube: explicitly rebuild an attached path, retaining stack, shading and finish."
+        None,
+        description="Tube or rails: rebuild attached controls, preserving the stack, shading and unspecified strip finishes.",
     )
     angle: float | None = Field(
         None, ge=0, le=89, description="shade: smooth shared edges up to this dihedral angle in degrees. 0 is flat."
@@ -170,7 +173,7 @@ def register(server, call):
         offset: Annotated[int, Field(ge=0)] = 0,
         limit: Annotated[int, Field(ge=1, le=128)] = 48,
     ) -> t.CallToolResult:
-        """Read Forge models and live human selection, scene_id/version, bounds and counts. Pass part for paged vertices, faces, normals, centers, finishes, editable tube controls and shading. Coordinates are model local; faces are CCW and indices start at zero."""
+        """Read Forge models and live human selection, scene_id/version, bounds and counts. Pass part for paged vertices, faces, normals, centers, finishes, editable tube or rail controls and shading. Coordinates are model local; faces are CCW and indices start at zero."""
         return await call("forge_inspect", locals())
 
     @server.tool()

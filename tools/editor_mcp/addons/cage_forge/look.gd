@@ -137,7 +137,7 @@ func apply():
 	lamps[2].light_energy = 0.33 * exposure if ready else 0.38
 	var soft = ready and settings.lighting == "Softbox"
 	environment.sky = softbox() if soft else default_sky
-	plane.mesh.material.albedo_color = Color("c4c6ca") if soft else Color("454850")
+	plane.mesh.material.albedo_color = Color("858b91") if soft else Color("454850")
 	if soft:
 		environment.background_color = Color("eaeaea")
 		environment.ambient_light_color = Color("ebecf1")

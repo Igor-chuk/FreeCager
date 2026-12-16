@@ -57,6 +57,8 @@ static func inspect_model(ui, root, a):
 	page["shading"] = p.get("shading", K.Finish.SHADING)
 	if p.has("tube"):
 		page["tube"] = p.tube
+	if p.has("rails"):
+		page["rails"] = p.rails
 	for i in range(start, mini(p.v.size(), start + limit)):
 		page.vertices.append({"id": i, "position": K.xyz(p.v[i])})
 	for i in range(start, mini(p.f.size(), start + limit)):

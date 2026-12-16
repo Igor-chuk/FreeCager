@@ -137,6 +137,29 @@ async def exercise(session, project, phase):
             "forge_export", **stamp(await invoke("forge_inspect"), True), path="res://reopened.glb", confirm=True
         )
         if opts.recipe:
+            if label == "Cinder":
+                cowl = await invoke("forge_inspect", model=label, part="Cowl__Shell")
+                rail = cowl["geometry"]["rails"]
+                assert rail["strips"][-1] == "Topcoat" and len(rail["sections"]) == 6
+                assert len(cowl["parts"]) >= 185 and cowl["triangles"] > 40000
+                controls = await invoke("forge_inspect", model=label, part="Controls__Lever")
+                assert controls["geometry"]["tube"]["sides"] == 12
+                assert controls["materials"]["SeatSkin"]["type"] == "Hide"
+                a = rail["sections"]
+                a[1]["x"] += 0.021
+                await invoke(
+                    "forge_edit",
+                    **stamp(cowl, True),
+                    operations=[{"op": "rails", "part": "Cowl__Shell", "replace": True, "sections": a}],
+                    dry_run=False,
+                    confirm=True,
+                )
+                b = await invoke("forge_inspect", model=label, part="Cowl__Shell")
+                assert b["geometry"]["rails"]["strips"] == rail["strips"]
+                assert abs(a[1]["x"] - b["geometry"]["rails"]["sections"][1]["x"]) < 1e-8
+                await invoke("history", action="undo")
+                after = await invoke("forge_inspect", model=label, part="Cowl__Shell")
+                assert after["geometry"]["vertices"] == cowl["geometry"]["vertices"]
             demo = await invoke("forge_inspect", model=label)
             await invoke("forge_export", **stamp(demo, True), path="res://second.glb", confirm=True)
             assert (project / "second.glb").stat().st_size > 10000
@@ -367,6 +390,17 @@ async def exercise(session, project, phase):
         await invoke("capture", view="editor", width=1500, shot=label + "-workspace")
         await invoke("forge_export", **stamp(demo, True), path="res://" + label + ".glb", confirm=True)
         shutil.copyfile(project / (label + ".glb"), out / (label + ".glb"))
+        if label == "Cinder":
+            # Wait for the real editor import and its progress dialog, not a
+            # fixed number of frames. No extracted texture side files.
+            meta = project / "Cinder.glb.import"
+            for _ in range(120):
+                if meta.exists() and "source_file=" in meta.read_text():
+                    break
+                await asyncio.sleep(0.25)
+            assert "source_file=" in meta.read_text() and "gltf/embedded_image_handling=3" in meta.read_text()
+            assert not list(project.glob("Cinder*.png"))
+            await asyncio.sleep(0.5)
     await invoke("scene", action="save", confirm=True)
     await asyncio.sleep(1.0)
     assert "metadata/_cage_forge_v1" in (project / "lab.tscn").read_text()
@@ -544,7 +578,15 @@ async def exercise_compact(session, project):
     assert not e["geometry"]["shading"]["weighted"]
     operations = [
         {"op": "material", "part": "Cork", "params": {"type": "Hide", "color": "905b3f", "grain": 0.55}},
-        {"op": "round", "part": "Panel", "face": 4, "width": 0.055, "distance": 0.04, "segments": 4, "finish": "Cork"},
+        {
+            "op": "round",
+            "part": "Panel",
+            "face": 4,
+            "width": 0.055,
+            "distance": 0.04,
+            "segments": 4,
+            "finish": "Cork",
+        },
         {"op": "shade", "part": "Panel", "angle": 38.4523344, "weighted": True, "uv_scale": 2.21},
         {
             "op": "tube",
@@ -590,6 +632,35 @@ async def exercise_compact(session, project):
     desktop.inputs("Control_L+Shift_L+z")
     final = await invoke("forge_inspect", part="Cable")
     assert final["polygons"] == changed["polygons"]
+    # Matched loft sections, including an untouched high-precision coordinate.
+    rails = {
+        "op": "rails",
+        "part": "Cowl",
+        "sections": [
+            {"x": -0.5, "yz": [[0.4, 0.2], [-0.25, 0.50123012], [-0.25, -0.5], [0.4, -0.2]]},
+            {"x": 0.9, "yz": [[0.59, 0.2], [-0.25, 0.5], [-0.25, -0.5], [0.59, -0.2]]},
+        ],
+        "at": [0.2, 0.03, 0.25],
+        "strips": ["Cork", "teal", "Cork", "ice"],
+    }
+    await invoke("forge_edit", **stamp(final, True), operations=[rails], dry_run=False, confirm=True)
+    data = await invoke("forge_inspect", part="Cowl")
+    await invoke("forge_view", **stamp(data), view="Studio", part="Cowl", frame_part=True)
+    desktop.inputs((1167, 426))
+    await invoke("capture", view="editor", width=1280, shot="rails")
+    desktop.inputs((499, 236), (338, 313), "Control_L+a", "0", "period", "6", "Return", (623, 520))
+    edited = await invoke("forge_inspect", part="Cowl")
+    source = edited["geometry"]["rails"]
+    assert len(source["sections"]) == 3 and abs(source["sections"][1]["yz"][0][0] - 0.6) < 1e-8
+    assert source["sections"][0]["yz"][1][1] == 0.50123012
+    assert source["at"] == rails["at"] and source["strips"] == rails["strips"]
+    desktop.inputs("Control_L+z")
+    restored = await invoke("forge_inspect", part="Cowl")
+    assert restored["geometry"] == data["geometry"]
+    desktop.inputs("Control_L+Shift_L+z")
+    final = await invoke("forge_inspect", part="Cowl")
+    assert final["geometry"] == edited["geometry"]
+    print("PASS rail midpoint, GUI Y edit, preserved station, strips, transform and undo/redo.", flush=True)
     await invoke("scene", action="save", confirm=True)
     await invoke("forge_export", **stamp(final, True), path="res://updated.glb", confirm=True)
     shutil.copyfile(project / "lab.tscn", out / "updated.tscn")
