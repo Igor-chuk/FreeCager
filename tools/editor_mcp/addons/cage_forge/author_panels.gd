@@ -65,8 +65,20 @@ func spin(min_, max_, step, value, parent = null):
 	f.min_value = min_
 	f.max_value = max_
 	f.step = step
-	set_original(f, value)
 	(body if parent == null else parent).add_child(f)
+	var input = f.get_line_edit()
+	var face = input.get_theme_font("font")
+	var size_ = input.get_theme_font_size("font_size")
+	# LineEdit's minimum only reserves room for a few digits, including
+	# neither the sign nor leading digits of an authored decimal. Reserve
+	# the widest allowed decimal and the spinner's arrow + inner margins.
+	var example = "12" if step == 1 else ("-10000.000000" if min_ < 0 else "240.000000")
+	var margin = 31.0 * EditorInterface.get_editor_scale()
+	f.custom_minimum_size.x = ceilf(
+		face.get_string_size(example, HORIZONTAL_ALIGNMENT_LEFT, -1, size_).x + margin
+	)
+	set_original(f, value)
+	f.value_changed.connect(func(_value): update_literal(f))
 	return f
 
 
@@ -76,6 +88,15 @@ func set_original(field, value):
 	field.set_value_no_signal(value)
 	field.set_meta("_forge_original", value)
 	field.set_meta("_forge_displayed", field.value)
+	update_literal(field)
+
+
+func update_literal(field):
+	# A quantized display is not a lossy serialization. Include the
+	# unrounded, round-trip literal in the tooltip for precise inspection.
+	var literal = "Exact value: " + JSON.stringify(read_number(field), "", false, true)
+	field.tooltip_text = literal
+	field.get_line_edit().tooltip_text = literal
 
 
 func read_number(field):

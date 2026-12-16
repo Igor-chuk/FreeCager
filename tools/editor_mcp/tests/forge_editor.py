@@ -73,6 +73,11 @@ class Desktop:
             time.sleep(0.40)
         time.sleep(0.35)
 
+    def hover(self, x, y):
+        self.xt.XTestFakeMotionEvent(self.d, -1, x, y, 0)
+        self.x.XSync(self.d, 0)
+        time.sleep(0.85)
+
 
 def stamp(state, mesh=False):
     keys = ["model", "scene_id", "version"]
@@ -418,12 +423,12 @@ async def exercise_compact(session, project):
     """Native small-window regression; no semantic clicks or synthetic results."""
     await session.initialize()
 
-    async def invoke(name, **args):
+    async def invoke(name, *, shot="compact", **args):
         reply = await session.call_tool(name, args)
         result = json.loads(reply.content[0].text)
         assert not reply.is_error, result
         if name == "capture":
-            (out / "compact.png").write_bytes(base64.b64decode(reply.content[1].data))
+            (out / (shot + ".png")).write_bytes(base64.b64decode(reply.content[1].data))
         return result
 
     current = await invoke("forge_inspect")
@@ -468,11 +473,20 @@ async def exercise_compact(session, project):
         "forge_edit",
         **stamp(a, True),
         operations=[
-            {"op": "modifiers", "part": "Panel", "stack": [{"kind": "Array", "count": 2, "offset": [4.0004, 0, 0]}]},
+            {
+                "op": "modifiers",
+                "part": "Panel",
+                "stack": [{"kind": "Array", "count": 2, "offset": [4.0004, 0, -83.243215]}],
+            },
             {
                 "op": "material",
                 "part": "Precision",
-                "params": {"type": "PBR", "metallic": 0.4242421, "roughness": 0.3729317},
+                "params": {
+                    "type": "PBR",
+                    "metallic": 0.4242421,
+                    "roughness": 0.3729317,
+                    "grain_scale": 83.243215,
+                },
             },
             {"op": "finish", "part": "Panel", "finish": "Precision"},
         ],
@@ -484,22 +498,27 @@ async def exercise_compact(session, project):
     a = await invoke("forge_inspect", part="Panel")
     assert a["selection"]["view"] == a["selection"]["view_label"] == "Side", a
     desktop.inputs((1082, 615))
-    await invoke("capture", view="editor", width=1280)
+    await invoke("capture", view="editor", width=1280, shot="readable-modifiers")
+    desktop.hover(900, 356)
+    await invoke("capture", view="editor", width=1280, shot="exact-modifier-tooltip")
     # The single-row modifier popup is centered. Apply without changing any field.
     desktop.inputs((638, 440))
     b = await invoke("forge_inspect", part="Panel")
     assert stamp(b, True) == stamp(a, True) and b["geometry"] == a["geometry"], b
-    desktop.inputs((1082, 615), (537, 356), "Control_L+a", "3", "Return", (638, 440))
+    desktop.inputs((1082, 615), (523, 356), "Control_L+a", "3", "Return", (638, 440))
     c = await invoke("forge_inspect", part="Panel")
-    assert c["geometry"]["modifiers"] == [{"kind": "Array", "count": 3, "offset": [4.0004, 0.0, 0.0]}], c
+    assert c["geometry"]["modifiers"] == [{"kind": "Array", "count": 3, "offset": [4.0004, 0.0, -83.243215]}], c
     assert c["version"] != a["version"]
-    desktop.inputs((1183, 615), (638, 569))
+    desktop.inputs((1183, 615))
+    await invoke("capture", view="editor", width=1280, shot="readable-materials")
+    desktop.inputs((638, 569))
     d = await invoke("forge_inspect", part="Panel")
     assert stamp(c, True) == stamp(d, True) and c["materials"] == d["materials"], d
-    desktop.inputs((1183, 615), (551, 339), "Control_L+a", "0", "period", "5", "3", "Return", (638, 569))
+    desktop.inputs((1183, 615), (466, 339), "Control_L+a", "0", "period", "5", "3", "Return", (638, 569))
     e = await invoke("forge_inspect", part="Panel")
     assert e["version"] != d["version"] and abs(e["materials"]["Precision"]["metallic"] - 0.53) < 1e-8, e
     assert e["materials"]["Precision"]["roughness"] == 0.3729317, e
+    assert e["materials"]["Precision"]["grain_scale"] == 83.243215, e
     print(
         "PASS 1280x720: MCP view label follows camera; GUI no-op and one-field edits preserve exact modifiers/materials.",
         flush=True,
