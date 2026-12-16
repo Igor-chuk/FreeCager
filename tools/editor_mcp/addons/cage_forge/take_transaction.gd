@@ -1,0 +1,123 @@
+@tool
+extends RefCounted
+## Each take is a new, editable snapshot. Never overwrite another take's manual edits.
+const K = preload("kernel.gd")
+const D = preload("document.gd")
+const Builder = preload("take_builder.gd")
+var root
+var node
+var old_mesh
+var take
+var take_name
+var source_name
+var previous = []
+
+
+static func snapshots(scene, source):
+	var result = []
+	for n in scene.get_children():
+		if n is Node3D and n.owner == scene and n.get_script() == Builder.Playback and n.has_meta(Builder.META) and n.get_meta("_forge_source","") == source:
+			result.append(n)
+	return result
+
+
+static func identify(scene, name):
+	var found = []
+	for item in snapshots(scene,name):
+		found.append({"name":str(item.name),"visible":item.visible})
+	return found
+
+
+func prepare(scene, a):
+	if EditorInterface.is_playing_scene():
+		return K.fail("Stop play first.")
+	var current = D.read(scene,a.model)
+	if current.has("error"):
+		return current
+	root = scene
+	node = current.node
+	source_name = str(node.name)
+	old_mesh = node.mesh
+	if str(old_mesh.get_instance_id()) != a.get("source_id"):
+		return K.fail("Inspect the source mesh again.")
+	if not D.consistent(node,current.doc):
+		return K.fail("Source changed outside Forge; use a clean Forge model.")
+	take_name = a.get("take")
+	if not K.identifier(take_name) or scene.has_node(NodePath(take_name)):
+		return K.fail("Choose a new, unused take name.")
+	if not a.get("recipe") is Dictionary:
+		return K.fail("Provide a Motion recipe.")
+	var recipe = a.recipe.duplicate(true)
+	var meshes = Builder.split(current.doc)
+	var error = Builder.normalize(recipe,meshes)
+	if error:
+		return K.fail(error)
+	var dry = a.get("dry_run",true)
+	var result = {"model":a.model,"part":current.doc.parts.keys()[0],"take":take_name,
+		"dry_run":dry,"bones":recipe.bones.size(),"keys":recipe.keys.size(),"bindings":meshes.size(),
+		"ik":recipe.ik.size(),"hidden":[],"frames":recipe.frames,"fps":recipe.fps}
+	for n in [node]+snapshots(root,source_name):
+		if n.visible:
+			previous.append(n)
+			result.hidden.append(str(n.name))
+	if not dry:
+		take = Builder.build(meshes,recipe,true)
+		take.name = take_name
+		take.set_meta("_forge_source",source_name)
+		take.transform = node.transform
+		result.transaction = self
+	return result
+
+
+func _notification(what):
+	if what == NOTIFICATION_PREDELETE and is_instance_valid(take) and not take.get_parent():
+		take.free()
+
+
+func owned(n):
+	n.owner = root
+	for child in n.get_children():
+		owned(child)
+
+
+func apply(forward):
+	if not is_instance_valid(root) or not is_instance_valid(take):
+		return
+	if forward and not take.get_parent():
+		root.add_child(take)
+		owned(take)
+	elif not forward and take.get_parent() == root:
+		root.remove_child(take)
+	for n in previous:
+		if is_instance_valid(n) and n.get_parent() == root:
+			n.visible = not forward
+
+
+func commit(label: String, forward: bool, execute: bool):
+	var manager = EditorInterface.get_editor_undo_redo()
+	manager.create_action(label,UndoRedo.MERGE_DISABLE,root)
+	manager.add_do_method(self,"apply",forward)
+	manager.add_undo_method(self,"apply",not forward)
+	manager.commit_action(execute)
+
+
+func forge_revision():
+	return {"model":source_name,"source_id":str(old_mesh.get_instance_id())}
+
+
+func can_reverse(undo):
+	if not is_instance_valid(root) or not is_instance_valid(node) or not is_instance_valid(take):
+		return false
+	if node.mesh != old_mesh or node.get_parent() != root or node.name != source_name:
+		return false
+	for n in previous:
+		if not is_instance_valid(n) or n.get_parent() != root or n.visible == undo:
+			return false
+	if undo:
+		return take.get_parent() == root and take.name == take_name and take.owner == root
+	return not take.get_parent() and not root.has_node(NodePath(take_name))
+
+
+func verify_reversed():
+	return {} if can_reverse(false) else K.fail("Take undo could not be confirmed.")
+

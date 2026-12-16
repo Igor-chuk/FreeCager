@@ -186,6 +186,58 @@ class RenderLook(BaseModel):
     light_yaw: float | None = Field(None, ge=-180, le=180)
 
 
+class MotionData(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class Joint(MotionData):
+    name: Name
+    pivot: XYZ = Field(description="Absolute pivot in model space.")
+    parent: Name | None = None
+    min_deg: XYZ | None = None
+    max_deg: XYZ | None = None
+
+
+class Binding(MotionData):
+    part: Name
+    bone: Name
+    second: Name | None = None
+    weight: float | None = Field(None, ge=0, le=1, description="Fraction for second bone; default .5.")
+    axis: Literal["x", "y", "z"] | None = None
+    start: float | None = None
+    end: float | None = None
+
+
+class Reach(MotionData):
+    tip: Name
+    target: XYZ
+    weight: float = Field(1, ge=0, le=1)
+    iterations: int = Field(10, ge=1, le=32)
+    links: int = Field(2, ge=1, le=16)
+
+
+class MotionKey(MotionData):
+    bone: Name
+    frame: int = Field(ge=0, le=36000)
+    xyz: XYZ
+    clip: Name | None = None
+    channel: Literal["translate", "rotate", "scale", "target"] = "rotate"
+    curve: Literal["step", "linear", "cubic"] = "linear"
+
+
+class Take(MotionData):
+    fps: int = Field(24, ge=1, le=120)
+    frames: int = Field(48, ge=1, le=36000)
+    loop: bool = True
+    active: Name = "Main"
+    overlay: Name | None = None
+    mix: float = Field(0.5, ge=0, le=1)
+    keys: list[MotionKey] = Field(default_factory=list, max_length=4096)
+    bones: list[Joint] = Field(default_factory=list, max_length=256)
+    bindings: list[Binding] = Field(default_factory=list, max_length=256)
+    ik: list[Reach] = Field(default_factory=list, max_length=16)
+
+
 def register(server, call):
     async def rendered(response):
         # The editor's transport is synchronous; wait for its real post-draw
@@ -232,6 +284,16 @@ def register(server, call):
         if measure is not None:
             args["measure"] = [face.model_dump() for face in measure]
         return await call("forge_inspect", args)
+
+    @server.tool()
+    async def forge_take(
+        model: Name, take: Name, recipe: Take, scene_id: str, version: int, source_id: str,
+        dry_run: bool = True, confirm: bool = False,
+    ) -> t.CallToolResult:
+        """Create a new editable Motion take beside a Forge source. Inspect first. Dry run reports what would be hidden. Apply needs confirm=true and dry_run=false. Keeps source mesh and prior takes hidden; one undo restores visibility. Never saves. Auto rig uses one joint per part. Custom bones are parent-first; bind any unmatched part. Rotate XYZ in degrees, translate by offsets, scale positive, IK target absolute model space. One curve per track."""
+        args = locals().copy()
+        args["recipe"] = recipe.model_dump(mode="json", exclude_none=True)
+        return await call("forge_take", args)
 
     @server.tool()
     async def forge_edit(

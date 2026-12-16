@@ -124,6 +124,8 @@ async def exercise(session, project, phase):
             ("forge_export", {"path": "res://denied.glb", "confirm": True}),
         ]:
             await invoke(tool, **stamp(state), **extras, fail="PERMISSION_REQUIRED")
+        await invoke("forge_take", model="Probe", take="Cut", recipe={}, scene_id=state["scene_id"],
+                     version=state["version"], source_id="0", fail="PERMISSION_REQUIRED")
         await invoke("forge_render")
         await invoke("forge_render", settings={"mode": "Render"}, fail="PERMISSION_REQUIRED")
         assert not (project / "denied.glb").exists()
@@ -226,6 +228,25 @@ async def exercise(session, project, phase):
     human = await invoke("forge_inspect", part="Box1")
     assert human["selection"]["face"] == 4 and human["polygons"] == 6, human
     assert human["geometry"]["faces"][4]["normal"] == [0, 0, 1]
+    src = stamp(human, True)
+    source = dict(src, take="Sway", recipe={"keys": [
+        {"bone": "Box1", "frame": 0, "xyz": [0, 0, 0]},
+        {"bone": "Box1", "frame": 12, "xyz": [0, 33, 5]},
+    ]})
+    assert (await invoke("forge_take", **source))["hidden"] == ["Model1"]
+    await invoke("forge_take", **source, dry_run=False, fail="CONFIRM_REQUIRED")
+    await invoke("forge_take", **dict(source, recipe={"keys": [
+        {"bone": "Missing", "frame": 0, "xyz": [0, 0, 0]}]}), fail="FORGE_INVALID")
+    await invoke("forge_take", **source, dry_run=False, confirm=True)
+    await invoke("forge_take", **source, fail="STALE_VERSION")
+    assert (await invoke("forge_inspect"))["takes"] == [{"name": "Sway", "visible": True}]
+    await invoke("history", action="undo")
+    assert not (await invoke("forge_inspect"))["takes"]
+    await invoke("history", action="redo")
+    assert (await invoke("forge_inspect"))["takes"][0]["visible"]
+    await invoke("history", action="undo")
+    human = await invoke("forge_inspect", part="Box1")
+    await invoke("forge_view", **stamp(human), part="Box1", face=4, view="Studio")
     src = stamp(human, True)
     ops = [
         {"op": "extrude", "part": "Box1", "face": 4, "distance": 0.2, "inset": 0.38},

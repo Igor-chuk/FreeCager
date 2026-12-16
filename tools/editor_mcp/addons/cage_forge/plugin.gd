@@ -252,6 +252,7 @@ func build():
 	model_menu.tooltip_text = "Native mesh in this scene"
 	mode_buttons.append(segment(bar, "Model", change_mode.bind("Model")))
 	mode_buttons.append(segment(bar, "Render", change_mode.bind("Render")))
+	button(bar, "Motion", "Animate a Forge model and create a native take.", open_motion, true)
 	button(bar, "Docks", "Toggle FreeCager’s distraction-free mode.", toggle_focus)
 	button(bar, "Sidebar", "Show or hide part library and tool settings.", toggle_rail)
 	var main = row(panel)
@@ -524,6 +525,12 @@ func build():
 	)
 	select_mode("Part")
 	reflect_look()
+
+
+func open_motion():
+	var desk = preload("motion_desk.gd").new()
+	panel.add_child(desk)
+	desk.opening(self)
 
 
 func refresh_finish_palette(doc):

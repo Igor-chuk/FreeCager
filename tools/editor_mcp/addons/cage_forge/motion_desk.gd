@@ -1,0 +1,629 @@
+@tool
+extends Window
+## Isolated motion desk. Draft history never dirties the edited scene.
+const T = preload("take_transaction.gd")
+const B = preload("take_builder.gd")
+const D = preload("document.gd")
+const K = preload("kernel.gd")
+const Motion = preload("motion.gd")
+const Ink = Color("7de2d1")
+var host
+var root
+var model
+var source
+var draft
+var undo = []
+var redo = []
+var meshes
+var viewport
+var subject
+var camera
+var curve_points = []
+var fields = {}
+var menus = {}
+var details
+var timeline
+var frame = 0.0
+var playing = false
+var caption
+var name_field
+var clip_field
+var bones = []
+var take_id
+var tracks
+var play
+var version
+var bounds
+var yaw = 0.52
+var zoom = 1.0
+var pitch = 0.32
+
+
+func row(parent):
+	return host.row(parent)
+
+
+func label_to(parent, title, tint = Color("dce5ef")):
+	var lbl = Label.new()
+	lbl.text = title
+	lbl.add_theme_color_override("font_color",tint)
+	lbl.add_theme_font_size_override("font_size",14)
+	parent.add_child(lbl)
+	return lbl
+
+
+func btn(parent, text, tip, callback, hot = false):
+	return host.button(parent,text,tip,callback,hot)
+
+
+func menu(parent, id, choices, width = 90, callback = null):
+	var ctl = OptionButton.new()
+	ctl.custom_minimum_size.x = width
+	ctl.fit_to_longest_item = false
+	ctl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	parent.add_child(ctl)
+	menus[id] = ctl
+	populate(id,choices)
+	if callback != null:
+		ctl.item_selected.connect(callback)
+	return ctl
+
+
+func populate(id,choices):
+	var ctl = menus[id]
+	var prior = ctl.text
+	ctl.clear()
+	for item in choices:
+		ctl.add_item(item)
+	ctl.select(maxi(0,choices.find(prior)) if choices else -1)
+
+
+func spin(parent,id,value,low = -10000, high = 10000, step = 0.01):
+	var f = host.field(parent,value,low,high,step,88,id)
+	f.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	fields[id] = f
+	return f
+
+
+func triple(parent,id,title):
+	label_to(parent,title,Ink)
+	var bar = row(parent)
+	for i in ["X","Y","Z"]:
+		label_to(bar,i)
+		spin(bar,id+i,0)
+
+
+func read(id):
+	return [fields[id+"X"].value,fields[id+"Y"].value,fields[id+"Z"].value]
+
+
+func put(id,xyz):
+	for i in 3:
+		fields[id+["X","Y","Z"][i]].set_value_no_signal(xyz[i])
+
+
+func opening(ui):
+	host = ui
+	root = EditorInterface.get_edited_scene_root()
+	model = host.active
+	var pair = D.read(root,model)
+	if pair.has("error") or not D.consistent(pair.node,pair.doc):
+		host.notify_user("Open a clean Forge model to animate.",true)
+		queue_free()
+		return
+	version = history_version()
+	source = str(pair.node.mesh.get_instance_id())
+	meshes = B.split(pair.doc)
+	bounds = pair.node.mesh.get_aabb()
+	draft = B.defaults()
+	var last = T.snapshots(root,model)
+	for prev in last:
+		if prev.visible:
+			var r = prev.get_meta(B.META).duplicate(true)
+			if not B.normalize(r,meshes):
+				draft = r
+			break
+	B.normalize(draft,meshes)
+	title = "FORGE    /    Motion    ·    " + model
+	transient = true
+	exclusive = true
+	close_requested.connect(queue_free)
+	var shell = PanelContainer.new()
+	shell.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var bg = StyleBoxFlat.new()
+	bg.bg_color = Color("222a34")
+	shell.add_theme_stylebox_override("panel",bg)
+	add_child(shell)
+	var margin = MarginContainer.new()
+	for edge in ["top","bottom","left","right"]:
+		margin.add_theme_constant_override("margin_"+edge,12)
+	shell.add_child(margin)
+	var body = VBoxContainer.new()
+	body.add_theme_constant_override("separation",8)
+	margin.add_child(body)
+	var bar = row(body)
+	var heading = label_to(bar,"MOTION    /    " + model,Ink)
+	heading.clip_text = true
+	heading.custom_minimum_size.x = 195
+	heading.tooltip_text = model
+	btn(bar,"Undo","Undo a draft action.",func(): rewind(undo,redo))
+	btn(bar,"Redo","Redo a draft action.",func(): rewind(redo,undo))
+	host.spacer(bar)
+	label_to(bar,"New take")
+	take_id = LineEdit.new()
+	take_id.text = host.next_id("Take",root.get_children().map(func(n): return str(n.name)))
+	take_id.custom_minimum_size.x = 150
+	bar.add_child(take_id)
+	btn(bar,"Add to scene","Preserve original and previous takes, hide them, add editable animation. Ctrl+Z reverses.",commit,true)
+	var main = row(body)
+	main.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	var screen = SubViewportContainer.new()
+	screen.stretch = true
+	screen.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	screen.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	screen.gui_input.connect(orbit)
+	screen.tooltip_text = "Drag to orbit · scroll to zoom"
+	main.add_child(screen)
+	viewport = SubViewport.new()
+	viewport.own_world_3d = true
+	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	viewport.msaa_3d = Viewport.MSAA_2X
+	screen.add_child(viewport)
+	camera = B.add(viewport,Camera3D.new(),"Preview")
+	camera.fov = 40
+	var environment = Environment.new()
+	environment.background_mode = Environment.BG_COLOR
+	environment.background_color = Color("171f28")
+	environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	environment.ambient_light_color = Color("becce3")
+	environment.ambient_light_energy = 0.55
+	camera.environment = environment
+	var key = B.add(viewport,DirectionalLight3D.new(),"Key")
+	key.rotation_degrees = Vector3(-35,-40,0)
+	key.light_energy = 1.4
+	var edge = B.add(viewport,DirectionalLight3D.new(),"Rim")
+	edge.rotation_degrees = Vector3(15,152,0)
+	edge.light_color = Color("a4ddff")
+	edge.light_energy = 0.85
+	var right = VBoxContainer.new()
+	right.custom_minimum_size.x = 408
+	main.add_child(right)
+	bar = row(right)
+	label_to(bar,"Bone",Ink)
+	menu(bar,"bone",[],125,func(_i): reflect())
+	var tabs = TabContainer.new()
+	tabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	right.add_child(tabs)
+	keys_tab(page(tabs,"Keys"))
+	rig_tab(page(tabs,"Rig"))
+	mix_tab(page(tabs,"Clips"))
+	tracks = Control.new()
+	tracks.custom_minimum_size.y = 56
+	tracks.draw.connect(draw_curve)
+	tracks.gui_input.connect(seek_input)
+	body.add_child(tracks)
+	bar = row(body)
+	play = btn(bar,"Play","Play the active clip + overlay at clip rate.",toggle,true)
+	play.custom_minimum_size.x = 75
+	btn(bar,"‹","Previous frame",func(): seek(round(frame)-1))
+	btn(bar,"›","Next frame",func(): seek(round(frame)+1))
+	timeline = HSlider.new()
+	timeline.step = 1
+	timeline.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	timeline.value_changed.connect(seek)
+	bar.add_child(timeline)
+	caption = label_to(bar,"")
+	caption.custom_minimum_size.x = 124
+	details = label_to(body,"")
+	details.clip_text = true
+	var extent = EditorInterface.get_base_control().get_viewport_rect().size
+	popup_centered(Vector2i(minf(extent.x-64,1160),minf(extent.y-96,725)))
+	rebuild()
+	if host.part in bones:
+		menus.bone.select(bones.find(host.part))
+		reflect()
+	notice("Drag to orbit. Set the current frame and XYZ, then Key. Try a motion preset in Clips.")
+
+
+func page(tabs,id):
+	var scroll = ScrollContainer.new()
+	scroll.name = id
+	tabs.add_child(scroll)
+	var v = VBoxContainer.new()
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	v.add_theme_constant_override("separation",8)
+	scroll.add_child(v)
+	return v
+
+
+func keys_tab(v):
+	var bar = row(v)
+	menu(bar,"channel",["rotate","translate","scale","target"],90,func(_i): reflect_key())
+	menu(bar,"curve",["linear","cubic","step"])
+	triple(v,"Key","Key values  ·  degrees / offsets / scale / IK goal")
+	bar = row(v)
+	btn(bar,"Key","Insert or replace at this frame. Interpolation applies to the whole track.",key_at.bind(true),true)
+	btn(bar,"Remove","Delete the key under the playhead.",key_at.bind(false))
+	btn(bar,"Previous","Jump to previous key.",jump.bind(-1))
+	btn(bar,"Next","Jump to next key.",jump.bind(1))
+	label_to(v,"Curve   ·   X coral    Y mint    Z sky",Ink)
+	label_to(v,"Edit the active clip. Rotation uses local XYZ°;\ntranslation is relative to the rest pose.\nFor target keys add an IK goal on Rig first.")
+
+
+func rig_tab(v):
+	var bar = row(v)
+	label_to(bar,"Parent")
+	menu(bar,"parent",[])
+	triple(v,"Pivot","Joint pivot  ·  model space")
+	triple(v,"Min","Minimum FK / IK angle  ·  XYZ°")
+	triple(v,"Max","Maximum FK / IK angle  ·  XYZ°")
+	btn(v,"Set joint","Store pivot, parent and angular limits.",assign_joint,true)
+	bar = row(v)
+	name_field = LineEdit.new()
+	name_field.placeholder_text = "Unique name"
+	name_field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar.add_child(name_field)
+	btn(bar,"Add bone","Create a named joint at the pivot above.",assign_joint.bind(true))
+	label_to(v,"Skin  ·  bind a part to the selected bone",Ink)
+	bar = row(v)
+	menu(bar,"part",meshes.keys(),120,func(_i): reflect_bind())
+	menu(bar,"second",[])
+	bar = row(v)
+	menu(bar,"weight",["Constant","x","y","z"],94)
+	spin(bar,"Weight",0.5,0,1)
+	bar = row(v)
+	label_to(bar,"Gradient")
+	spin(bar,"Start",0)
+	spin(bar,"End",1)
+	btn(v,"Bind part","Second bone: use constant weight or a model-space gradient from 0 to 1.",bind_part,true)
+	triple(v,"Goal","IK target  ·  tip is the current child bone")
+	bar = row(v)
+	label_to(bar,"Links")
+	spin(bar,"Links",2,1,16,1)
+	label_to(bar,"IK weight")
+	spin(bar,"Strength",1,0,1)
+	bar = row(v)
+	btn(bar,"Set goal","Solve from FK toward the goal at each frame.",set_goal.bind(true),true)
+	btn(bar,"Remove IK","Use FK only. Delete target keys first.",set_goal.bind(false))
+
+
+func mix_tab(v):
+	var bar = row(v)
+	label_to(bar,"Active")
+	menu(bar,"clip",[],118,use_clip)
+	bar = row(v)
+	clip_field = LineEdit.new()
+	clip_field.placeholder_text = "New clip name"
+	clip_field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bar.add_child(clip_field)
+	btn(bar,"New clip","Key a new clip before switching to another.",func(): edit({"active":clip_field.text}))
+	bar = row(v)
+	label_to(bar,"Overlay")
+	menu(bar,"overlay",[])
+	spin(bar,"Mix",0.5,0,1)
+	bar = row(v)
+	label_to(bar,"Frames")
+	spin(bar,"Length",48,1,36000,1)
+	label_to(bar,"FPS")
+	spin(bar,"FPS",24,1,120,1)
+	menu(bar,"loop",["Loop","Once"],80)
+	btn(v,"Apply timing and mix","Blends only matching keyed channels; unkeyed channels are preserved.",mix_settings,true)
+	label_to(v,"Starter tracks  ·  selected bone",Ink)
+	bar = row(v)
+	btn(bar,"Sway","Replace rotation track on active bone with a looping arc.",preset.bind("rotate"))
+	btn(bar,"Float","Replace translation track with a floating motion.",preset.bind("translate"))
+	btn(bar,"Breathe","Replace scale track with a subtle swell.",preset.bind("scale"))
+
+
+func use_clip(_i):
+	edit({"active":menus.clip.text})
+
+
+func mix_settings():
+	edit({"fps":int(fields.FPS.value),"frames":int(fields.Length.value),"mix":fields.Mix.value,
+		"overlay":"" if menus.overlay.selected == 0 else menus.overlay.text,"loop":menus.loop.selected == 0})
+
+
+func assign_joint(add = false):
+	var items = draft.bones.duplicate(true)
+	var id = name_field.text if add else menus.bone.text
+	var b = {"name":id,"pivot":read("Pivot"),"min_deg":read("Min"),"max_deg":read("Max")}
+	if menus.parent.selected > 0:
+		b.parent = menus.parent.text
+	if add:
+		items.append(b)
+	else:
+		items[menus.bone.selected] = b
+	if edit({"bones":items}) and add:
+		menus.bone.select(bones.find(id))
+		reflect()
+
+
+func bind_part():
+	var b = {"part":menus.part.text,"bone":menus.bone.text}
+	if menus.second.selected > 0:
+		b.second = menus.second.text
+		if menus.weight.selected == 0:
+			b.weight = fields.Weight.value
+		else:
+			b.merge({"axis":menus.weight.text,"start":fields.Start.value,"end":fields.End.value})
+	var items = draft.bindings.filter(func(x): return x.part != b.part)
+	items.append(b)
+	edit({"bindings":items})
+
+
+func set_goal(add):
+	var items = draft.ik.filter(func(x): return x.tip != menus.bone.text)
+	if add:
+		items.append({"tip":menus.bone.text,"target":read("Goal"),"weight":fields.Strength.value,"links":int(fields.Links.value)})
+	edit({"ik":items})
+
+
+func matches(key):
+	return key.bone == menus.bone.text and key.clip == draft.active and key.channel == menus.channel.text
+
+
+func key_at(add):
+	var keys = draft.keys.duplicate(true).filter(func(k): return not (matches(k) and k.frame == round(frame)))
+	if add:
+		for key in keys:
+			if matches(key):
+				key.curve = menus.curve.text
+		keys.append({"bone":menus.bone.text,"clip":draft.active,"curve":menus.curve.text,
+			"channel":menus.channel.text,"xyz":read("Key"),"frame":int(round(frame))})
+	edit({"keys":keys})
+
+
+func preset(channel):
+	if draft.frames < 4:
+		notice("Use a clip of at least four frames.",true)
+		return
+	menus.channel.select(["rotate","translate","scale"].find(channel))
+	var keys = draft.keys.filter(func(k): return not matches(k))
+	for i in 5:
+		var s = sin(i*PI*0.5)
+		var value = {"rotate":[0,25*s,8*s],"translate":[0,bounds.size.length()*0.13*s,0],"scale":[1,1+s*0.09,1]}[channel]
+		keys.append({"bone":menus.bone.text,"clip":draft.active,"curve":"cubic","channel":channel,
+			"xyz":value,"frame":int(round(i*draft.frames/4.0))})
+	if edit({"keys":keys}) and not playing:
+		toggle()
+
+
+func jump(direction):
+	var next = draft.frames if direction > 0 else 0
+	for k in draft.keys:
+		if matches(k) and (k.frame-frame)*direction > 0 and (k.frame-next)*direction <= 0:
+			next = k.frame
+	seek(next)
+
+
+func edit(changes):
+	var next = draft.duplicate(true)
+	next.merge(changes,true)
+	var error = B.normalize(next,meshes)
+	if error:
+		notice(error,true)
+		return false
+	undo.append(draft)
+	if undo.size() > 40:
+		undo.pop_front()
+	redo.clear()
+	draft = next
+	rebuild()
+	notice("Draft only  ·  %s  ·  %d keys, %d joints, %d IK goals. Add to scene to keep it." % [draft.active,draft.keys.size(),bones.size(),draft.ik.size()])
+	return true
+
+
+func rewind(from, to):
+	if not from:
+		return
+	to.append(draft)
+	draft = from.pop_back()
+	rebuild()
+	notice("Draft restored.")
+
+
+func rebuild():
+	if is_instance_valid(subject):
+		subject.free()
+	subject = B.build(meshes,draft)
+	viewport.add_child(subject)
+	bones = draft.bones.map(func(b): return b.name)
+	populate("bone",bones)
+	populate("second",["Rigid"]+bones)
+	var clips = Array(subject.get_node("AnimationPlayer").get_animation_list())
+	populate("clip",clips)
+	menus.clip.select(clips.find(draft.active))
+	populate("overlay",["Off"]+clips)
+	menus.overlay.select(clips.find(draft.overlay)+1)
+	fields.Mix.value = draft.mix
+	fields.FPS.value = draft.fps
+	fields.Length.value = draft.frames
+	menus.loop.select(0 if draft.loop else 1)
+	timeline.max_value = draft.frames
+	reflect()
+	frame = minf(frame,float(draft.frames))
+	update_pose()
+	frame_camera()
+
+
+func reflect():
+	var spec = draft.bones[menus.bone.selected]
+	populate("parent",["Root"]+bones.filter(func(b): return b != spec.name))
+	var index = 0
+	if spec.get("parent",""):
+		index = (["Root"]+bones.filter(func(b): return b != spec.name)).find(spec.parent)
+	menus.parent.select(index)
+	put("Pivot",spec.pivot)
+	put("Min",spec.get("min_deg",[-180,-180,-180]))
+	put("Max",spec.get("max_deg",[180,180,180]))
+	put("Goal",spec.pivot)
+	fields.Links.value = 2
+	fields.Strength.value = 1
+	for chain in draft.ik:
+		if chain.tip == spec.name:
+			put("Goal",chain.target)
+			fields.Links.value = chain.links
+			fields.Strength.value = chain.weight
+	if meshes.has(spec.name):
+		menus.part.select(meshes.keys().find(spec.name))
+	reflect_bind()
+	reflect_key()
+
+
+func reflect_bind():
+	menus.second.select(0)
+	menus.weight.select(0)
+	for b in draft.bindings:
+		if b.part == menus.part.text:
+			menus.second.select(bones.find(b.get("second",""))+1)
+			fields.Weight.value = b.get("weight",0.5)
+			fields.Start.value = b.get("start",0.0)
+			fields.End.value = b.get("end",1.0)
+			menus.weight.select(["x","y","z"].find(b.get("axis",""))+1)
+
+
+func value_at_time(time_frame):
+
+	var channel = menus.channel.text
+	var xyz = [1,1,1] if channel == "scale" else [0,0,0]
+	if channel == "target":
+		xyz = read("Goal")
+	var anim = subject.get_node("AnimationPlayer").get_animation(draft.active)
+	var rig = subject.get_node("Rig")
+	var bone = menus.bone.text
+	var t = time_frame/draft.fps
+	var path = NodePath("Goals/"+bone if channel == "target" else "Rig:"+bone)
+	var kind = {"target":1,"translate":1,"rotate":2,"scale":3}[channel]
+	var i = anim.find_track(path,kind)
+	if i >= 0:
+		match channel:
+			"rotate":
+				xyz = K.xyz(anim.rotation_track_interpolate(i,t).get_euler()*(180/PI))
+			"translate":
+				xyz = K.xyz(anim.position_track_interpolate(i,t)-rig.get_bone_rest(rig.find_bone(bone)).origin)
+			"scale":
+				xyz = K.xyz(anim.scale_track_interpolate(i,t))
+			"target":
+				xyz = K.xyz(anim.position_track_interpolate(i,t))
+		if time_frame == frame:
+			menus.curve.select([1,2,0].find(anim.track_get_interpolation_type(i)))
+	return xyz
+
+
+func reflect_key():
+	tracks.queue_redraw()
+	var xyz = value_at_time(frame)
+	curve_points.clear()
+	for i in 129:
+		curve_points.append(value_at_time(i*draft.frames/128.0))
+	for key in draft.keys:
+		if matches(key) and key.frame == round(frame):
+			xyz = key.xyz
+	put("Key",xyz)
+
+
+func draw_curve():
+	var width = tracks.size.x
+	tracks.draw_rect(Rect2(0,0,width,56),Color("151d26"))
+	var keys = draft.keys.filter(matches)
+	keys.sort_custom(func(a,b): return a.frame < b.frame)
+	var span = 0.0001
+	for point in curve_points:
+		for n in point:
+			span = maxf(span,absf(n))
+	for i in 3:
+		var col = [Color("ec8977"),Ink,Color("77abef")][i]
+		var line = PackedVector2Array()
+		for j in curve_points.size():
+			line.append(Vector2(width*j/128.0,28-curve_points[j][i]*22.0/span))
+		if keys and line.size() > 1:
+			tracks.draw_polyline(line,col,1.3,true)
+		for k in keys:
+			var p = Vector2(width*k.frame/draft.frames,28-k.xyz[i]*22.0/span)
+			tracks.draw_circle(p,3,col)
+	var x = width*frame/draft.frames
+	tracks.draw_line(Vector2(x,0),Vector2(x,56),Color.WHITE,1.5)
+
+
+func orbit(event):
+	if event is InputEventMouseMotion and event.button_mask & MOUSE_BUTTON_MASK_LEFT:
+		yaw -= event.relative.x*0.008
+		pitch = clampf(pitch+event.relative.y*0.008,-1.45,1.45)
+	elif event is InputEventMouseButton and event.pressed:
+		if event.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN]:
+			zoom = clampf(zoom*(0.9 if event.button_index == MOUSE_BUTTON_WHEEL_UP else 1.1),0.05,16)
+	frame_camera()
+
+
+func frame_camera():
+	var center = bounds.get_center()
+	camera.position = center + Vector3(sin(yaw)*cos(pitch),sin(pitch),cos(yaw)*cos(pitch))*maxf(bounds.size.length(),0.05)*1.62*zoom
+	camera.look_at(center)
+
+
+func seek_input(event):
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		seek(round(event.position.x/tracks.size.x*draft.frames))
+
+
+func seek(value):
+	playing = false
+	play.text = "Play"
+	frame = clampf(value,0,draft.frames)
+	update_pose()
+	reflect_key()
+
+
+func toggle():
+	playing = not playing
+	if playing and frame >= draft.frames:
+		frame = 0.0
+	play.text = "Pause" if playing else "Play"
+	if not playing:
+		seek(round(frame))
+
+
+func _process(delta):
+	if playing and visible:
+		frame += delta*draft.fps
+		if frame >= draft.frames:
+			if not draft.loop:
+				seek(draft.frames)
+				return
+			frame = fposmod(frame,draft.frames)
+		update_pose()
+
+
+func update_pose():
+	Motion.pose(subject,draft,frame)
+	timeline.set_value_no_signal(round(frame))
+	caption.text = "%d / %d  ·  %dfps" % [round(frame),draft.frames,draft.fps]
+	tracks.queue_redraw()
+
+
+func history_version():
+	var m = EditorInterface.get_editor_undo_redo()
+	var stack = m.get_history_undo_redo(m.get_object_history_id(root))
+	return stack.get_version() if stack else -1
+
+
+func commit():
+	if not is_instance_valid(root) or EditorInterface.get_edited_scene_root() != root or history_version() != version:
+		notice("Scene changed. Reopen Motion before adding a take.",true)
+		return
+	var tx = T.new()
+	var result = tx.prepare(root,{"take":take_id.text,"recipe":draft,"model":model,"source_id":source,"dry_run":false})
+	if result.has("error"):
+		notice(result.hint,true)
+		return
+	tx.commit("Forge Motion: "+take_id.text,true,true)
+	host.notify_user("Added "+take_id.text+". Previous sources hidden, not removed. Save scene or Ctrl+Z.")
+	queue_free()
+
+
+func notice(msg,warning = false):
+	details.text = msg
+	details.tooltip_text = msg
+	details.add_theme_color_override("font_color",Color("ffa498") if warning else Ink)
+

@@ -4,6 +4,7 @@ extends RefCounted
 ## version checks, history registration, image conversion and transport.
 const K = preload("kernel.gd")
 const D = preload("document.gd")
+const Take = preload("take_transaction.gd")
 const Exporter = preload("exporter.gd")
 
 
@@ -33,6 +34,7 @@ static func inspect_model(ui, root, a):
 	var status = {
 		"models": D.list(root),
 		"model": id,
+		"takes": Take.identify(root,id) if root and id else [],
 		"workspace_visible": ui.panel.is_visible_in_tree(),
 		"finishes": K.FINISH.keys()
 	}
@@ -393,6 +395,8 @@ static func request(ui, op, root, a):
 		var current = D.read(root, a.get("model"))
 		if current.has("error") or str(current.node.mesh.get_instance_id()) != a.source_id:
 			return {"error": "STALE_MODEL", "hint": "The source mesh changed; inspect it again."}
+	if op == "forge_take":
+		return Take.new().prepare(root,a)
 	if op == "forge_shot":
 		return save_shot(ui, root, a.get("model"), a.get("path"), a.get("trace", false))
 	if op == "forge_export":
