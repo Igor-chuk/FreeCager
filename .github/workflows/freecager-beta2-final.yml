@@ -1,0 +1,308 @@
+# Isolated build branch. No release publishing, credentials or main updates.
+name: FreeCager 0.0.1-beta.2 native builds
+'on':
+  push:
+    branches: [release-build/0.0.1-beta.2]
+permissions:
+  contents: read
+jobs:
+  native:
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {label: Linux x86_64 Vulkan, runner: ubuntu-24.04, platform: linuxbsd, arch: x86_64, python_arch: x64, jobs: 4}
+          - {label: Windows x86_64 Vulkan, runner: windows-2022, platform: windows, arch: x86_64, python_arch: x64, jobs: 4}
+          - {label: macOS Apple Silicon Metal, runner: macos-15, platform: macos, arch: arm64, python_arch: arm64, jobs: 3}
+          - {label: macOS Intel Compatibility, runner: macos-15-intel, platform: macos, arch: x86_64, python_arch: x64, jobs: 3}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      FREECAGER_COMMIT: 0f3d1040c983f09430a6bca2425bcb85db6e9c91
+      FREECAGER_VERSION: 0.0.1-beta.2
+      BUILD_NAME: freecager-0.0.1-beta.2
+      FC_PLATFORM: ${{ matrix.platform }}
+      FC_ARCH: ${{ matrix.arch }}
+      FC_JOBS: ${{ matrix.jobs }}
+    steps:
+      - name: Checkout the exact merged source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 0f3d1040c983f09430a6bca2425bcb85db6e9c91
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065b
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.python_arch }}
+      - name: Verify the release source and install SCons
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$FREECAGER_COMMIT"
+          test "$(cat FREECAGER_VERSION | tr -d '\r\n')" = "$FREECAGER_VERSION"
+          test -f tools/editor_mcp/addons/cage_forge/fillet.gd
+          python -m pip install --disable-pip-version-check SCons==4.10.1
+      - name: Install Linux desktop development libraries
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libpulse-dev libudev-dev libx11-dev libxcursor-dev libxinerama-dev libxi-dev libxrandr-dev libwayland-dev libgl-dev libxkbcommon-dev wayland-protocols pkg-config xvfb xauth x11-utils libxtst6 tesseract-ocr
+      - name: Compile desktop editor and matching release template
+        run: python .github/rt-ci/native.py build
+      - name: Verify native editor and template and smoke-test exported pack
+        shell: bash
+        run: GITHUB_SHA="$FREECAGER_COMMIT" python .github/rt-ci/native.py test
+      - name: Run Forge geometry regressions in the freshly built editor
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import tempfile
+
+          platform = os.environ["FC_PLATFORM"]
+          arch = os.environ["FC_ARCH"]
+          version = os.environ["FREECAGER_VERSION"]
+          engine = Path(f"bin/godot.{platform}.editor.{arch}" + (".console.exe" if platform == "windows" else "")).resolve()
+          actual = subprocess.check_output([engine, "--headless", "--version"], text=True).strip()
+          assert actual == version, actual
+          print("Verified engine build version:", actual)
+          forge = Path("tools/editor_mcp")
+          with tempfile.TemporaryDirectory() as work:
+              project = Path(work)
+              (project / "project.godot").write_text("config_version=5\n[application]\nconfig/name=\"Forge Release Test\"\n", encoding="utf-8")
+              shutil.copytree(forge / "addons" / "cage_forge", project / "addons" / "cage_forge")
+              for test, expected in (("forge_kernel", "399 checks, 0 failures"), ("forge_workflow", "326 checks, 0 failures")):
+                  shutil.copy2(forge / "tests" / f"{test}.gd", project)
+                  args = [engine, "--headless", "--path", project, "--script", f"res://{test}.gd"]
+                  result = subprocess.run(args, capture_output=True, text=True, timeout=100)
+                  print(result.stdout + result.stderr)
+                  if result.returncode or expected not in result.stdout or "SCRIPT ERROR:" in (result.stdout + result.stderr):
+                      raise SystemExit(f"{test} failed")
+          PY
+      - name: Verify the visible version in the real Linux editor
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          LP_NUM_THREADS: '3'
+        run: |
+          set -euo pipefail
+          python -m pip install -r tools/editor_mcp/requirements.txt Pillow
+          xvfb-run -a -s '-screen 0 1280x720x24' python tools/editor_mcp/tests/forge_editor.py \
+            bin/godot.linuxbsd.editor.x86_64 --output release-ui --fillet-x11
+          python - <<'PY'
+          from PIL import Image
+          image = Image.open("release-ui/edge.png")
+          w, h = image.size
+          region = image.crop((max(0, w - 500), h - 90, w, h))
+          region.resize((region.width * 4, region.height * 4)).save("release-ui/version-footer.png")
+          PY
+          tesseract release-ui/version-footer.png stdout --psm 11 | tee release-ui/version-footer.txt
+          grep -F "$FREECAGER_VERSION" release-ui/version-footer.txt
+      - name: Package native editor, matching template and Forge/MCP installer
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import plistlib
+          import shutil
+          import subprocess
+          import zipfile
+          out = Path("rt-platform-output").resolve()
+          platform = os.environ["FC_PLATFORM"]
+          arch = os.environ["FC_ARCH"]
+          version = os.environ["FREECAGER_VERSION"]
+          revision = os.environ["FREECAGER_COMMIT"]
+          def binary(target, suffix=""):
+              return Path(f"bin/godot.{platform}.{target}.{arch}{suffix}").resolve()
+          dist = Path("dist").resolve()
+          dist.mkdir()
+          templates = dist / "export_templates"
+          templates.mkdir()
+          for f in ("LICENSE.txt", "COPYRIGHT.txt", "AUTHORS.md"):
+              shutil.copy2(f, dist / f)
+          (dist / "START-HERE.txt").write_text(
+              f"FreeCager {version} | {platform} {arch}\nSource: {revision}\n"
+              "Open FreeCager after extracting the archive. For a release export, use the matching file in export_templates as a custom release template.\n"
+              "The companion Forge-MCP ZIP contains the addon installer and modeling guide. For Apple Silicon or Intel choose the matching architecture rather than Universal.\n"
+              "No Developer ID notarization or Windows signature. Verify the SHA256SUMS.txt in the release before launching.\n"
+              "The hardware GPU was not tested by this job.\n", encoding="utf-8"
+          )
+          if platform == "windows":
+              launch = dist / "FreeCager.console.exe"
+              gui = dist / "FreeCager.exe"
+              shutil.copy2(binary("editor", ".exe"), gui)
+              shutil.copy2(binary("editor", ".console.exe"), launch)
+              for suffix in (".exe", ".console.exe"):
+                  shutil.copy2(binary("template_release", suffix), templates / f"windows_release_x86_64{suffix}")
+              actual = subprocess.check_output(
+                  ["powershell", "-NoProfile", "-Command", "(Get-Item './dist/FreeCager.exe').VersionInfo.ProductVersion"],
+                  text=True,
+              ).strip()
+              assert actual == version, actual
+          elif platform == "macos":
+              app = dist / "FreeCager.app"
+              subprocess.run(["ditto", "misc/dist/macos_tools.app", app], check=True)
+              plist = app / "Contents" / "Info.plist"
+              spec = plistlib.loads(plist.read_bytes())
+              required_os = "13.0" if arch == "arm64" else "11.0"
+              numeric, stage = version.split("-")
+              spec.update(
+                  CFBundleExecutable="FreeCager", CFBundleName="FreeCager", CFBundleDisplayName="FreeCager",
+                  CFBundleIdentifier="io.github.igor-chuk.freecager",
+                  CFBundleShortVersionString=numeric, CFBundleVersion=stage.split(".")[-1],
+                  FreeCagerReleaseVersion=version, LSArchitecturePriority=[arch],
+                  LSMinimumSystemVersion=required_os, LSMinimumSystemVersionByArchitecture={arch: required_os},
+              )
+              plist.write_bytes(plistlib.dumps(spec))
+              subprocess.run(["plutil", "-lint", plist], check=True)
+              launch = app / "Contents" / "MacOS" / "FreeCager"
+              launch.parent.mkdir(exist_ok=True)
+              shutil.copy2(binary("editor"), launch)
+              subprocess.run(["lipo", launch, "-verify_arch", arch], check=True)
+              subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", app], check=True)
+              subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+              temp_app = Path("macos_template.app")
+              subprocess.run(["ditto", "misc/dist/macos_template.app", temp_app], check=True)
+              tmp_binary = temp_app / "Contents" / "MacOS" / f"godot_macos_release.{arch}"
+              tmp_binary.parent.mkdir(exist_ok=True)
+              shutil.copy2(binary("template_release"), tmp_binary)
+              subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", temp_app, templates / "macos_release.zip"], check=True)
+          else:
+              launch = dist / "FreeCager"
+              shutil.copy2(binary("editor"), launch)
+              shutil.copy2(binary("template_release"), templates / "linux_release.x86_64")
+          actual = subprocess.check_output([launch, "--headless", "--version"], text=True).strip()
+          assert actual == version, actual
+          engine = out / f"FreeCager-{version}-{platform}-{arch}.zip"
+          if platform == "macos":
+              subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", dist, engine], check=True)
+          else:
+              with zipfile.ZipFile(engine, "w", compression=zipfile.ZIP_DEFLATED) as z:
+                  for p in sorted(dist.rglob("*")):
+                      if p.is_file():
+                          z.write(p, p.relative_to(dist))
+          with zipfile.ZipFile(engine) as z:
+              assert z.testzip() is None
+              assert launch.relative_to(dist).as_posix() in z.namelist()
+          mcp = out / f"FreeCager-{version}-Forge-MCP.zip"
+          # Read Git objects (not working-tree line endings), use fixed ZIP mode
+          # and timestamps so all runners produce byte-for-byte identical copies.
+          tracked = subprocess.check_output(["git", "ls-files", "tools/editor_mcp/", "LICENSE.txt"], text=True)
+          with zipfile.ZipFile(mcp, "w", compression=zipfile.ZIP_STORED) as z:
+              for name in sorted(tracked.splitlines()):
+                  if name.startswith(("tools/editor_mcp/tests/", "tools/editor_mcp/examples/")):
+                      continue
+                  blob = subprocess.check_output(["git", "show", f"HEAD:{name}"])
+                  info = zipfile.ZipInfo(name.removeprefix("tools/"))
+                  info.create_system = 3
+                  info.external_attr = 0o100644 << 16
+                  z.writestr(info, blob)
+          with zipfile.ZipFile(mcp) as z:
+              assert z.testzip() is None
+              assert "editor_mcp/addons/cage_forge/fillet.gd" in z.namelist()
+          lines = []
+          for item in (engine, mcp):
+              with item.open("rb") as f:
+                  lines.append(f"{hashlib.file_digest(f, 'sha256').hexdigest()}  {item.name}")
+          (out / "SHA256SUMS.txt").write_text("\n".join(lines)+"\n", encoding="utf-8")
+          (out / "RELEASE-BUILD.txt").write_text(
+              f"FreeCager {version}\nSource: {revision}\nTarget: {platform} {arch}\n"
+              "Verified version, native editor/runtime binaries, standalone headless exported pack and Forge geometry.\n"
+              "CI build artifacts only; not a published release. No physical GPU qualification.\n",
+              encoding="utf-8",
+          )
+          if platform == "linuxbsd":
+              shutil.copy2("release-ui/version-footer.png", out)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: FreeCager-0.0.1-beta.2-${{ matrix.platform }}-${{ matrix.arch }}
+          path: rt-platform-output/
+          if-no-files-found: error
+          compression-level: 0
+  retire_superseded:
+    name: Cancel superseded beta build
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Stop exact out-of-date run if still active
+        shell: bash
+        run: |
+          set -euo pipefail
+          run=49744270460
+          gh run view "$run" -R "$GITHUB_REPOSITORY" --json headBranch,headSha,status > old.json
+          jq -e '.headBranch=="release-build/0.1-beta.2" and .headSha=="fb009f5649ac50205c6e7e7b84add27c05555dee"' old.json >/dev/null
+          if [[ $(jq -r '.status' old.json) != completed ]]; then
+            gh run cancel "$run" -R "$GITHUB_REPOSITORY"
+          fi
+  draft_release:
+    name: Prepare unpublished verified prerelease
+    needs: native
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      FREECAGER_COMMIT: 0f3d1040c983f09430a6bca2425bcb85db6e9c91
+      FREECAGER_VERSION: 0.0.1-beta.2
+    steps:
+      - name: Gather four tested platform builds, verify hashes and prepare draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" --pattern "FreeCager-$FREECAGER_VERSION-*" --dir incoming
+          mkdir release
+          for variant in linuxbsd-x86_64 windows-x86_64 macos-arm64 macos-x86_64; do
+            (
+              cd "incoming/FreeCager-$FREECAGER_VERSION-$variant"
+              sha256sum --strict -c SHA256SUMS.txt
+              grep -Fx "Source: $FREECAGER_COMMIT" RELEASE-BUILD.txt
+              archive="FreeCager-$FREECAGER_VERSION-$variant.zip"
+              test -f "$archive"
+              cp "$archive" ../../release/
+              mcp="FreeCager-$FREECAGER_VERSION-Forge-MCP.zip"
+              if [[ -f "../../release/$mcp" ]]; then
+                cmp "$mcp" "../../release/$mcp"
+              else
+                cp "$mcp" ../../release/
+              fi
+            )
+          done
+          cd release
+          test "$(find . -maxdepth 1 -name '*.zip' | wc -l)" = 5
+          sha256sum ./*.zip | sed 's|  \./|  |' > SHA256SUMS.txt
+          sha256sum --strict -c SHA256SUMS.txt
+          release_count="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name==\"$FREECAGER_VERSION\") | .id")"
+          test -z "$release_count"
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$FREECAGER_VERSION" --jq .object.sha > tag.txt 2> tag.err; then
+            test "$(cat tag.txt)" = "$FREECAGER_COMMIT"
+          else
+            grep -q 'HTTP 404' tag.err
+          fi
+          cat > notes.md <<'NOTES'
+          FreeCager 0.0.1-beta.2 adds native Forge modeling through the editor and its local MCP: curved lofts, connected edge fillets, offscreen draft previews and controlled framing.
+          
+          Desktop editor and matching release template: Linux x86_64, Windows x86_64, macOS Apple Silicon, macOS Intel. The separate Forge/MCP ZIP contains the project addons and installer. Verify SHA256SUMS.txt after downloading. The editor uses FreeCager's release version while retaining compatibility with the Godot 4.7.2 project and extension API.
+          
+          This beta is unsigned on Windows and ad-hoc signed, not notarized, on macOS. CI checks the binaries, exported pack and Forge geometry; physical GPU performance and ray tracing are not qualified by these builds.
+          NOTES
+          printf '\nBuilt from %s.\n' "$FREECAGER_COMMIT" >> notes.md
+          gh release create "$FREECAGER_VERSION" -R "$GITHUB_REPOSITORY" \
+            --title "FreeCager $FREECAGER_VERSION" --target "$FREECAGER_COMMIT" \
+            --draft --prerelease --notes-file notes.md ./*.zip SHA256SUMS.txt
+          gh release view "$FREECAGER_VERSION" -R "$GITHUB_REPOSITORY" \
+            --json tagName,targetCommitish,isDraft,isPrerelease,assets,url > draft.json
+          jq -e --arg version "$FREECAGER_VERSION" --arg commit "$FREECAGER_COMMIT" \
+            '.tagName==$version and .targetCommitish==$commit and .isDraft and .isPrerelease and (.assets | length)==6' draft.json
+          jq -r .url draft.json >> "$GITHUB_STEP_SUMMARY"
