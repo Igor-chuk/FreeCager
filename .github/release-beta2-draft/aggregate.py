@@ -48,7 +48,7 @@ def release_preflight():
     )
     if existing.stdout.strip():
         raise SystemExit("A release/draft already uses this version; not overwriting.")
-    tag = gh("api", f"{PREFIX}/git/ref/tags/{VERSION}", capture_output=True)
+    tag = gh("api", f"{PREFIX}/git/ref/tags/{VERSION}", check=False, capture_output=True)
     if tag.returncode == 0:
         ref = json.loads(tag.stdout)
         if (ref["object"]["sha"], ref["object"]["type"]) != (SOURCE, "commit"):
@@ -258,7 +258,7 @@ def create_draft(root, artifacts):
             verify.unlink()
     print(f"DRAFT VERIFIED: {info['html_url']}\nTarget: {SOURCE}\nAssets: {json.dumps(identifiers,sort_keys=True)}")
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
-        f.write(f"[Verified unpublished {RELEASE_NAME} draft]({info['html_url']})\n\nTarget: \`{SOURCE}\`\n\n")
+        f.write(f"[Verified unpublished {RELEASE_NAME} draft]({info['html_url']})\n\nTarget: `{SOURCE}`\n\n")
         f.write(f"All {len(artifacts)} attached assets verified by SHA-256.\n")
 
 
