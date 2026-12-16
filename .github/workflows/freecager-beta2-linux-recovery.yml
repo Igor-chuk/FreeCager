@@ -1,0 +1,265 @@
+# Isolated build branch. No release publishing, credentials or main updates.
+name: FreeCager 0.0.1-beta.2 Linux recovery
+'on':
+  push:
+    branches: [release-build/0.0.1-beta.2-linux-recovery]
+permissions:
+  contents: read
+jobs:
+  native:
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {label: Linux x86_64 Vulkan, runner: ubuntu-24.04, platform: linuxbsd, arch: x86_64, python_arch: x64, jobs: 4}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      FREECAGER_COMMIT: 0f3d1040c983f09430a6bca2425bcb85db6e9c91
+      FREECAGER_VERSION: 0.0.1-beta.2
+      BUILD_NAME: freecager-0.0.1-beta.2
+      FC_PLATFORM: ${{ matrix.platform }}
+      FC_ARCH: ${{ matrix.arch }}
+      FC_JOBS: ${{ matrix.jobs }}
+    steps:
+      - name: Checkout the exact merged source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 0f3d1040c983f09430a6bca2425bcb85db6e9c91
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065b
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.python_arch }}
+      - name: Verify the release source and install SCons
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$FREECAGER_COMMIT"
+          test "$(cat FREECAGER_VERSION | tr -d '\r\n')" = "$FREECAGER_VERSION"
+          test -f tools/editor_mcp/addons/cage_forge/fillet.gd
+          python -m pip install --disable-pip-version-check SCons==4.10.1
+      - name: Install Linux desktop development libraries
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libpulse-dev libudev-dev libx11-dev libxcursor-dev libxinerama-dev libxi-dev libxrandr-dev libwayland-dev libgl-dev libxkbcommon-dev wayland-protocols pkg-config xvfb xauth x11-utils libxtst6 tesseract-ocr
+      - name: Compile desktop editor and matching release template
+        run: python .github/rt-ci/native.py build
+      - name: Verify native editor and template and smoke-test exported pack
+        shell: bash
+        run: GITHUB_SHA="$FREECAGER_COMMIT" python .github/rt-ci/native.py test
+      - name: Run Forge geometry regressions in the freshly built editor
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import tempfile
+
+          platform = os.environ["FC_PLATFORM"]
+          arch = os.environ["FC_ARCH"]
+          version = os.environ["FREECAGER_VERSION"]
+          engine = Path(f"bin/godot.{platform}.editor.{arch}" + (".console.exe" if platform == "windows" else "")).resolve()
+          actual = subprocess.check_output([engine, "--headless", "--version"], text=True).strip()
+          assert actual == version, actual
+          print("Verified engine build version:", actual)
+          forge = Path("tools/editor_mcp")
+          with tempfile.TemporaryDirectory() as work:
+              project = Path(work)
+              (project / "project.godot").write_text("config_version=5\n[application]\nconfig/name=\"Forge Release Test\"\n", encoding="utf-8")
+              shutil.copytree(forge / "addons" / "cage_forge", project / "addons" / "cage_forge")
+              for test, expected in (("forge_kernel", "399 checks, 0 failures"), ("forge_workflow", "326 checks, 0 failures")):
+                  shutil.copy2(forge / "tests" / f"{test}.gd", project)
+                  args = [engine, "--headless", "--path", project, "--script", f"res://{test}.gd"]
+                  result = subprocess.run(args, capture_output=True, text=True, timeout=100)
+                  print(result.stdout + result.stderr)
+                  if result.returncode or expected not in result.stdout or "SCRIPT ERROR:" in (result.stdout + result.stderr):
+                      raise SystemExit(f"{test} failed")
+          PY
+      - name: Fetch CI-only GUI regression fixture
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: ci-recipe
+          persist-credentials: false
+          sparse-checkout: .github/release-linux-recovery
+      - name: Prepare disposable GUI test copy
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          LP_NUM_THREADS: '3'
+        run: |
+          set -euo pipefail
+          mkdir -p release-ui
+          python -m pip install -r tools/editor_mcp/requirements.txt Pillow
+          cp -a tools/editor_mcp "$RUNNER_TEMP/forge-release-ui"
+          cp ci-recipe/.github/release-linux-recovery/release_layout_qa.gd "$RUNNER_TEMP/forge-release-ui/tests/"
+          (
+            cd "$RUNNER_TEMP/forge-release-ui"
+            python "$GITHUB_WORKSPACE/ci-recipe/.github/release-linux-recovery/prepare.py"
+          )
+      - name: Verify native GUI edge-chain workflow at a physical 1280x720
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          LP_NUM_THREADS: '3'
+        run: |
+          set -euo pipefail
+          xvfb-run -a -s '-screen 0 1280x720x24' python "$RUNNER_TEMP/forge-release-ui/tests/forge_editor.py" \
+            bin/godot.linuxbsd.editor.x86_64 --output release-ui/fillet --fillet-x11
+      - name: Verify editor version through the actual footer and rendered image
+        shell: bash
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          LP_NUM_THREADS: '3'
+        run: |
+          set -euo pipefail
+          xvfb-run -a -s '-screen 0 1280x720x24' python "$RUNNER_TEMP/forge-release-ui/tests/forge_editor.py" \
+            bin/godot.linuxbsd.editor.x86_64 --output release-ui --version-ui
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          from PIL import Image
+          image = Image.open("release-ui/version-ui.png")
+          x, y, w, h = (round(n) for n in json.loads(Path("release-ui/version-ui.json").read_text())["rect"])
+          assert 0 < w < image.width-x and 0 < h < image.height-y
+          region = image.crop((max(0,x-6), max(0,y-3), min(image.width,x+w+6), min(image.height,y+h+3)))
+          region.resize((region.width*5,region.height*5),Image.Resampling.LANCZOS).save("release-ui/version-footer.png")
+          PY
+          tesseract release-ui/version-footer.png stdout --psm 7 | tee release-ui/version-footer.txt
+          grep -F "$FREECAGER_VERSION" release-ui/version-footer.txt
+      - name: Retain GUI test evidence even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: FreeCager-linux-recovery-ui-evidence
+          path: release-ui/
+          if-no-files-found: warn
+      - name: Package native editor, matching template and Forge/MCP installer
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import plistlib
+          import shutil
+          import subprocess
+          import zipfile
+          out = Path("rt-platform-output").resolve()
+          platform = os.environ["FC_PLATFORM"]
+          arch = os.environ["FC_ARCH"]
+          version = os.environ["FREECAGER_VERSION"]
+          revision = os.environ["FREECAGER_COMMIT"]
+          def binary(target, suffix=""):
+              return Path(f"bin/godot.{platform}.{target}.{arch}{suffix}").resolve()
+          dist = Path("dist").resolve()
+          dist.mkdir()
+          templates = dist / "export_templates"
+          templates.mkdir()
+          for f in ("LICENSE.txt", "COPYRIGHT.txt", "AUTHORS.md"):
+              shutil.copy2(f, dist / f)
+          (dist / "START-HERE.txt").write_text(
+              f"FreeCager {version} | {platform} {arch}\nSource: {revision}\n"
+              "Open FreeCager after extracting the archive. For a release export, use the matching file in export_templates as a custom release template.\n"
+              "The companion Forge-MCP ZIP contains the addon installer and modeling guide. For Apple Silicon or Intel choose the matching architecture rather than Universal.\n"
+              "No Developer ID notarization or Windows signature. Verify the SHA256SUMS.txt in the release before launching.\n"
+              "The hardware GPU was not tested by this job.\n", encoding="utf-8"
+          )
+          if platform == "windows":
+              launch = dist / "FreeCager.console.exe"
+              gui = dist / "FreeCager.exe"
+              shutil.copy2(binary("editor", ".exe"), gui)
+              shutil.copy2(binary("editor", ".console.exe"), launch)
+              for suffix in (".exe", ".console.exe"):
+                  shutil.copy2(binary("template_release", suffix), templates / f"windows_release_x86_64{suffix}")
+              actual = subprocess.check_output(
+                  ["powershell", "-NoProfile", "-Command", "(Get-Item './dist/FreeCager.exe').VersionInfo.ProductVersion"],
+                  text=True,
+              ).strip()
+              assert actual == version, actual
+          elif platform == "macos":
+              app = dist / "FreeCager.app"
+              subprocess.run(["ditto", "misc/dist/macos_tools.app", app], check=True)
+              plist = app / "Contents" / "Info.plist"
+              spec = plistlib.loads(plist.read_bytes())
+              required_os = "13.0" if arch == "arm64" else "11.0"
+              numeric, stage = version.split("-")
+              spec.update(
+                  CFBundleExecutable="FreeCager", CFBundleName="FreeCager", CFBundleDisplayName="FreeCager",
+                  CFBundleIdentifier="io.github.igor-chuk.freecager",
+                  CFBundleShortVersionString=numeric, CFBundleVersion=stage.split(".")[-1],
+                  FreeCagerReleaseVersion=version, LSArchitecturePriority=[arch],
+                  LSMinimumSystemVersion=required_os, LSMinimumSystemVersionByArchitecture={arch: required_os},
+              )
+              plist.write_bytes(plistlib.dumps(spec))
+              subprocess.run(["plutil", "-lint", plist], check=True)
+              launch = app / "Contents" / "MacOS" / "FreeCager"
+              launch.parent.mkdir(exist_ok=True)
+              shutil.copy2(binary("editor"), launch)
+              subprocess.run(["lipo", launch, "-verify_arch", arch], check=True)
+              subprocess.run(["codesign", "--force", "--sign", "-", "--timestamp=none", app], check=True)
+              subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
+              temp_app = Path("macos_template.app")
+              subprocess.run(["ditto", "misc/dist/macos_template.app", temp_app], check=True)
+              tmp_binary = temp_app / "Contents" / "MacOS" / f"godot_macos_release.{arch}"
+              tmp_binary.parent.mkdir(exist_ok=True)
+              shutil.copy2(binary("template_release"), tmp_binary)
+              subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", temp_app, templates / "macos_release.zip"], check=True)
+          else:
+              launch = dist / "FreeCager"
+              shutil.copy2(binary("editor"), launch)
+              shutil.copy2(binary("template_release"), templates / "linux_release.x86_64")
+          actual = subprocess.check_output([launch, "--headless", "--version"], text=True).strip()
+          assert actual == version, actual
+          engine = out / f"FreeCager-{version}-{platform}-{arch}.zip"
+          if platform == "macos":
+              subprocess.run(["ditto", "-c", "-k", "--sequesterRsrc", dist, engine], check=True)
+          else:
+              with zipfile.ZipFile(engine, "w", compression=zipfile.ZIP_DEFLATED) as z:
+                  for p in sorted(dist.rglob("*")):
+                      if p.is_file():
+                          z.write(p, p.relative_to(dist))
+          with zipfile.ZipFile(engine) as z:
+              assert z.testzip() is None
+              assert launch.relative_to(dist).as_posix() in z.namelist()
+          mcp = out / f"FreeCager-{version}-Forge-MCP.zip"
+          # Read Git objects (not working-tree line endings), use fixed ZIP mode
+          # and timestamps so all runners produce byte-for-byte identical copies.
+          tracked = subprocess.check_output(["git", "ls-files", "tools/editor_mcp/", "LICENSE.txt"], text=True)
+          with zipfile.ZipFile(mcp, "w", compression=zipfile.ZIP_STORED) as z:
+              for name in sorted(tracked.splitlines()):
+                  if name.startswith(("tools/editor_mcp/tests/", "tools/editor_mcp/examples/")):
+                      continue
+                  blob = subprocess.check_output(["git", "show", f"HEAD:{name}"])
+                  info = zipfile.ZipInfo(name.removeprefix("tools/"))
+                  info.create_system = 3
+                  info.external_attr = 0o100644 << 16
+                  z.writestr(info, blob)
+          with zipfile.ZipFile(mcp) as z:
+              assert z.testzip() is None
+              assert "editor_mcp/addons/cage_forge/fillet.gd" in z.namelist()
+          lines = []
+          for item in (engine, mcp):
+              with item.open("rb") as f:
+                  lines.append(f"{hashlib.file_digest(f, 'sha256').hexdigest()}  {item.name}")
+          (out / "SHA256SUMS.txt").write_text("\n".join(lines)+"\n", encoding="utf-8")
+          (out / "RELEASE-BUILD.txt").write_text(
+              f"FreeCager {version}\nSource: {revision}\nTarget: {platform} {arch}\n"
+              "Verified version, native editor/runtime binaries, standalone headless exported pack and Forge geometry.\n"
+              "CI build artifacts only; not a published release. No physical GPU qualification.\n",
+              encoding="utf-8",
+          )
+          if platform == "linuxbsd":
+              shutil.copy2("release-ui/version-footer.png", out)
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: FreeCager-0.0.1-beta.2-${{ matrix.platform }}-${{ matrix.arch }}
+          path: rt-platform-output/
+          if-no-files-found: error
+          compression-level: 0
