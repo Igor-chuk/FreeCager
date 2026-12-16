@@ -57,7 +57,8 @@ func scene(root, a):
 		var scripts = EditorInterface.get_script_editor().get_unsaved_files()
 		if not scripts.is_empty():
 			return C.error(
-				"UNSAVED_SCRIPTS", "Save or review open script buffers in FreeCager before saving a scene."
+				"UNSAVED_SCRIPTS",
+				"Save or review open script buffers in FreeCager before saving a scene."
 			)
 		for other in EditorInterface.get_unsaved_scenes():
 			if other != root.scene_file_path:
@@ -171,7 +172,10 @@ func edit(root, a):
 func forge(op, root, a):
 	if not root:
 		return C.error("NO_SCENE")
-	if op not in ["forge_inspect", "forge_capture"]:
+	if (
+		op not in ["forge_inspect", "forge_capture"]
+		and not (op == "forge_render" and a.get("settings") == null)
+	):
 		var denied = _guard(root, a)
 		if denied:
 			return denied
@@ -180,11 +184,17 @@ func forge(op, root, a):
 				"FORGE_CONTEXT_REQUIRED", "Pass scene_id and version from forge_inspect."
 			)
 		if (
-			(op == "forge_export" or (op == "forge_edit" and not a.get("dry_run", true)))
+			(
+				op in ["forge_export", "forge_shot"]
+				or (op == "forge_edit" and not a.get("dry_run", true))
+			)
 			and (not a.get("confirm") is bool or not a.confirm)
 		):
 			return C.error("CONFIRM_REQUIRED", "Review first, then pass confirm=true.")
-		if op == "forge_export" and not C.valid(a.get("path", ""), ["glb"]):
+		if (
+			op in ["forge_export", "forge_shot"]
+			and not C.valid(a.get("path", ""), ["glb"] if op == "forge_export" else ["tscn"])
+		):
 			return C.error("BAD_PATH")
 	var ui = host.get_tree().get_first_node_in_group("_cage_forge_workspace")
 	if (
@@ -302,7 +312,11 @@ func snapshot(root, a):
 					var object = link.callable.get_object()
 					if object is Node:
 						links.append(
-							[str(sig.name), str(root.get_path_to(object)), str(link.callable.get_method())]
+							[
+								str(sig.name),
+								str(root.get_path_to(object)),
+								str(link.callable.get_method())
+							]
 						)
 		if links:
 			entry["signal_connections"] = links
@@ -335,7 +349,9 @@ func snapshot(root, a):
 		else:
 			for prop in prev[path]:
 				if prop not in nodes[path]:
-					diff.append({"path": path, "property": prop, "from": prev[path][prop], "removed": true})
+					diff.append(
+						{"path": path, "property": prop, "from": prev[path][prop], "removed": true}
+					)
 			for prop in nodes[path]:
 				if prev[path].get(prop) != nodes[path][prop]:
 					diff.append(
@@ -382,7 +398,11 @@ func _asset_value(field, seen, depth):
 	if depth > 12:
 		return {"unsupported": true}
 	if field is Resource:
-		return _asset_state(field, seen, depth) if field.is_built_in() else {"external": field.resource_path}
+		return (
+			_asset_state(field, seen, depth)
+			if field.is_built_in()
+			else {"external": field.resource_path}
+		)
 	if field is Array:
 		if field.size() > 1024:
 			return {"unsupported": true}
@@ -433,7 +453,8 @@ func _patch_shared(path, a):
 		)
 	):
 		return C.error(
-			"UNSUPPORTED_SHARED_TYPE", "Use an instance resource edit, or edit the original in Inspector"
+			"UNSUPPORTED_SHARED_TYPE",
+			"Use an instance resource edit, or edit the original in Inspector"
 		)
 	var before = _asset_state(asset, {})
 	if "unsupported" in JSON.stringify(before):
@@ -441,7 +462,8 @@ func _patch_shared(path, a):
 	var cached = ResourceLoader.get_cached_ref(path)
 	if cached and _asset_state(cached, {}) != before:
 		return C.error(
-			"UNSAVED_SHARED_RESOURCE", "Live cached values differ from disk. Resolve in Inspector first."
+			"UNSAVED_SHARED_RESOURCE",
+			"Live cached values differ from disk. Resolve in Inspector first."
 		)
 	var codec = Values.new()
 	var previous = {}

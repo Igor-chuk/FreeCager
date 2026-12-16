@@ -106,6 +106,8 @@ async def exercise(session, project, phase):
             ("forge_export", {"path": "res://denied.glb", "confirm": True}),
         ]:
             await invoke(tool, **stamp(state), **extras, fail="PERMISSION_REQUIRED")
+        await invoke("forge_render")
+        await invoke("forge_render", settings={"mode": "Render"}, fail="PERMISSION_REQUIRED")
         assert not (project / "denied.glb").exists()
         return
     if phase == "reopen":
@@ -133,7 +135,7 @@ async def exercise(session, project, phase):
     desktop = None
     if opts.isolated_x11:
         desktop = Desktop()
-        desktop.inputs((894, 20), (794, 96), "2", (616, 486))
+        desktop.inputs((894, 20), (1057, 587), "2", (544, 485))
     else:
         await invoke(
             "forge_edit",
@@ -184,7 +186,7 @@ async def exercise(session, project, phase):
         assert (await invoke("forge_inspect"))["polygons"] == 6
         desktop.inputs("Control_L+Shift_L+z")
         assert (await invoke("forge_inspect"))["polygons"] == 10
-        desktop.inputs("2", (716, 542), "i")
+        desktop.inputs("2", (643, 537), "i")
         await invoke("history", action="undo", fail="HISTORY_CHANGED")
     else:
         await invoke(
@@ -216,13 +218,13 @@ async def exercise(session, project, phase):
         assert len(clean["parts"]) == 2 and not (await invoke("status"))["unsaved"]
         await invoke("forge_view", **stamp(clean), view="Side", part="Box1", frame_part=True)
         for key, mode, field in [("2", "Face", "face"), ("3", "Edge", "edge"), ("4", "Vertex", "vertex")]:
-            desktop.inputs(key, (593, 512), "Delete", "Tab", "Shift_L+Delete", (593, 512))
+            desktop.inputs(key, (507, 513), "Delete", "Tab", "Shift_L+Delete", (507, 513))
             same = await invoke("forge_inspect", part="Box1")
             assert same["selection"]["mode"] == mode and same["selection"][field] not in [-1, []], same
             assert same["geometry"] == clean["geometry"] and same["parts"] == clean["parts"], same
             assert stamp(same, True) == stamp(clean, True)
             assert not (await invoke("status"))["unsaved"]
-        for activate in ["Delete", (955, 713)]:
+        for activate in ["Delete", (1080, 697)]:
             await invoke("forge_view", **stamp(clean), part="Spare", frame_part=True)
             desktop.inputs("1", activate)
             deleted = await invoke("forge_inspect")
@@ -276,7 +278,51 @@ async def exercise(session, project, phase):
     assert "metadata/_cage_forge_v1" in (project / "lab.tscn").read_text()
     shutil.copyfile(project / "lab.tscn", out / "lab.tscn")
     assert (project / "asset.glb.import").is_file()
-    await invoke("graphics")
+    machine = await invoke("graphics")
+    prior = await invoke("forge_render")
+    assert prior["renderer"] == machine["renderer"] and prior["trace_in_editor"] is False
+    snapshot = await invoke("status")
+    context = {"scene_id": snapshot["scene_id"], "version": snapshot["version"]}
+    if desktop:
+        desktop.inputs((1186, 96))
+        assert (await invoke("forge_render"))["look"]["mode"] == "Render"
+    mode = await invoke(
+        "forge_render",
+        **context,
+        settings={
+            "mode": "Render",
+            "lighting": "Warm",
+            "shadows": True,
+            "ground": True,
+            "effects": True,
+            "exposure": 0.3,
+            "light_yaw": 30,
+        },
+    )
+    assert mode["shadow_active"] and mode["ground_active"], mode
+    assert mode["screen_effects_active"] == (mode["renderer"] == "forward_plus")
+    await asyncio.sleep(0.6)
+    await invoke("capture", view="editor", width=1500, shot="04-native-render")
+    data = await invoke("forge_inspect")
+    shot = {"model": data["model"], "source_id": data["source_id"], **context}
+    await invoke("forge_shot", **shot, path="res://RenderShot.tscn", fail="CONFIRM_REQUIRED")
+    await invoke("forge_shot", **shot, path="res://../escape.tscn", confirm=True, fail="BAD_PATH")
+    r = await invoke(
+        "forge_shot", **shot, path="res://RenderShot.tscn", trace=mode["runtime_trace_available"], confirm=True
+    )
+    assert r["runtime_trace_requested"] == mode["runtime_trace_available"], r
+    b = (project / "RenderShot.tscn").read_bytes()
+    assert b"Camera3D" in b and b"DirectionalLight3D" in b and b"_cage_forge_v1" not in b
+    shutil.copyfile(project / "RenderShot.tscn", out / "RenderShot.tscn")
+    await invoke("forge_shot", **shot, path="res://RenderShot.tscn", confirm=True, fail="FORGE_INVALID")
+    await invoke("forge_render", **context, settings={"shadows": False, "ground": False})
+    mode = await invoke("forge_render")
+    assert not mode["shadow_active"] and not mode["ground_active"], mode
+    fixed = await invoke("forge_view", **stamp(data), view="Side", frame_size=4, target=[0, 0.3, 0])
+    assert fixed["view"] == "Side" and fixed["target"] == [0, 0.3, 0] and fixed["frame_size"] == 4, fixed
+    await invoke("forge_render", **context, settings={"mode": "Model"})
+    post = await invoke("status")
+    assert [post[k] for k in ["version", "unsaved"]] == [snapshot[k] for k in ["version", "unsaved"]], post
 
 
 async def main():

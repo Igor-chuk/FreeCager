@@ -28,6 +28,7 @@ Finish = Literal[
     "gunmetal",
     "satin",
     "void",
+    "soot",
     "leather",
     "reflector",
     "whiteled",
@@ -99,6 +100,18 @@ class Shape(BaseModel):
     )
 
 
+class RenderLook(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    mode: Literal["Model", "Render"] | None = None
+    lighting: Literal["Neutral", "Warm", "Overcast"] | None = None
+    shadows: bool | None = None
+    ground: bool | None = None
+    effects: bool | None = None
+    key: float | None = Field(None, ge=0.1, le=4)
+    exposure: float | None = Field(None, ge=-2, le=2)
+    light_yaw: float | None = Field(None, ge=-180, le=180)
+
+
 def register(server, call):
     @server.tool()
     async def forge_inspect(
@@ -131,15 +144,17 @@ def register(server, call):
         model: Name,
         scene_id: str,
         version: int,
-        view: Literal["Studio", "Side", "Front", "Rear", "Top", "Keep"] = "Keep",
+        view: Literal["Studio", "Side", "Other side", "Front", "Rear", "Top", "Keep"] = "Keep",
         part: str = "",
         face: Index | None = None,
         edge: Edge | None = None,
         vertex: Index | None = None,
         frame_part: bool = False,
+        frame_size: Annotated[float, Field(ge=0.01, le=40000)] | None = None,
+        target: XYZ | None = None,
         guides: bool = True,
     ) -> t.CallToolResult:
-        """Switch to Forge, optionally select one part/component and frame it. Changes editor view, requires edit access. Side looks down -Z; Front from -X. Wait a frame before forge_capture."""
+        """Switch to Forge, optionally select one part/component and frame it. Changes editor view, requires edit access. Side looks down -Z; Front from -X. For an exact orthographic scale, pass both frame_size (vertical units) and target XYZ. Wait a frame before forge_capture."""
         return await call("forge_view", locals())
 
     @server.tool()
@@ -153,3 +168,25 @@ def register(server, call):
     ) -> t.CallToolResult:
         """Export a new res://*.glb from this model in local space, with in-memory GLB reimport verification. Requires edit and confirm=true. Never overwrites or saves the scene; use scene(save) to retain editable topology."""
         return await call("forge_export", locals())
+
+    @server.tool()
+    async def forge_render(
+        settings: RenderLook | None = None, scene_id: str = "", version: int | None = None
+    ) -> t.CallToolResult:
+        """Read active native renderer, device, lights and effects with no arguments. Set isolated preview settings with edit access plus scene_id and version. The preview never changes the project or claims live hardware RT. Use forge_capture after a render frame."""
+        args = locals().copy()
+        args["settings"] = settings.model_dump(mode="json", exclude_none=True) if settings is not None else None
+        return await call("forge_render", args)
+
+    @server.tool()
+    async def forge_shot(
+        model: Name,
+        path: str,
+        scene_id: str,
+        version: int,
+        confirm: bool = False,
+        source_id: str = "",
+        trace: bool = False,
+    ) -> t.CallToolResult:
+        """Save a NEW scene with this exact native mesh, current camera and lit Render preset. Requires edit and confirm=true. trace=true opts this shot into the FreeCager runtime GPU Auto node, which is not active in the editor and falls back on unsupported devices. Nothing is changed or opened in the active scene."""
+        return await call("forge_shot", locals())

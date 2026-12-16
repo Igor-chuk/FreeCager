@@ -4,130 +4,450 @@ All parts go through Forge's bounded solid authoring operations. No imported
 mesh, simulation, inferred internal engineering, textures, or Blender API.
 Coordinates are art units, not a mechanical specification.
 """
+
 from math import asin, atan2, cos, degrees, hypot, radians, sin
 import json
 from pathlib import Path
 
-out=[]
+out = []
 
-def put(op,id,finish,**kw):
-    out.append(dict(op=op,part=id,finish=finish,**kw))
+
+def put(op, id, finish, **kw):
+    out.append(dict(op=op, part=id, finish=finish, **kw))
+
 
 def pair(id):
-    out.append(dict(op="duplicate",part=id,mirror="z",**{"as":id+"_R"}))
+    out.append(dict(op="duplicate", part=id, mirror="z", **{"as": id + "_R"}))
 
-def cube(id,at,size,finish="carbon",ch=.27,rot=(0,0,0)):
-    put("box",id,finish,at=at,size=size,chamfer=ch,rotate=rot)
 
-def loft(id,sec,finish="carbon",ch=.32):
-    put("loft",id,finish,rings=sec,chamfer=ch)
+def cube(id, at, size, finish="carbon", ch=0.27, rot=(0, 0, 0)):
+    put("box", id, finish, at=at, size=size, chamfer=ch, rotate=rot)
 
-def lathe(id,y,z,radial,finish="gunmetal",sides=48,bands=(),rot=(0,0,0),x=0):
-    put("lathe",id,finish,radial=radial,sides=sides,bands=bands,at=[x,y,z],rotate=rot)
 
-def cylinder(id,at,radius,length,finish="gunmetal",rot=(0,0,0),sides=24):
-    put("cylinder",id,finish,at=at,radius=radius,length=length,rotate=rot,sides=sides)
+def loft(id, sec, finish="carbon", ch=0.32):
+    put("loft", id, finish, rings=sec, chamfer=ch)
 
-def strut(id,a,b,radius,finish="gunmetal",sides=16):
-    x,y,z=(j-i for i,j in zip(a,b))
-    length=hypot(x,y,z)
-    cylinder(id,[(i+j)/2 for i,j in zip(a,b)],radius,length,finish,(0,degrees(atan2(-z,x)),degrees(asin(y/length))),sides)
 
-def plate(id,xy,z,depth,finish="carbon",sweep=(0,0),rot=(0,0,0),pos=(0,0)):
-    area=sum(xy[i-1][0]*y-xy[i-1][1]*x for i,(x,y) in enumerate(xy))
-    put("profile",id,finish,outline=xy if area>0 else xy[::-1],depth=depth,sweep=sweep,rotate=rot,at=[*pos,z])
+def lathe(id, y, z, radial, finish="gunmetal", sides=48, bands=(), rot=(0, 0, 0), x=0):
+    put("lathe", id, finish, radial=radial, sides=sides, bands=bands, at=[x, y, z], rotate=rot)
+
+
+def cylinder(id, at, radius, length, finish="gunmetal", rot=(0, 0, 0), sides=24):
+    put("cylinder", id, finish, at=at, radius=radius, length=length, rotate=rot, sides=sides)
+
+
+def strut(id, a, b, radius, finish="gunmetal", sides=16):
+    x, y, z = (j - i for i, j in zip(a, b))
+    length = hypot(x, y, z)
+    cylinder(
+        id,
+        [(i + j) / 2 for i, j in zip(a, b)],
+        radius,
+        length,
+        finish,
+        (0, degrees(atan2(-z, x)), degrees(asin(y / length))),
+        sides,
+    )
+
+
+def plate(id, xy, z, depth, finish="carbon", sweep=(0, 0), rot=(0, 0, 0), pos=(0, 0)):
+    area = sum(xy[i - 1][0] * y - xy[i - 1][1] * x for i, (x, y) in enumerate(xy))
+    put("profile", id, finish, outline=xy if area > 0 else xy[::-1], depth=depth, sweep=sweep, rotate=rot, at=[*pos, z])
+
 
 # Real front geometry first: broad dark assembled nose, not a bright hood decal.
-loft("Nose__Cowl",[[-2.56,.51,0,.121,.267],[-2.34,.563,0,.177,.394],[-1.63,.655,0,.357,.493],[-1.12,.782,0,.462,.476],[-.93,.596,0,.266,.386]],"carbon",.37)
-loft("Nose__UpperDeck",[[-2.54,.644,0,.023,.191],[-2.12,.842,0,.019,.244],[-1.13,1.238,0,.021,.258],[-1.026,1.188,0,.029,.239]],"panel",.29)
-loft("Nose__Underside",[[-2.523,.393,0,.048,.221],[-2.17,.324,0,.137,.335],[-1.5,.283,0,.113,.402],[-.93,.22,0,.08,.35]],"void",.43)
-cube("Nose__LampInset",(-2.569,.507,0),(.031,.125,.482),"void",.34)
-cube("Nose__Lamp",(-2.592,.507,0),(.019,.072,.408),"whiteled",.17)
-for i in range(2,9):
-    cube(f"Nose__Slot{i}",(-2.608,.507,(i-5)*.039),(.011,.082,.0045),"carbon",0)
-loft("Body__Spine",[[-2.12,.135,0,.143,.256],[-1.66,.106,0,.282,.351],[-.85,.252,0,.379,.414],[.46,.148,0,.424,.422],[1.37,.425,0,.192,.366],[1.92,.79,0,.089,.274]],"void")
-loft("Body__Console",[[-1.19,.808,0,.213,.428],[-.89,.789,0,.215,.449],[-.35,.722,0,.199,.420],[.224,.633,0,.159,.334]],"carbon",.44)
-loft("Body__Belly",[[-1.66,-.592,0,.097,.251],[-1.28,-.59,0,.228,.371],[-.17,-.579,0,.122,.383],[1.11,-.615,0,.116,.268],[1.59,-.55,0,.085,.239]],"carbon",.46)
-plate("Body__Cheek",[(-2.22,.412),(-1.62,.36),(-.94,.478),(-1.05,.72),(-1.56,.744)],.405,.091,"panel",sweep=(.04,-.047));pair("Body__Cheek")
-plate("Body__VentBed",[(-.894,.84),(-.667,.464),(.134,.325),(-.043,.698)],.406,.056,"carbon");pair("Body__VentBed")
-plate("Body__Vent",[(-.799,.774),(-.623,.517),(.009,.412),(-.117,.66)],.439,.024,"void");pair("Body__Vent")
+loft(
+    "Nose__Cowl",
+    [
+        [-2.56, 0.51, 0, 0.121, 0.267],
+        [-2.34, 0.563, 0, 0.177, 0.394],
+        [-1.63, 0.655, 0, 0.357, 0.493],
+        [-1.12, 0.782, 0, 0.462, 0.476],
+        [-0.93, 0.596, 0, 0.266, 0.386],
+    ],
+    "carbon",
+    0.37,
+)
+loft(
+    "Nose__UpperDeck",
+    [
+        [-2.54, 0.644, 0, 0.023, 0.191],
+        [-2.12, 0.842, 0, 0.019, 0.244],
+        [-1.13, 1.238, 0, 0.021, 0.258],
+        [-1.026, 1.188, 0, 0.029, 0.239],
+    ],
+    "panel",
+    0.29,
+)
+loft(
+    "Nose__Underside",
+    [
+        [-2.523, 0.416, 0, 0.036, 0.221],
+        [-2.17, 0.429, 0, 0.101, 0.335],
+        [-1.5, 0.408, 0, 0.113, 0.402],
+        [-0.93, 0.22, 0, 0.08, 0.35],
+    ],
+    "void",
+    0.43,
+)
+cube("Nose__LampInset", (-2.569, 0.507, 0), (0.031, 0.125, 0.482), "void", 0.34)
+cube("Nose__Lamp", (-2.592, 0.507, 0), (0.019, 0.072, 0.408), "whiteled", 0.17)
+for i in range(2, 9):
+    cube(f"Nose__Slot{i}", (-2.608, 0.507, (i - 5) * 0.039), (0.011, 0.082, 0.0045), "carbon", 0)
+loft(
+    "Body__Spine",
+    [
+        [-1.872, 0.135, 0, 0.143, 0.256],
+        [-1.66, 0.106, 0, 0.282, 0.351],
+        [-0.85, 0.252, 0, 0.379, 0.414],
+        [0.46, 0.148, 0, 0.424, 0.422],
+        [1.37, 0.425, 0, 0.192, 0.366],
+        [1.92, 0.79, 0, 0.089, 0.274],
+    ],
+    "void",
+)
+loft(
+    "Body__Console",
+    [
+        [-1.19, 0.808, 0, 0.213, 0.428],
+        [-0.89, 0.789, 0, 0.215, 0.449],
+        [-0.35, 0.722, 0, 0.199, 0.420],
+        [0.224, 0.633, 0, 0.159, 0.334],
+    ],
+    "carbon",
+    0.44,
+)
+loft(
+    "Body__Belly",
+    [
+        [-1.66, -0.592, 0, 0.097, 0.251],
+        [-1.28, -0.59, 0, 0.228, 0.371],
+        [-0.17, -0.579, 0, 0.122, 0.383],
+        [1.11, -0.615, 0, 0.116, 0.268],
+        [1.59, -0.55, 0, 0.085, 0.239],
+    ],
+    "carbon",
+    0.46,
+)
+plate(
+    "Body__Cheek",
+    [(-2.22, 0.412), (-1.62, 0.36), (-0.94, 0.478), (-1.05, 0.72), (-1.56, 0.744)],
+    0.405,
+    0.091,
+    "panel",
+    sweep=(0.04, -0.047),
+)
+pair("Body__Cheek")
+plate("Body__VentBed", [(-0.894, 0.84), (-0.667, 0.464), (0.134, 0.325), (-0.043, 0.698)], 0.406, 0.056, "carbon")
+pair("Body__VentBed")
+plate("Body__Vent", [(-0.799, 0.774), (-0.623, 0.517), (0.009, 0.412), (-0.117, 0.66)], 0.439, 0.024, "void")
+pair("Body__Vent")
 for i in range(4):
-    #[upper & lower ends trace the bezel inside the recess]
-    x=-.675+i*.125
-    strut("Body__VentRib"+str(i),(x,.725-i*.022,.454),(x+.109,.564-i*.03,.454),.009,"gunmetal",6)
-    pair("Body__VentRib"+str(i))
-plate("Body__ArmourKnee",[(-1.662,.399),(-1.064,.459),(-.394,.166),(.358,-.294),(.328,-.494),(-.214,-.479)],.437,.097,"carbon",sweep=(.027,-.045));pair("Body__ArmourKnee")
-plate("Body__ArmourRail",[(-.13,.325),(.337,.48),(1.274,.688),(1.681,.642),(1.295,.377),(.588,.186),(.281,.065)],.371,.092,"panel",sweep=(.062,-.03));pair("Body__ArmourRail")
-plate("Body__Insulator",[(-.198,-.409),(.335,-.473),(1.059,-.3),(1.332,.044),(.813,.011)],.396,.041,"void");pair("Body__Insulator")
-for i,(x,y,z) in enumerate([(-1.62,.38,.462),(-.544,.193,.489),(.261,-.37,.489),(.321,.373,.423)]):
-    cylinder(f"Body__Rivet{i}",(x,y,z),.013,.014,"gunmetal",rot=(0,-90,0),sides=8);pair(f"Body__Rivet{i}")
+    # [upper & lower ends trace the bezel inside the recess]
+    x = -0.675 + i * 0.125
+    strut(
+        "Body__VentRib" + str(i),
+        (x, 0.725 - i * 0.022, 0.454),
+        (x + 0.109, 0.564 - i * 0.03, 0.454),
+        0.009,
+        "gunmetal",
+        6,
+    )
+    pair("Body__VentRib" + str(i))
+plate(
+    "Body__ArmourKnee",
+    [(-1.662, 0.399), (-1.064, 0.459), (-0.394, 0.166), (0.358, -0.294), (0.328, -0.494), (-0.214, -0.479)],
+    0.437,
+    0.097,
+    "carbon",
+    sweep=(0.027, -0.045),
+)
+pair("Body__ArmourKnee")
+plate(
+    "Body__ArmourRail",
+    [(-0.13, 0.325), (0.337, 0.48), (1.274, 0.688), (1.681, 0.642), (1.295, 0.377), (0.588, 0.186), (0.281, 0.065)],
+    0.371,
+    0.092,
+    "panel",
+    sweep=(0.062, -0.03),
+)
+pair("Body__ArmourRail")
+plate(
+    "Body__Insulator",
+    [(-0.198, -0.409), (0.335, -0.473), (1.059, -0.3), (1.332, 0.044), (0.813, 0.011)],
+    0.396,
+    0.041,
+    "void",
+)
+pair("Body__Insulator")
+for i, (x, y, z) in enumerate([
+    (-1.62, 0.38, 0.462),
+    (-0.544, 0.193, 0.489),
+    (0.261, -0.37, 0.489),
+    (0.321, 0.373, 0.423),
+]):
+    cylinder(f"Body__Rivet{i}", (x, y, z), 0.013, 0.014, "gunmetal", rot=(0, -90, 0), sides=8)
+    pair(f"Body__Rivet{i}")
 
 # Seat crest, upholstered rounded sections and narrow separate grabrail.
-loft("Seat__Pan",[[.092,.585,0,.103,.292],[.52,.56,0,.097,.329],[1.132,.64,0,.088,.346],[1.554,.93,0,.061,.325]],"carbon",.42)
-loft("Seat__Welt",[[.15,.694,0,.029,.254],[.30,.678,0,.033,.304],[.91,.697,0,.038,.315],[1.264,.754,0,.055,.33],[1.591,1.011,0,.022,.315]],"gunmetal",.51)
-loft("Seat__Pad",[[.151,.737,0,.079,.245],[.33,.744,0,.092,.296],[.896,.756,0,.089,.308],[1.208,.804,0,.096,.331],[1.385,.926,0,.115,.328],[1.542,1.092,0,.096,.318]],"leather",.59)
-loft("Seat__Tail",[[1.378,.813,0,.17,.343],[1.563,1.014,0,.167,.378],[1.987,.988,0,.111,.321],[2.438,.918,0,.062,.262],[2.533,.874,0,.039,.224]],"carbon",.29)
-loft("Seat__Kamm",[[1.55,.819,0,.046,.337],[1.76,.777,0,.07,.327],[2.491,.804,0,.051,.248]],"void",.40)
-cube("Seat__RearLamp",(2.506,.828,0),(.049,.044,.474),"redled",.25,(0,0,18))
+loft(
+    "Seat__Pan",
+    [
+        [0.092, 0.585, 0, 0.103, 0.292],
+        [0.52, 0.56, 0, 0.097, 0.329],
+        [1.132, 0.64, 0, 0.088, 0.346],
+        [1.554, 0.93, 0, 0.061, 0.325],
+    ],
+    "carbon",
+    0.42,
+)
+loft(
+    "Seat__Welt",
+    [
+        [0.15, 0.694, 0, 0.029, 0.254],
+        [0.30, 0.678, 0, 0.033, 0.304],
+        [0.91, 0.697, 0, 0.038, 0.315],
+        [1.264, 0.754, 0, 0.055, 0.33],
+        [1.591, 1.011, 0, 0.022, 0.315],
+    ],
+    "gunmetal",
+    0.51,
+)
+loft(
+    "Seat__Pad",
+    [
+        [0.151, 0.737, 0, 0.079, 0.245],
+        [0.33, 0.765, 0, 0.122, 0.296],
+        [0.896, 0.776, 0, 0.117, 0.308],
+        [1.208, 0.804, 0, 0.096, 0.331],
+        [1.385, 0.926, 0, 0.115, 0.328],
+        [1.542, 1.092, 0, 0.096, 0.318],
+    ],
+    "leather",
+    0.59,
+)
+loft(
+    "Seat__Tail",
+    [
+        [1.378, 0.813, 0, 0.17, 0.343],
+        [1.563, 1.014, 0, 0.167, 0.378],
+        [1.987, 0.988, 0, 0.111, 0.321],
+        [2.438, 0.918, 0, 0.062, 0.262],
+        [2.533, 0.874, 0, 0.039, 0.224],
+    ],
+    "carbon",
+    0.29,
+)
+loft(
+    "Seat__Kamm",
+    [[1.55, 0.819, 0, 0.046, 0.337], [1.76, 0.777, 0, 0.07, 0.327], [2.491, 0.804, 0, 0.051, 0.248]],
+    "void",
+    0.40,
+)
+cube("Seat__RearLamp", (2.506, 0.828, 0), (0.049, 0.044, 0.474), "redled", 0.25, (0, 0, 18))
 
 # Round external housing and deep cosmetic pockets. Coordinates are for shape only.
-lathe("Pod__IntakeCowl",-.14,0,[[-1.8,.385],[-1.99,.414],[-2.033,.448],[-2.005,.48],[-1.86,.513],[-1.6,.506],[-1.43,.466]],"void",56,["void","carbon","satin","gunmetal","carbon","gunmetal"])
-lathe("Pod__FrontFlange",-.14,0,[[-1.75,.471],[-1.725,.519],[-1.664,.518],[-1.623,.482]],"gunmetal",56,["gunmetal","panel","gunmetal"])
+lathe(
+    "Pod__IntakeCowl",
+    -0.24,
+    0,
+    [[-1.8, 0.385], [-2.071, 0.414], [-2.097, 0.448], [-2.065, 0.48], [-1.86, 0.513], [-1.6, 0.506], [-1.43, 0.466]],
+    "void",
+    56,
+    ["void", "carbon", "satin", "gunmetal", "carbon", "gunmetal"],
+)
+lathe(
+    "Pod__FrontFlange",
+    -0.24,
+    0,
+    [[-1.75, 0.471], [-1.725, 0.519], [-1.664, 0.518], [-1.623, 0.482]],
+    "gunmetal",
+    56,
+    ["gunmetal", "panel", "gunmetal"],
+)
 for i in range(16):
-    a=i*360/16
-    cube(f"Pod__Vane{i:02}",(-1.91,-.14+.276*cos(radians(a)),.276*sin(radians(a))),(.074,.249,.046),"void",.16,(a,23,0))
-lathe("Pod__Spinner",-.14,0,[[-1.99,.041],[-1.974,.09],[-1.931,.15],[-1.862,.177],[-1.759,.176]],"carbon",40)
-lathe("Pod__CentralSleeve",-.13,0,[[-1.48,.401],[-.84,.463],[-.27,.44],[.15,.378],[.74,.376],[1.01,.422],[1.13,.462]],"void",48,["carbon","carbon","void","void","gunmetal","gunmetal"])
-lathe("Pod__RearBarrel",-.14,0,[[.87,.443],[1.018,.482],[1.39,.474],[1.591,.455],[1.66,.473],[1.843,.48],[1.943,.452],[2.05,.462]],"gunmetal",56,["satin","gunmetal","gunmetal","satin","gunmetal","panel","carbon"])
-lathe("Pod__NozzleLip",-.14,0,[[1.94,.439],[2.011,.477],[2.212,.47],[2.503,.406],[2.568,.363],[2.542,.324],[2.335,.309],[2.15,.271],[2.018,.26]],"void",64,["gunmetal","carbon","gunmetal","panel","satin","gunmetal","carbon","void"])
-for i,(x,l,r,mat) in enumerate([(.58,.033,.407,"satin"),(.672,.025,.415,"gunmetal"),(.77,.035,.419,"gunmetal"),(.887,.027,.46,"satin"),(1.438,.022,.478,"satin"),(1.624,.016,.481,"void"),(1.688,.03,.497,"gunmetal"),(1.887,.033,.498,"gunmetal"),(1.981,.032,.483,"satin")]):
-    cylinder(f"Pod__Rim{i}",(x,-.14,0),r,l,mat,sides=48)
-for i in [-2,-1,0,1,2]:
-    a=radians(i*17)
-    cylinder(f"Pod__SleeveRib{i+2}",(.436,-.14+.402*sin(a),.402*cos(a)),.014,.75,"gunmetal",sides=8)
-    pair(f"Pod__SleeveRib{i+2}")
-for n,a,b,r in [
-    ("Stay",(-1.45,.285,.42),(-1.219,-.34,.54),.052),
-    ("ReturnPipe",(-.446,-.602,.446),(.561,-.593,.433),.038),
-    ("PipeBend",(.56,-.593,.433),(.813,-.436,.43),.038),
+    a = i * 360 / 16
+    cube(
+        f"Pod__Vane{i:02}",
+        (-1.947, -0.24 + 0.274 * cos(radians(a)), 0.276 * sin(radians(a))),
+        (0.074, 0.249, 0.046),
+        "soot",
+        0.16,
+        (a, 23, 0),
+    )
+lathe(
+    "Pod__Spinner",
+    -0.24,
+    0,
+    [[-2.024, 0.03], [-2.003, 0.081], [-1.965, 0.13], [-1.886, 0.149], [-1.763, 0.156]],
+    "carbon",
+    40,
+)
+lathe(
+    "Pod__CentralSleeve",
+    -0.13,
+    0,
+    [[-1.48, 0.401], [-0.84, 0.463], [-0.27, 0.44], [0.15, 0.378], [0.74, 0.376], [1.01, 0.422], [1.13, 0.462]],
+    "void",
+    48,
+    ["carbon", "carbon", "void", "void", "gunmetal", "gunmetal"],
+)
+lathe(
+    "Pod__RearBarrel",
+    -0.14,
+    0,
+    [
+        [0.87, 0.443],
+        [1.018, 0.482],
+        [1.39, 0.474],
+        [1.591, 0.455],
+        [1.66, 0.473],
+        [1.843, 0.48],
+        [1.943, 0.452],
+        [2.05, 0.462],
+    ],
+    "gunmetal",
+    56,
+    ["satin", "gunmetal", "gunmetal", "satin", "gunmetal", "panel", "carbon"],
+)
+lathe(
+    "Pod__NozzleLip",
+    -0.14,
+    0,
+    [
+        [1.94, 0.439],
+        [2.011, 0.477],
+        [2.212, 0.47],
+        [2.503, 0.406],
+        [2.568, 0.363],
+        [2.542, 0.324],
+        [2.335, 0.309],
+        [2.153, 0.253],
+        [2.018, 0.225],
+    ],
+    "soot",
+    64,
+    ["gunmetal", "carbon", "gunmetal", "panel", "satin", "gunmetal", "carbon", "void"],
+)
+for i, (x, l, r, mat) in enumerate([
+    (0.58, 0.033, 0.407, "satin"),
+    (0.672, 0.025, 0.415, "gunmetal"),
+    (0.77, 0.035, 0.419, "gunmetal"),
+    (0.887, 0.027, 0.46, "satin"),
+    (1.438, 0.022, 0.478, "satin"),
+    (1.624, 0.016, 0.481, "void"),
+    (1.688, 0.03, 0.497, "gunmetal"),
+    (1.887, 0.033, 0.498, "gunmetal"),
+    (1.981, 0.032, 0.483, "satin"),
+]):
+    cylinder(f"Pod__Rim{i}", (x, -0.14, 0), r, l, mat, sides=48)
+for i in [-2, -1, 0, 1, 2]:
+    a = radians(i * 17)
+    cylinder(
+        f"Pod__SleeveRib{i + 2}", (0.436, -0.14 + 0.402 * sin(a), 0.402 * cos(a)), 0.014, 0.75, "gunmetal", sides=8
+    )
+    pair(f"Pod__SleeveRib{i + 2}")
+for n, a, b, r in [
+    ("Stay", (-1.45, 0.285, 0.42), (-1.219, -0.34, 0.54), 0.052),
+    ("ReturnPipe", (-0.446, -0.602, 0.446), (0.561, -0.593, 0.433), 0.038),
+    ("PipeBend", (0.56, -0.593, 0.433), (0.813, -0.436, 0.43), 0.038),
 ]:
-    strut("Pod__"+n,a,b,r);pair("Pod__"+n)
+    strut("Pod__" + n, a, b, r)
+    pair("Pod__" + n)
 
 # Side marker blocks with four opaque reflectors (no holes or functional innards).
-loft("Markers__Housing",[[-1.705,-.191,.605,.199,.184],[-1.64,-.19,.618,.241,.193],[-.77,-.19,.618,.222,.194],[-.616,-.19,.579,.172,.158]],"carbon",.33)
+loft(
+    "Markers__Housing",
+    [
+        [-1.705, -0.191, 0.605, 0.199, 0.184],
+        [-1.64, -0.19, 0.618, 0.241, 0.193],
+        [-0.77, -0.19, 0.618, 0.222, 0.194],
+        [-0.616, -0.19, 0.579, 0.172, 0.158],
+    ],
+    "carbon",
+    0.33,
+)
 pair("Markers__Housing")
-cube("Markers__DarkBezel",(-1.726,-.191,.617),(.046,.391,.345),"void",.23);pair("Markers__DarkBezel")
-for i,(y,z) in enumerate([(-.095,.541),(-.095,.694),(-.281,.541),(-.281,.694)]):
-    lathe(f"Markers__Reflector{i}",y,z,[[0,.028],[.011,.057],[.032,.062],[.05,.054]],"reflector",24,rot=(0,180,0),x=-1.718)
+cube("Markers__DarkBezel", (-1.726, -0.191, 0.617), (0.046, 0.391, 0.345), "void", 0.23)
+pair("Markers__DarkBezel")
+for i, (y, z) in enumerate([(-0.095, 0.541), (-0.095, 0.694), (-0.281, 0.541), (-0.281, 0.694)]):
+    lathe(
+        f"Markers__Reflector{i}",
+        y,
+        z,
+        [[0, 0.028], [0.011, 0.057], [0.032, 0.062], [0.05, 0.054]],
+        "reflector",
+        24,
+        rot=(0, 180, 0),
+        x=-1.718,
+    )
     pair(f"Markers__Reflector{i}")
-cube("Markers__Rib",(-1.235,-.183,.818),(.771,.062,.014),"panel",.17);pair("Markers__Rib")
+cube("Markers__Rib", (-1.235, -0.183, 0.818), (0.771, 0.062, 0.014), "panel", 0.17)
+pair("Markers__Rib")
 
 # Four swept, asymmetric vanes; front pair sits lower and ahead. Thin side tabs.
-loft("Fins__Shoulder",[[-1.932,.332,.402,.027,.053],[-1.528,.291,.536,.095,.145],[-1.24,.256,.638,.037,.223],[-.977,.253,.588,.021,.159]],"carbon",.21)
+loft(
+    "Fins__Shoulder",
+    [
+        [-1.932, 0.332, 0.402, 0.027, 0.053],
+        [-1.528, 0.291, 0.536, 0.095, 0.145],
+        [-1.24, 0.256, 0.638, 0.037, 0.223],
+        [-0.977, 0.253, 0.588, 0.021, 0.159],
+    ],
+    "carbon",
+    0.21,
+)
 pair("Fins__Shoulder")
 # Build profile in x/y and swing around X: broad planform and bounded taper, not blocks.
-plate("Fins__FrontRunner",[(-2.106,-1.43),(-1.871,-1.392),(-.706,-.719),(-.518,-.48),(-.817,-.448),(-1.912,-1.071)],0,.094,"carbon",rot=(48,0,0),pos=(0,-.286))
+plate(
+    "Fins__FrontRunner",
+    [(-2.106, -1.58), (-1.871, -1.53), (-0.706, -0.719), (-0.518, -0.48), (-0.817, -0.448), (-1.912, -1.071)],
+    0,
+    0.094,
+    "carbon",
+    rot=(53, 0, 0),
+    pos=(0, -0.286),
+)
 # Adjust origin and sweep to place broad thin runners laterally outside the pod.
 # Positive local y maps to positive z; this authored profile flares to negative z.
 pair("Fins__FrontRunner")
-plate("Fins__RearRunner",[(1.018,-.537),(1.378,-.55),(2.23,-1.357),(1.955,-1.347),(.987,-.927),(.777,-.739)],.08,.092,"carbon",rot=(44,0,0),pos=(0,-.292))
+plate(
+    "Fins__RearRunner",
+    [(1.018, -0.537), (1.378, -0.55), (2.23, -1.25), (1.955, -1.23), (0.987, -0.927), (0.777, -0.739)],
+    0.0,
+    0.073,
+    "carbon",
+    rot=(47, 0, 0),
+    pos=(0, -0.20),
+)
 pair("Fins__RearRunner")
 
 # Tubular steering assembly; four visible fastenings and slim drop levers.
-strut("Controls__Stem",(-1.08,1.048,.104),(-.894,1.42,.175),.043,"gunmetal");pair("Controls__Stem")
-strut("Controls__Bar",(-.961,1.433,.155),(-.818,1.543,.395),.038,"carbon");pair("Controls__Bar")
-strut("Controls__Grip",(-.836,1.516,.403),(-.69,1.395,.917),.063,"leather",24);pair("Controls__Grip")
-strut("Controls__Lever",(-.787,1.44,.446),(-.683,1.296,.853),.017,"gunmetal",10);pair("Controls__Lever")
-cube("Controls__Clamp",(-.832,1.525,.37),(.139,.12,.174),"carbon",.23,(0,12,9));pair("Controls__Clamp")
-cube("Controls__Instrument",(-.995,1.415,0),(.188,.132,.341),"void",.30,(0,0,31))
-cube("Controls__Glass",(-.939,1.472,0),(.129,.034,.26),"panel",.25,(0,0,31))
+strut("Controls__Stem", (-1.08, 1.048, 0.104), (-0.894, 1.42, 0.175), 0.043, "gunmetal")
+pair("Controls__Stem")
+strut("Controls__Bar", (-0.961, 1.433, 0.155), (-0.818, 1.543, 0.395), 0.038, "carbon")
+pair("Controls__Bar")
+strut("Controls__Grip", (-0.836, 1.516, 0.403), (-0.69, 1.395, 0.917), 0.063, "leather", 24)
+pair("Controls__Grip")
+strut("Controls__Lever", (-0.787, 1.44, 0.446), (-0.683, 1.296, 0.853), 0.017, "gunmetal", 10)
+pair("Controls__Lever")
+cube("Controls__Clamp", (-0.832, 1.525, 0.37), (0.139, 0.12, 0.174), "carbon", 0.23, (0, 12, 9))
+pair("Controls__Clamp")
+cube("Controls__Instrument", (-0.995, 1.415, 0), (0.188, 0.132, 0.341), "void", 0.30, (0, 0, 31))
+cube("Controls__Glass", (-0.939, 1.472, 0), (0.129, 0.034, 0.26), "panel", 0.25, (0, 0, 31))
+
 
 def round_tree(x):
-    if isinstance(x,dict): return {k:round_tree(v) for k,v in x.items()}
-    if isinstance(x,(tuple,list)): return [round_tree(v) for v in x]
-    return round(x,6) if isinstance(x,float) else x
+    if isinstance(x, dict):
+        return {k: round_tree(v) for k, v in x.items()}
+    if isinstance(x, (tuple, list)):
+        return [round_tree(v) for v in x]
+    return round(x, 6) if isinstance(x, float) else x
 
-if __name__=="__main__":
-    assert len(out)<=128,len(out)
-    Path(__file__).with_name("vanta.json").write_text("[\n"+",\n".join("  "+json.dumps(round_tree(op),separators=(",",":")) for op in out)+"\n]\n")
-    print(len(out),"Forge operations")
+
+if __name__ == "__main__":
+    assert len(out) <= 128, len(out)
+    Path(__file__).with_name("vanta.json").write_text(
+        "[\n" + ",\n".join("  " + json.dumps(round_tree(op), separators=(",", ":")) for op in out) + "\n]\n"
+    )
+    print(len(out), "Forge operations")

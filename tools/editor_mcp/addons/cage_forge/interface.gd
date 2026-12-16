@@ -73,12 +73,24 @@ static func view_model(ui, root, a):
 		return result
 	var part = a.get("part", "")
 	var view = a.get("view", "Keep")
-	if view != "Keep" and not view in ui.VIEWS:
+	if view != "Keep" and not view in ui.VIEWS + ["Other side"]:
 		return K.fail("Unknown camera view.")
 	var m = "Part"
 	var f = -1
 	var e = []
 	var v = -1
+	var manual_span = a.get("frame_size")
+	var manual_target = a.get("target")
+	if manual_span != null or manual_target != null:
+		if (
+			not K.vector(manual_target)
+			or not K.number(manual_span, 0.01, 40000.0)
+			or view not in ["Front", "Side", "Other side", "Rear", "Top"]
+			or a.get("frame_part")
+		):
+			return K.fail(
+				"Exact framing needs an orthographic view, positive frame_size and XYZ target."
+			)
 	var selectors = 0
 	if a.get("face") != null:
 		f = a.face
@@ -111,26 +123,105 @@ static func view_model(ui, root, a):
 	if part:
 		ui.pick_exact(part, m, f, e, v)
 	if view != "Keep":
-		ui.stage.set_view(view)
+		ui.stage.set_view(view, manual_span == null)
+	if manual_span != null:
+		ui.stage.target = K.vec(manual_target)
+		ui.stage.span = manual_span
+		ui.stage.manually_framed = true
 	if a.get("frame_part"):
 		ui.stage.call_deferred("fit", part)
 	ui.stage.show_guides = a.get("guides", true)
 	ui.stage.sync()
-	return {"model": ui.active, "part": ui.part, "mode": ui.mode, "view": ui.stage.view_name}
+	return {
+		"model": ui.active,
+		"part": ui.part,
+		"mode": ui.mode,
+		"view": ui.stage.view_name,
+		"frame_size": ui.stage.span,
+		"target": K.xyz(ui.stage.target),
+	}
+
+
+static func save_shot(ui, root, model, path, trace):
+	if (
+		EditorInterface.is_playing_scene()
+		or ui.active != model
+		or ui.stage.look.settings.mode != "Render"
+	):
+		return K.fail("Stop play and open the selected model in Render mode.")
+	if not Exporter.path_valid(path, "tscn"):
+		return K.fail("Choose a new project-local .tscn. No overwrites.")
+	var data = D.read(root, model)
+	if data.has("error"):
+		return data
+	if not D.consistent(data.node, data.doc):
+		return K.fail("Source mesh changed outside Forge.")
+	if trace and not ClassDB.class_exists("CagePathTracer3D"):
+		return K.fail("This build has no FreeCager runtime trace node.")
+	var stage = ui.stage
+	var shot = Node3D.new()
+	shot.name = model + "Shot"
+	var mesh = MeshInstance3D.new()
+	mesh.name = model
+	mesh.mesh = K.bake(data.doc, false)
+	var camera = stage.camera.duplicate(0)
+	camera.name = "ForgeCamera"
+	camera.current = true
+	var nodes = [mesh, camera]
+	for lamp in stage.look.lamps:
+		nodes.append(lamp.duplicate(0))
+	if stage.look.plane.visible:
+		nodes.append(stage.look.plane.duplicate(0))
+	if trace:
+		var tracer = ClassDB.instantiate("CagePathTracer3D")
+		tracer.name = "OptionalRuntimeTrace"
+		tracer.call("set_mode", 2)
+		tracer.call("set_max_trace_side", 720)
+		nodes.append(tracer)
+		# A huge infinite-looking plane is useful for raster framing but
+		# too expensive for runtime tracing; bound the authored ground.
+		if stage.look.plane.visible:
+			nodes[-2].scale *= 0.15
+	for n in nodes:
+		shot.add_child(n)
+		n.owner = shot
+	var scene = PackedScene.new()
+	var err = scene.pack(shot)
+	if err == OK and Exporter.path_valid(path, "tscn"):
+		err = ResourceSaver.save(scene, path)
+	else:
+		err = ERR_CANT_CREATE
+	shot.free()
+	if err != OK:
+		return K.fail("Save render scene: " + error_string(err))
+	EditorInterface.get_resource_filesystem().scan()
+	return {"path": path, "runtime_trace_requested": trace, "editor_renderer": stage.look.method()}
 
 
 static func request(ui, op, root, a):
 	ui.refresh()
 	if op == "forge_inspect":
 		return inspect_model(ui, root, a)
+	if op == "forge_render" and a.get("settings") == null:
+		return ui.stage.look.report()
 	if ui.stage.drag:
 		return K.fail("Finish the current gesture before changing the model or camera.")
 	if op == "forge_view":
 		return view_model(ui, root, a)
+	if op == "forge_render":
+		if not a.settings is Dictionary:
+			return K.fail("Expected look settings.")
+		var err = ui.set_look(a.settings)
+		if err:
+			return K.fail(err)
+		EditorInterface.set_main_screen_editor("Forge")
+		return ui.stage.look.report()
 	if a.get("source_id"):
 		var current = D.read(root, a.get("model"))
 		if current.has("error") or str(current.node.mesh.get_instance_id()) != a.source_id:
 			return {"error": "STALE_MODEL", "hint": "The source mesh changed; inspect it again."}
+	if op == "forge_shot":
+		return save_shot(ui, root, a.get("model"), a.get("path"), a.get("trace", false))
 	if op == "forge_export":
 		return Exporter.save(root, a.get("model"), a.get("path"))
 	if op == "forge_edit":

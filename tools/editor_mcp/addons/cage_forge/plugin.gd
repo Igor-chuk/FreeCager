@@ -21,8 +21,31 @@ var amount: SpinBox
 var axis: OptionButton
 var axis_lock: CheckButton
 var snap: CheckBox
+var snap_amount: SpinBox
+var precision: Array[LineEdit] = []
+var transform_kind: OptionButton
+var part_search: LineEdit
+var part_count: Label
+var render_bar: VBoxContainer
+var tools_bar: VBoxContainer
+var profile: OptionButton
+var rail: VBoxContainer
+var exposure: SpinBox
+var yaw: SpinBox
+var light_key: SpinBox
+var rig_toggles = {}
+var native_info: Label
+var mode_buttons: Array[Button] = []
+var focus_owned = false
+var focus_requested = true
+var shot_dialog: EditorFileDialog
+var shot_context = {}
+var shot_trace: CheckBox
 var export_dialog: EditorFileDialog
 var reference_dialog: EditorFileDialog
+var reference_popup: PopupPanel
+var reference_zoom: SpinBox
+var reference_opacity: SpinBox
 var recipe_dialog: EditorFileDialog
 var active = ""
 var mesh: ArrayMesh
@@ -50,11 +73,41 @@ func _get_plugin_icon():
 
 
 func _make_visible(value):
-	if is_instance_valid(panel):
-		panel.visible = value
-		if value:
-			refresh()
-			stage.call_deferred("fit")
+	if not is_instance_valid(panel):
+		return
+	panel.visible = value
+	if value:
+		refresh()
+		call_deferred("_workspace_fit")
+	else:
+		_release_focus()
+
+
+func _workspace_fit():
+	if not panel.is_visible_in_tree():
+		return
+	if focus_requested and not EditorInterface.is_distraction_free_mode_enabled():
+		EditorInterface.set_distraction_free_mode(true)
+		focus_owned = true
+	if not stage.manually_framed:
+		stage.call_deferred("fit")
+
+
+func _release_focus():
+	if focus_owned:
+		EditorInterface.set_distraction_free_mode(false)
+		focus_owned = false
+
+
+func toggle_focus():
+	if EditorInterface.is_distraction_free_mode_enabled():
+		EditorInterface.set_distraction_free_mode(false)
+		focus_owned = false
+		focus_requested = false
+	else:
+		focus_requested = true
+		_workspace_fit()
+	stage.call_deferred("fit")
 
 
 func _enter_tree():
@@ -71,6 +124,7 @@ func _enter_tree():
 
 
 func _exit_tree():
+	_release_focus()
 	remove_from_group("_cage_forge_workspace")
 	if scene_changed.is_connected(_scene):
 		scene_changed.disconnect(_scene)
@@ -154,89 +208,172 @@ func file_dialog(type, filter, title, callback):
 	return dialog
 
 
+func title(parent, text, color = Color("e5edf6"), size = 14):
+	var l = Label.new()
+	l.text = text
+	l.add_theme_color_override("font_color", color)
+	l.add_theme_font_size_override("font_size", size)
+	parent.add_child(l)
+	return l
+
+
+func field(parent, value, min_, max_, step, width, tip):
+	var f = SpinBox.new()
+	f.min_value = min_
+	f.max_value = max_
+	f.step = step
+	f.value = value
+	f.custom_minimum_size.x = width
+	f.tooltip_text = tip
+	parent.add_child(f)
+	return f
+
+
+func segment(bar, caption, callback):
+	var b = button(bar, caption, "", callback)
+	b.toggle_mode = true
+	return b
+
+
 func build():
+	var ui = Theme.new()
+	ui.default_font_size = 15
+	panel.theme = ui
+	panel.add_theme_constant_override("separation", 6)
 	var bar = row(panel)
-	model_menu = dropdown(bar, [], 110, _choose)
+	title(bar, "  FORGE   ", TEAL, 18)
+	model_menu = dropdown(bar, [], 104, _choose)
 	model_menu.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	model_menu.tooltip_text = "A model is a native mesh node in this scene. Select or create one."
-	button(bar, "New", "Start another model with one shell", func(): primitive("box", true))
-	button(bar, "+ Box", "Add a shell beside the selection", primitive.bind("box"), true)
-	button(bar, "+ Cyl.", "Add a cylinder aligned with X", primitive.bind("cylinder"), true)
-	button(bar, "+ Hull", "Add a chamfered section loft", primitive.bind("loft"), true)
-	button(
-		bar,
-		"Recipe",
-		"Create a model from a local JSON operation list",
-		func(): recipe_dialog.popup_centered_ratio(0.65)
-	)
-	button(
-		bar, "GLB ↗", "Export local geometry to a new .glb and verify by reimport", _export, true
-	)
+	model_menu.tooltip_text = "Native mesh in this scene"
+	mode_buttons.append(segment(bar, "Model", change_mode.bind("Model")))
+	mode_buttons.append(segment(bar, "Render", change_mode.bind("Render")))
+	button(bar, "Docks", "Toggle FreeCager’s distraction-free mode.", toggle_focus)
+	button(bar, "Sidebar", "Show or hide part library and tool settings.", toggle_rail)
 	var main = row(panel)
+	main.add_theme_constant_override("separation", 10)
 	main.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	var view = VBoxContainer.new()
 	view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	main.add_child(view)
 	bar = row(view)
-	for item in VIEWS:
-		button(bar, item, "Frame model • " + item, choose_view.bind(item))
+	var views = dropdown(
+		bar, VIEWS + ["Other side"], 126, func(i): choose_view((VIEWS + ["Other side"])[i])
+	)
+	views.tooltip_text = "Perspective or an orthographic view"
+	button(bar, "Fit all", "Frame the full model.", func(): stage.fit())
+	button(bar, "Frame part", "Frame selection (F)", frame_part)
 	spacer(bar)
-	button(bar, "F", "Frame part (F)", frame_part)
-	button(bar, "H", "Clean preview (H)", guides)
+	button(bar, "Reference", "Choose a project image for the viewport.", _reference)
+	button(bar, "Overlay", "Show controls for a local reference overlay.", _reference_controls)
+	button(bar, "Guides", "Toggle grid and selection guides (H).", guides)
 	stage = Stage.new()
 	view.add_child(stage)
 	stage.picked.connect(_picked)
 	stage.dragged.connect(_drag)
 	stage.shortcut.connect(_shortcut)
 	bar = row(view)
-	button(bar, "Ref", "Overlay or replace a project image at 40% opacity", _reference)
-	button(bar, "◐", "Toggle reference", _toggle_reference)
 	snap = CheckBox.new()
 	snap.text = "Snap"
 	snap.button_pressed = true
-	snap.tooltip_text = "Snap drag moves to the amount. Hold Shift to bypass."
+	snap.tooltip_text = "Quantize dragged moves. Hold Shift to bypass."
 	snap.toggled.connect(func(_value): update_snap())
 	bar.add_child(snap)
+	snap_amount = field(bar, 0.05, 0.001, 100.0, 0.001, 81, "Drag grid step in model units")
+	snap_amount.value_changed.connect(func(_v): update_snap())
 	axis_lock = CheckButton.new()
-	axis_lock.text = "Lock"
-	axis_lock.tooltip_text = "Lock drags to the current axis (X/Y/Z toggles)."
+	axis_lock.text = "Lock axis"
+	axis_lock.tooltip_text = "Limit drag to one axis (X/Y/Z keys)."
 	axis_lock.toggled.connect(func(_value): update_snap())
 	bar.add_child(axis_lock)
+	axis = dropdown(bar, ["X", "Y", "Z"], 57, func(_i): update_snap())
 	spacer(bar)
-	axis = dropdown(bar, ["X", "Y", "Z"], 56, func(_i): update_snap())
-	amount = SpinBox.new()
-	amount.min_value = 0.001
-	amount.max_value = 1000
-	amount.step = 0.001
-	amount.value = 0.05
-	amount.custom_minimum_size.x = 76
-	amount.tooltip_text = "Move, snap, extrude and bevel distance. Inset uses a fraction under 1."
-	amount.value_changed.connect(func(_v): update_snap())
-	bar.add_child(amount)
-	var rail = VBoxContainer.new()
-	rail.custom_minimum_size.x = 174
-	main.add_child(rail)
-	label = note(rail, "PARTS")
-	label.add_theme_color_override("font_color", TEAL)
+	button(bar, "New", "Create a separate model.", func(): primitive("box", true))
+	button(
+		bar,
+		"Recipe",
+		"Build a model from a local Forge JSON recipe.",
+		func(): recipe_dialog.popup_centered_ratio(0.65)
+	)
+	button(bar, "Export GLB", "Create and round-trip check a .glb.", _export, true)
+	var rail_frame = PanelContainer.new()
+	main.add_child(rail_frame)
+	var box = StyleBoxFlat.new()
+	box.bg_color = Color("191e27")
+	box.corner_radius_top_left = 8
+	box.corner_radius_top_right = 8
+	box.corner_radius_bottom_left = 8
+	box.corner_radius_bottom_right = 8
+	for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
+		box.set_content_margin(side, 9)
+	rail_frame.add_theme_stylebox_override("panel", box)
+	rail = VBoxContainer.new()
+	rail.custom_minimum_size.x = 219
+	rail.add_theme_constant_override("separation", 5)
+	rail_frame.add_child(rail)
+	tools_bar = VBoxContainer.new()
+	tools_bar.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	rail.add_child(tools_bar)
+	bar = row(tools_bar)
+	title(bar, "PART LIBRARY", TEAL, 13)
+	spacer(bar)
+	part_count = title(bar, "0", Color("aab7c9"), 13)
+	part_search = LineEdit.new()
+	part_search.placeholder_text = "Search groups or parts…"
+	part_search.clear_button_enabled = true
+	part_search.text_changed.connect(func(_v): refresh_parts())
+	tools_bar.add_child(part_search)
 	parts = ItemList.new()
 	parts.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	parts.custom_minimum_size.y = 50
+	parts.custom_minimum_size.y = 74
 	parts.item_selected.connect(_part)
-	rail.add_child(parts)
-	mode_menu = dropdown(rail, MODES, 100, func(i): select_mode(MODES[i]))
-	mode_menu.tooltip_text = "1–4 select a mode. Delete removes a whole part only in Part mode (1)."
-	feature = row(rail)
-	for spec in [
-		["Move", "delta", "Use amount along selected axis"],
-		["Rotate", "rotate", "15° around selection center"],
-		["Scale", "scale", "Multiply axis by 1.1 or its inverse"]
-	]:
-		bar = row(rail)
-		note(bar, spec[0])
-		button(bar, "−", spec[2], adjust.bind(spec[1], -1))
-		button(bar, "+", spec[2], adjust.bind(spec[1], 1))
-	bar = row(rail)
-	finishes = dropdown(bar, K.FINISH.keys(), 94, func(_i): pass)
+	parts.add_theme_constant_override("v_separation", 5)
+	tools_bar.add_child(parts)
+	bar = row(tools_bar)
+	button(bar, "+ Box", "Add a box.", primitive.bind("box"), true)
+	var menu = MenuButton.new()
+	menu.text = "Add shape ▾"
+	bar.add_child(menu)
+	menu.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var kinds = ["cylinder", "loft", "profile", "lathe"]
+	for text in ["Cylinder", "Section loft", "Side profile", "Recessed lathe"]:
+		menu.get_popup().add_item(text)
+	menu.get_popup().id_pressed.connect(func(i): primitive(kinds[i]))
+	label = title(tools_bar, "NO SELECTION")
+	label.clip_text = true
+	mode_menu = dropdown(tools_bar, MODES, 100, func(i): select_mode(MODES[i]))
+	mode_menu.tooltip_text = "1 Part / 2 Face / 3 Edge / 4 Vertex. Delete only removes parts."
+	feature = row(tools_bar)
+	amount = field(
+		tools_bar,
+		0.10,
+		0.001,
+		1000,
+		0.001,
+		76,
+		"Tool amount: units for extrusion/bevel, fraction for inset."
+	)
+	var transforms = row(tools_bar)
+	transform_kind = dropdown(
+		transforms, ["Move", "Rotate °", "Scale ×"], 85, update_transform_kind
+	)
+	transform_kind.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	button(
+		transforms, "Apply XYZ", "Apply specified values to the selection.", adjust_precision, true
+	)
+	var values = row(tools_bar)
+	for i in 3:
+		title(values, "XYZ"[i], Color(["f49099", "9cdbab", "91bdfe"][i]), 12)
+		var f = LineEdit.new()
+		f.text = "0"
+		f.custom_minimum_size.x = 52
+		f.expand_to_text_length = false
+		f.tooltip_text = "XYZ"[i] + " numeric transform"
+		f.text_submitted.connect(func(_v): adjust_precision())
+		values.add_child(f)
+		f.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		precision.append(f)
+	bar = row(tools_bar)
+	finishes = dropdown(bar, K.FINISH.keys(), 86, func(_i): pass)
 	finishes.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	for key in K.FINISH:
 		var swatch = GradientTexture1D.new()
@@ -246,14 +383,93 @@ func build():
 		swatch.gradient = g
 		swatch.width = 16
 		finishes.set_item_icon(K.FINISH.keys().find(key), swatch)
-	button(bar, "Paint", "Apply to current face or entire part", paint, true)
-	bar = row(rail)
-	button(bar, "Copy", "Duplicate beside current part (D)", duplicate_part.bind(false))
-	button(bar, "Mirror", "Duplicate across selected world axis", duplicate_part.bind(true))
+	button(bar, "Assign color", "Apply finish to face or entire part.", paint, true)
+	bar = row(tools_bar)
+	button(bar, "Duplicate", "Duplicate beside part (D).", duplicate_part.bind(false))
+	button(bar, "Mirror part", "Duplicate across the selected axis.", duplicate_part.bind(true))
+	render_bar = VBoxContainer.new()
+	render_bar.add_theme_constant_override("separation", 10)
+	rail.add_child(render_bar)
+	title(render_bar, "NATIVE RENDER", TEAL, 14)
+	native_info = title(render_bar, "", Color("b8c9df"), 13)
+	native_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	title(render_bar, "Lighting preset")
+	profile = dropdown(
+		render_bar, stage.look.PRESETS, 94, func(i): set_look({"lighting": stage.look.PRESETS[i]})
+	)
+	for item in [
+		["shadows", "Cast shadows"],
+		["ground", "Ground plane"],
+		["effects", "Screen effects (Forward+)"]
+	]:
+		var c = CheckBox.new()
+		c.text = item[1]
+		rig_toggles[item[0]] = c
+		render_bar.add_child(c)
+		var key = item[0]
+		c.toggled.connect(func(v): set_look({key: v}))
+	title(render_bar, "Exposure (EV)")
+	exposure = field(
+		render_bar, 0, -2, 2, 0.1, 82, "Relative to the preview lights; not project exposure."
+	)
+	exposure.value_changed.connect(func(v): set_look({"exposure": v}))
+	title(render_bar, "Light direction (°)")
+	yaw = field(render_bar, -34, -180, 180, 1, 82, "Orbit the key around the model")
+	yaw.value_changed.connect(func(v): set_look({"light_yaw": v}))
+	title(render_bar, "Key strength")
+	light_key = field(render_bar, 1.25, 0.1, 4.0, 0.05, 82, "Key brightness")
+	light_key.value_changed.connect(func(v): set_look({"key": v}))
+	shot_trace = CheckBox.new()
+	shot_trace.text = "GPU Auto in saved shot"
+	shot_trace.tooltip_text = "Adds FreeCager’s runtime path tracer. The editor stays raster; unsupported devices fall back."
+	shot_trace.disabled = not ClassDB.class_exists("CagePathTracer3D")
+	render_bar.add_child(shot_trace)
+	button(
+		render_bar,
+		"Save render scene…",
+		"Save a separate, native .tscn with stage camera, lamps and mesh.",
+		_export_shot,
+		true
+	)
 	status = note(panel, "")
-	status.add_theme_color_override("font_color", Color("bac6d8"))
+	status.add_theme_font_size_override("font_size", 13)
+	status.add_theme_color_override("font_color", Color("c8d6e8"))
 	export_dialog = file_dialog(
 		EditorFileDialog.FILE_MODE_SAVE_FILE, "*.glb", "Export verified model", _save_file
+	)
+	shot_dialog = file_dialog(
+		EditorFileDialog.FILE_MODE_SAVE_FILE, "*.tscn", "Save new render scene", _save_shot
+	)
+	reference_popup = PopupPanel.new()
+	reference_popup.title = "Reference overlay"
+	panel.add_child(reference_popup)
+	var ref_box = VBoxContainer.new()
+	ref_box.custom_minimum_size = Vector2(230, 0)
+	reference_popup.add_child(ref_box)
+	title(ref_box, "REFERENCE OVERLAY")
+	button(
+		ref_box, "Choose image…", "Use a cropped orthographic PNG from this project.", _reference
+	)
+	button(
+		ref_box, "Show / hide", "Toggle without losing the current alignment.", _toggle_reference
+	)
+	title(ref_box, "Opacity (%)")
+	reference_opacity = field(ref_box, 40, 0, 95, 1, 88, "See the model through the reference")
+	reference_opacity.value_changed.connect(func(v): stage.reference.modulate.a = v / 100.0)
+	title(ref_box, "Reference image scale (%)")
+	reference_zoom = field(
+		ref_box,
+		94,
+		10,
+		250,
+		1,
+		88,
+		"Slide to match the loaded reference scale. Alt-drag the image to align."
+	)
+	reference_zoom.value_changed.connect(
+		func(v):
+			stage.reference_scale = v / 100.0
+			stage.sync_reference()
 	)
 	recipe_dialog = file_dialog(
 		EditorFileDialog.FILE_MODE_OPEN_FILE, "*.json", "Build from Forge recipe", _load_recipe
@@ -265,6 +481,59 @@ func build():
 		_set_reference
 	)
 	select_mode("Part")
+	reflect_look()
+
+
+func toggle_rail():
+	var frame = rail.get_parent()
+	frame.visible = not frame.visible
+	stage.call_deferred("fit")
+
+
+func change_mode(which):
+	set_look({"mode": which})
+	stage.grab_focus()
+
+
+func set_look(changes):
+	var err = stage.look.configure(changes)
+	if err:
+		notify_user(err, true)
+		return err
+	reflect_look()
+	stage.sync()
+	return ""
+
+
+func reflect_look():
+	var s = stage.look.settings
+	var rendering = s.mode == "Render"
+	tools_bar.visible = not rendering
+	render_bar.visible = rendering
+	mode_buttons[0].set_pressed_no_signal(not rendering)
+	mode_buttons[1].set_pressed_no_signal(rendering)
+	profile.select(stage.look.PRESETS.find(s.lighting))
+	for k in rig_toggles:
+		rig_toggles[k].set_pressed_no_signal(s[k])
+	rig_toggles.effects.disabled = stage.look.method() != "forward_plus"
+	rig_toggles.effects.tooltip_text = "This needs an active Forward+ renderer."
+	exposure.set_value_no_signal(s.exposure)
+	yaw.set_value_no_signal(s.light_yaw)
+	light_key.set_value_no_signal(s.key)
+	native_info.text = (
+		"%s • %s\n%s"
+		% [
+			stage.look.method(),
+			RenderingServer.get_current_rendering_driver_name(),
+			RenderingServer.get_video_adapter_name()
+		]
+	)
+	if rendering:
+		notify_user(
+			"Native preview • drag to orbit/pan; set a light and exposure. The scene and model are unchanged."
+		)
+	else:
+		reflect()
 
 
 func choose_view(which):
@@ -314,7 +583,13 @@ func _load_recipe(path):
 	select_mode("Part")
 
 
+func _reference_controls():
+	reference_popup.popup_centered()
+
+
 func _reference():
+	if reference_popup.visible:
+		reference_popup.hide()
 	reference_dialog.popup_centered_ratio(0.65)
 
 
@@ -328,7 +603,11 @@ func _set_reference(path):
 	if image and not image.is_empty():
 		stage.reference.texture = ImageTexture.create_from_image(image)
 		stage.reference.visible = true
-		notify_user("Reference in camera space • use Side, Front or Top, then pan and zoom.")
+		stage.reference_offset = Vector2.ZERO
+		stage.sync_reference()
+		notify_user(
+			"Reference in camera space • choose an ortho view; Alt-drag to align, adjust Overlay opacity and scale."
+		)
 	else:
 		notify_user("Image could not be opened.", true)
 
@@ -338,6 +617,35 @@ func _toggle_reference():
 		_reference()
 		return
 	stage.reference.visible = not stage.reference.visible
+
+
+func _export_shot():
+	if not mesh:
+		notify_user("Create a model before saving a render scene.", true)
+		return
+	shot_context = {
+		"root": last_root, "model": active, "mesh": mesh, "trace": shot_trace.button_pressed
+	}
+	shot_dialog.current_file = active + "_Shot.tscn"
+	shot_dialog.popup_centered_ratio(0.65)
+
+
+func _save_shot(path):
+	if (
+		not shot_context
+		or shot_context.root != EditorInterface.get_edited_scene_root()
+		or shot_context.mesh != mesh
+		or active != shot_context.model
+		or EditorInterface.is_playing_scene()
+	):
+		notify_user("Scene changed. Select the model and reopen the export.", true)
+		return
+	var result = Interface.save_shot(self, last_root, active, path, shot_context.trace)
+	shot_context = {}
+	if result.has("error"):
+		notify_user(result.hint, true)
+	else:
+		notify_user("Saved " + path + " • open it and Run Current Scene (F6).")
 
 
 func _export():
@@ -399,7 +707,6 @@ func refresh(force = false):
 		return
 	var fit = force or mesh == null
 	mesh = next
-	parts.clear()
 	var doc = K.empty()
 	if node:
 		var read = D.read(root, active)
@@ -408,15 +715,11 @@ func refresh(force = false):
 			mesh = null
 		else:
 			doc = read.doc
-			for key in doc.parts:
-				parts.add_item(key)
 	if not doc.parts.has(part):
 		part = doc.parts.keys()[0] if doc.parts else ""
-	if part:
-		parts.select(doc.parts.keys().find(part))
-		parts.ensure_current_is_visible()
 	clear_selection()
 	stage.bind_model(mesh, doc, fit)
+	refresh_parts()
 	reflect()
 	if not mesh:
 		notify_user(
@@ -426,6 +729,45 @@ func refresh(force = false):
 				else "Open or create a 3D scene with a Node3D root."
 			)
 		)
+
+
+func refresh_parts():
+	if not is_instance_valid(parts):
+		return
+	parts.clear()
+	var groups = {}
+	var query = part_search.text.strip_edges().to_lower()
+	for key in stage.doc.parts:
+		var group = key.get_slice("__", 0) if "__" in key else "Parts"
+		if not query.is_empty() and not query in key.to_lower().replace("_", " "):
+			continue
+		if not groups.has(group):
+			groups[group] = []
+		groups[group].append(key)
+	var ids = groups.keys()
+	ids.sort()
+	for group in ids:
+		var items = groups[group]
+		if ids.size() > 1 or group != "Parts":
+			var i = parts.add_item(group.capitalize().to_upper() + "  •  " + str(items.size()))
+			parts.set_item_selectable(i, false)
+			parts.set_item_custom_fg_color(i, TEAL)
+		for key in items:
+			var shown = key.get_slice("__", 1) if "__" in key else key
+			var i = parts.add_item(shown.replace("_", " "))
+			parts.set_item_metadata(i, key)
+			parts.set_item_tooltip(i, key)
+	part_count.text = str(stage.doc.parts.size())
+	select_list_part()
+
+
+func select_list_part():
+	parts.deselect_all()
+	for i in parts.item_count:
+		if parts.get_item_metadata(i) == part:
+			parts.select(i)
+			parts.ensure_current_is_visible()
+			break
 
 
 func clear_selection():
@@ -457,8 +799,8 @@ func reflect():
 		else:
 			notify_user(
 				(
-					"%d parts   %dv / %df   •   Drag to move   •   RMB orbit   •   Shift+RMB pan   •   Wheel zoom"
-					% [parts.item_count, p.v.size(), p.f.size()]
+					"%s • %d vertices / %d faces   |   Drag to move, right-drag to orbit, wheel to zoom"
+					% [mode, p.v.size(), p.f.size()]
 				)
 			)
 	else:
@@ -498,7 +840,7 @@ func select_mode(value):
 
 
 func _part(index):
-	part = parts.get_item_text(index)
+	part = str(parts.get_item_metadata(index))
 	clear_selection()
 	reflect()
 	stage.grab_focus()
@@ -509,8 +851,7 @@ func _picked(id, f, e, v):
 	face = f
 	edge = e
 	vertex = v
-	parts.select(stage.doc.parts.keys().find(id))
-	parts.ensure_current_is_visible()
+	select_list_part()
 	reflect()
 
 
@@ -563,6 +904,8 @@ func _input(event):
 
 
 func _shortcut(key):
+	if stage.look.settings.mode == "Render" and key not in [KEY_F, KEY_H]:
+		return
 	match key:
 		KEY_1, KEY_2, KEY_3, KEY_4:
 			select_mode(MODES[key - KEY_1])
@@ -587,7 +930,7 @@ func _shortcut(key):
 
 
 func update_snap():
-	stage.snap = amount.value if snap.button_pressed else 0
+	stage.snap = snap_amount.value if snap.button_pressed else 0
 	stage.axis = axis.selected if axis_lock.button_pressed else -1
 
 
@@ -612,6 +955,13 @@ func primitive(kind, new_model = false):
 	var defs = {
 		"box": {"size": [1, 1, 1]},
 		"cylinder": {"radius": 0.35, "length": 1.25},
+		"profile":
+		{"outline": [[-0.6, -0.25], [0.56, -0.28], [0.8, 0.27], [-0.51, 0.43]], "depth": 0.18},
+		"lathe":
+		{
+			"radial": [[-0.55, 0.40], [0.52, 0.43], [0.59, 0.38], [0.57, 0.29], [0.05, 0.27]],
+			"bands": ["carbon", "gunmetal", "satin", "void"]
+		},
 		"loft":
 		{
 			"rings":
@@ -625,7 +975,7 @@ func primitive(kind, new_model = false):
 		}
 	}
 	var id = next_id(
-		{"box": "Box", "cylinder": "Cylinder", "loft": "Hull"}[kind],
+		{"box": "Box", "cylinder": "Cylinder", "loft": "Hull", "profile": "Plate", "lathe": "Shell"}[kind],
 		{} if make else stage.doc.parts
 	)
 	var op = defs[kind]
@@ -652,6 +1002,9 @@ func duplicate_part(mirror):
 
 
 func remove_part():
+	if stage.look.settings.mode == "Render":
+		notify_user("Switch to Model to change geometry.", true)
+		return
 	if mode != "Part":
 		notify_user(
 			"Component deletion isn’t supported. Use Part mode (1) to remove a whole part.", true
@@ -698,15 +1051,23 @@ func component(kind):
 	run(op, active)
 
 
-func adjust(kind, sign_):
+func update_transform_kind(i):
+	for field_ in precision:
+		field_.text = "1" if i == 2 else "0"
+
+
+func adjust_precision():
 	if not part:
 		return
+	var k = ["delta", "rotate", "scale"][transform_kind.selected]
 	var op = {"op": "transform", "part": part}
-	var vec = Vector3.ONE if kind == "scale" else Vector3.ZERO
-	vec[axis.selected] = {
-		"delta": amount.value * sign_, "rotate": 15 * sign_, "scale": pow(1.1, sign_)
-	}[kind]
-	op[kind] = K.xyz(vec)
+	var values = []
+	for input in precision:
+		if not input.text.is_valid_float():
+			notify_user("Enter a number in each XYZ field.", true)
+			return
+		values.append(input.text.to_float())
+	op[k] = values
 	op.merge(selected())
 	run(op, active)
 
@@ -720,6 +1081,9 @@ func _drag(id, delta):
 
 
 func run(op, name_, make = false, fit = false):
+	if stage.look.settings.mode == "Render":
+		notify_user("Switch to Model to change geometry.", true)
+		return
 	var root = EditorInterface.get_edited_scene_root()
 	if (
 		root != last_root

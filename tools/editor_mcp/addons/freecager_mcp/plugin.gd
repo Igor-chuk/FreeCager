@@ -240,7 +240,7 @@ func _status(root) -> Dictionary:
 func dispatch(op: String, a: Dictionary) -> Dictionary:
 	var root = EditorInterface.get_edited_scene_root()
 	match op:
-		"forge_inspect", "forge_view", "forge_edit", "forge_capture", "forge_export":
+		"forge_inspect", "forge_view", "forge_edit", "forge_capture", "forge_export", "forge_render", "forge_shot":
 			return authoring.forge(op, root, a)
 		"status":
 			return _status(root)

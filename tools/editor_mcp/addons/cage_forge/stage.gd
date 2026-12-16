@@ -2,16 +2,20 @@
 extends Control
 ## Studio camera only. Authoring takes place on the active scene's mesh.
 const K = preload("kernel.gd")
+const Look = preload("look.gd")
 signal picked(part, face, edge, vertex)
 signal dragged(part, delta)
 signal shortcut(key)
 const ACCENT = Color("69e2d5")
+var look = Look.new()
 var viewport: SubViewport
 var camera: Camera3D
 var display: MeshInstance3D
 var grid: MeshInstance3D
 var overlay: Control
 var reference: TextureRect
+var reference_scale = 0.94
+var reference_offset = Vector2.ZERO
 var doc = K.empty()
 var chosen = ""
 var mode = "Part"
@@ -22,6 +26,7 @@ var orbit = Vector2(-0.57, 0.31)
 var target = Vector3.ZERO
 var span = 4.0
 var perspective = true
+var manually_framed = false
 var drag = ""
 var start = Vector2.ZERO
 var previous = Vector2.ZERO
@@ -50,31 +55,11 @@ func _ready():
 	holder.add_child(viewport)
 	# Keep GUI events in this Control, never in editor/game viewports.
 	holder.mouse_filter = MOUSE_FILTER_IGNORE
-	var env = Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("202632")
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("e2e8ff")
-	env.ambient_light_energy = 0.42
-	env.tonemap_mode = Environment.TONE_MAPPER_FILMIC
-	var sky = Sky.new()
-	sky.sky_material = ProceduralSkyMaterial.new()
-	env.sky = sky
-	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
+	look.create(viewport)
 	camera = Camera3D.new()
-	camera.environment = env
+	camera.environment = look.environment
 	camera.current = true
 	viewport.add_child(camera)
-	for setting in [
-		[Vector3(-42, -40, 0), 1.45, "ffefe2"],
-		[Vector3(-22, 130, 0), 1.9, "a5d9ff"],
-		[Vector3(24, 44, 0), 0.37, "c0ceff"]
-	]:
-		var light = DirectionalLight3D.new()
-		light.rotation_degrees = setting[0]
-		light.light_energy = setting[1]
-		light.light_color = Color(setting[2])
-		viewport.add_child(light)
 	display = MeshInstance3D.new()
 	viewport.add_child(display)
 	grid = MeshInstance3D.new()
@@ -98,13 +83,13 @@ func _ready():
 	reference.mouse_filter = MOUSE_FILTER_IGNORE
 	reference.modulate.a = 0.4
 	add_child(reference)
-	reference.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
+	reference.set_anchors_and_offsets_preset(PRESET_TOP_LEFT)
 	overlay = Control.new()
 	add_child(overlay)
 	overlay.set_anchors_and_offsets_preset(PRESET_FULL_RECT)
 	overlay.mouse_filter = MOUSE_FILTER_IGNORE
 	overlay.draw.connect(_draw_overlay)
-	resized.connect(sync)
+	resized.connect(_resize)
 	focus_exited.connect(cancel)
 	sync()
 
@@ -114,6 +99,7 @@ func bind_model(mesh, data, frame):
 	doc = data
 	if mesh:
 		var b = mesh.get_aabb()
+		look.fit(b)
 		var unit = pow(10.0, floor(log(maxf(b.size.length(), 0.001)) / log(10.0))) * 0.25
 		grid.scale = Vector3.ONE * unit
 		grid.position = Vector3(b.get_center().x, b.position.y - unit * 0.02, b.get_center().z)
@@ -123,6 +109,7 @@ func bind_model(mesh, data, frame):
 
 
 func fit(part = ""):
+	manually_framed = false
 	var b = display.mesh.get_aabb() if display.mesh else AABB(Vector3(-1, -1, -1), Vector3.ONE * 2)
 	if doc.parts.has(part):
 		var verts = doc.parts[part].v
@@ -161,11 +148,26 @@ func set_view(which, refit = true):
 			orbit = Vector2(PI / 2, 0)
 		"Side":
 			orbit = Vector2.ZERO
+		"Other side":
+			orbit = Vector2(PI, 0)
 		"Top":
 			orbit = Vector2(0, PI / 2)
 	sync()
 	if refit:
 		fit()
+
+
+func _resize():
+	if not manually_framed and not drag and is_instance_valid(display):
+		fit.call_deferred()
+	sync_reference()
+
+
+func sync_reference():
+	if not is_instance_valid(reference):
+		return
+	reference.size = size * reference_scale
+	reference.position = (size - reference.size) * 0.5 + reference_offset
 
 
 func sync():
@@ -186,7 +188,8 @@ func sync():
 	camera.far = maxf(distance + radius * 8.0, span * 10)
 	var basis = Basis(Vector3.UP, orbit.x) * Basis(Vector3.RIGHT, -orbit.y)
 	camera.transform = Transform3D(basis, target + basis.z * distance)
-	grid.visible = perspective and show_guides
+	grid.visible = perspective and show_guides and look.settings.mode == "Model"
+	sync_reference()
 	overlay.queue_redraw()
 
 
@@ -248,7 +251,7 @@ func _movement(dx, fine):
 
 
 func _draw_overlay():
-	if not is_instance_valid(camera) or not show_guides:
+	if not is_instance_valid(camera) or not show_guides or look.settings.mode == "Render":
 		return
 	if doc.parts.has(chosen) and (mode == "Part" or drag == "move"):
 		var p = doc.parts[chosen]
@@ -407,8 +410,12 @@ func _gui_input(event):
 				MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_RIGHT:
 					drag = "pan" if event.shift_pressed else "orbit"
 				MOUSE_BUTTON_LEFT:
+					if event.alt_pressed and reference.visible and reference.texture:
+						drag = "reference"
+						accept_event()
+						return
 					var pick = hit(start)
-					if pick:
+					if pick and look.settings.mode == "Model":
 						picked.emit(pick.part, pick.face, pick.edge, pick.vertex)
 						drag = "move"
 					else:
@@ -432,6 +439,8 @@ func _gui_input(event):
 			view_name = "Free"
 			orbit.x -= dx.x * 0.008
 			orbit.y = clampf(orbit.y + dx.y * 0.008, -1.57, 1.57)
+		if drag == "reference":
+			reference_offset += dx
 		if drag == "pan":
 			target -= (camera.basis.x * dx.x - camera.basis.y * dx.y) * span / maxf(size.y, 1)
 		sync()

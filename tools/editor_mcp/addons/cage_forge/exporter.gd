@@ -4,12 +4,12 @@ const K = preload("kernel.gd")
 const D = preload("document.gd")
 
 
-static func path_valid(path):
+static func path_valid(path, extension = "glb"):
 	if (
 		not path is String
 		or not path.begins_with("res://")
 		or path.length() > 512
-		or path.get_extension().to_lower() != "glb"
+		or path.get_extension().to_lower() != extension
 		or "\\" in path
 		or "::" in path
 	):
