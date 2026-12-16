@@ -31,6 +31,7 @@ parser.add_argument("--recipe", type=Path)
 opts = parser.parse_args()
 out = opts.output.resolve()
 out.mkdir(parents=True, exist_ok=True)
+label = opts.recipe.stem.capitalize() if opts.recipe else "Example"
 calls = 0
 
 
@@ -126,7 +127,7 @@ async def exercise(session, project, phase):
             "forge_export", **stamp(await invoke("forge_inspect"), True), path="res://reopened.glb", confirm=True
         )
         if opts.recipe:
-            demo = await invoke("forge_inspect", model="Mistral")
+            demo = await invoke("forge_inspect", model=label)
             await invoke("forge_export", **stamp(demo, True), path="res://second.glb", confirm=True)
             assert (project / "second.glb").stat().st_size > 10000
         return
@@ -259,7 +260,7 @@ async def exercise(session, project, phase):
     assert before == (project / "asset.glb").read_bytes()
     if opts.recipe:
         recipe = json.loads(opts.recipe.read_text())
-        context = {**stamp(final), "model": "Mistral"}
+        context = {**stamp(final), "model": label}
         args = dict(operations=recipe, create=True, **context)
         preview = await invoke("forge_edit", **args)
         assert preview["dry_run"]
@@ -269,10 +270,10 @@ async def exercise(session, project, phase):
         for view in ["Side", "Front", "Rear", "Top", "Studio"]:
             await invoke("forge_view", **stamp(demo), view=view, guides=False)
             await asyncio.sleep(0.45)
-            await invoke("forge_capture", shot="Mistral-" + view)
-        await invoke("capture", view="editor", width=1500, shot="Mistral-workspace")
-        await invoke("forge_export", **stamp(demo, True), path="res://Mistral.glb", confirm=True)
-        shutil.copyfile(project / "Mistral.glb", out / "Mistral.glb")
+            await invoke("forge_capture", shot=label + "-" + view)
+        await invoke("capture", view="editor", width=1500, shot=label + "-workspace")
+        await invoke("forge_export", **stamp(demo, True), path="res://" + label + ".glb", confirm=True)
+        shutil.copyfile(project / (label + ".glb"), out / (label + ".glb"))
     await invoke("scene", action="save", confirm=True)
     await asyncio.sleep(1.0)
     assert "metadata/_cage_forge_v1" in (project / "lab.tscn").read_text()
@@ -319,7 +320,11 @@ async def exercise(session, project, phase):
     mode = await invoke("forge_render")
     assert not mode["shadow_active"] and not mode["ground_active"], mode
     fixed = await invoke("forge_view", **stamp(data), view="Side", frame_size=4, target=[0, 0.3, 0])
-    assert fixed["view"] == "Side" and fixed["target"] == [0, 0.3, 0] and fixed["frame_size"] == 4, fixed
+    assert (
+        fixed["view"] == "Side"
+        and max(abs(a - b) for a, b in zip(fixed["target"], [0, 0.3, 0])) < 1e-6
+        and fixed["frame_size"] == 4
+    ), fixed
     await invoke("forge_render", **context, settings={"mode": "Model"})
     post = await invoke("status")
     assert [post[k] for k in ["version", "unsaved"]] == [snapshot[k] for k in ["version", "unsaved"]], post

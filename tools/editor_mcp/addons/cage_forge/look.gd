@@ -10,7 +10,7 @@ const DEFAULT = {
 	"effects": false,
 	"exposure": 0.0,
 	"light_yaw": -34.0,
-	"key": 1.25,
+	"key": 1.07,
 }
 const PRESETS = ["Neutral", "Warm", "Overcast"]
 var settings := DEFAULT.duplicate()
@@ -46,7 +46,7 @@ func create(parent):
 	var mesh = PlaneMesh.new()
 	mesh.size = Vector2.ONE * 2.0
 	var m = StandardMaterial3D.new()
-	m.albedo_color = Color("777b82")
+	m.albedo_color = Color("454850")
 	m.roughness = 0.9
 	mesh.material = m
 	plane.mesh = mesh
@@ -74,7 +74,7 @@ func apply():
 	var exposure = pow(2.0, settings.exposure) if ready else 1.0
 	var tone = Color("ffedda") if warm else Color("faf8f5")
 	var color = Color("b4c2d3") if warm else Color("e7e9ec")
-	environment.background_color = Color("373b43") if ready else Color("22262e")
+	environment.background_color = Color("484d57") if ready else Color("22262e")
 	environment.ambient_light_color = color if ready else Color("f1f1f2")
 	environment.ambient_light_energy = (
 		(0.58 if settings.lighting == "Overcast" else 0.32) * exposure if ready else 0.45
@@ -89,7 +89,7 @@ func apply():
 	lamps[0].shadow_enabled = ready and settings.shadows
 	lamps[1].rotation_degrees = Vector3(-23.0, 129.0, 0.0)
 	lamps[1].light_color = (Color("c3d5ef") if warm else Color.WHITE) if ready else Color("dee4ec")
-	lamps[1].light_energy = (1.30 if neutral else 0.88) * exposure if ready else 1.05
+	lamps[1].light_energy = (1.04 if neutral else 0.82) * exposure if ready else 1.05
 	lamps[2].rotation_degrees = Vector3(16.0, 37.0, 0.0)
 	lamps[2].light_color = Color("dedfdf")
 	lamps[2].light_energy = 0.33 * exposure if ready else 0.38

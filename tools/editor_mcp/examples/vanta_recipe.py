@@ -5,8 +5,8 @@ mesh, simulation, inferred internal engineering, textures, or Blender API.
 Coordinates are art units, not a mechanical specification.
 """
 
-from math import asin, atan2, cos, degrees, hypot, radians, sin
 import json
+from math import asin, atan2, cos, degrees, hypot, radians, sin
 from pathlib import Path
 
 out = []
@@ -97,8 +97,8 @@ for i in range(2, 9):
 loft(
     "Body__Spine",
     [
-        [-1.872, 0.135, 0, 0.143, 0.256],
-        [-1.66, 0.106, 0, 0.282, 0.351],
+        [-1.60, 0.135, 0, 0.143, 0.256],
+        [-1.42, 0.106, 0, 0.282, 0.351],
         [-0.85, 0.252, 0, 0.379, 0.414],
         [0.46, 0.148, 0, 0.424, 0.422],
         [1.37, 0.425, 0, 0.192, 0.366],
@@ -230,9 +230,9 @@ loft(
     "Seat__Tail",
     [
         [1.378, 0.813, 0, 0.17, 0.343],
-        [1.563, 1.014, 0, 0.167, 0.378],
-        [1.987, 0.988, 0, 0.111, 0.321],
-        [2.438, 0.918, 0, 0.062, 0.262],
+        [1.563, 0.969, 0, 0.212, 0.378],
+        [1.987, 0.925, 0, 0.174, 0.321],
+        [2.438, 0.885, 0, 0.091, 0.262],
         [2.533, 0.874, 0, 0.039, 0.224],
     ],
     "carbon",
@@ -247,6 +247,8 @@ loft(
 cube("Seat__RearLamp", (2.506, 0.828, 0), (0.049, 0.044, 0.474), "redled", 0.25, (0, 0, 18))
 
 # Round external housing and deep cosmetic pockets. Coordinates are for shape only.
+# Pull the mouth back against the body in side view without flattening the recess.
+intake_start = len(out)
 lathe(
     "Pod__IntakeCowl",
     -0.24,
@@ -283,6 +285,9 @@ lathe(
     "carbon",
     40,
 )
+for intake_piece in out[intake_start:]:
+    intake_piece["at"] = list(intake_piece["at"])
+    intake_piece["at"][0] += 0.18
 lathe(
     "Pod__CentralSleeve",
     -0.13,
@@ -329,7 +334,7 @@ lathe(
     64,
     ["gunmetal", "carbon", "gunmetal", "panel", "satin", "gunmetal", "carbon", "void"],
 )
-for i, (x, l, r, mat) in enumerate([
+for i, (x, length, r, mat) in enumerate([
     (0.58, 0.033, 0.407, "satin"),
     (0.672, 0.025, 0.415, "gunmetal"),
     (0.77, 0.035, 0.419, "gunmetal"),
@@ -340,7 +345,7 @@ for i, (x, l, r, mat) in enumerate([
     (1.887, 0.033, 0.498, "gunmetal"),
     (1.981, 0.032, 0.483, "satin"),
 ]):
-    cylinder(f"Pod__Rim{i}", (x, -0.14, 0), r, l, mat, sides=48)
+    cylinder(f"Pod__Rim{i}", (x, -0.14, 0), r, length, mat, sides=48)
 for i in [-2, -1, 0, 1, 2]:
     a = radians(i * 17)
     cylinder(
@@ -401,11 +406,11 @@ pair("Fins__Shoulder")
 # Build profile in x/y and swing around X: broad planform and bounded taper, not blocks.
 plate(
     "Fins__FrontRunner",
-    [(-2.106, -1.58), (-1.871, -1.53), (-0.706, -0.719), (-0.518, -0.48), (-0.817, -0.448), (-1.912, -1.071)],
+    [(-2.106, -1.69), (-1.871, -1.61), (-0.706, -0.719), (-0.518, -0.48), (-0.817, -0.448), (-1.912, -1.071)],
     0,
     0.094,
     "carbon",
-    rot=(53, 0, 0),
+    rot=(56, 0, 0),
     pos=(0, -0.286),
 )
 # Adjust origin and sweep to place broad thin runners laterally outside the pod.
@@ -413,25 +418,25 @@ plate(
 pair("Fins__FrontRunner")
 plate(
     "Fins__RearRunner",
-    [(1.018, -0.537), (1.378, -0.55), (2.23, -1.25), (1.955, -1.23), (0.987, -0.927), (0.777, -0.739)],
+    [(1.018, -0.537), (1.378, -0.55), (2.23, -1.45), (1.955, -1.43), (0.987, -0.927), (0.777, -0.739)],
     0.0,
-    0.073,
+    0.075,
     "carbon",
-    rot=(47, 0, 0),
-    pos=(0, -0.20),
+    rot=(56, 0, 0),
+    pos=(0, -0.286),
 )
 pair("Fins__RearRunner")
 
 # Tubular steering assembly; four visible fastenings and slim drop levers.
 strut("Controls__Stem", (-1.08, 1.048, 0.104), (-0.894, 1.42, 0.175), 0.043, "gunmetal")
 pair("Controls__Stem")
-strut("Controls__Bar", (-0.961, 1.433, 0.155), (-0.818, 1.543, 0.395), 0.038, "carbon")
+strut("Controls__Bar", (-0.961, 1.433, 0.155), (-0.818, 1.503, 0.421), 0.038, "carbon")
 pair("Controls__Bar")
-strut("Controls__Grip", (-0.836, 1.516, 0.403), (-0.69, 1.395, 0.917), 0.063, "leather", 24)
+strut("Controls__Grip", (-0.836, 1.467, 0.421), (-0.69, 1.357, 1.037), 0.063, "leather", 24)
 pair("Controls__Grip")
-strut("Controls__Lever", (-0.787, 1.44, 0.446), (-0.683, 1.296, 0.853), 0.017, "gunmetal", 10)
+strut("Controls__Lever", (-0.787, 1.415, 0.454), (-0.683, 1.257, 0.978), 0.017, "gunmetal", 10)
 pair("Controls__Lever")
-cube("Controls__Clamp", (-0.832, 1.525, 0.37), (0.139, 0.12, 0.174), "carbon", 0.23, (0, 12, 9))
+cube("Controls__Clamp", (-0.832, 1.485, 0.403), (0.139, 0.12, 0.174), "carbon", 0.23, (0, 12, 9))
 pair("Controls__Clamp")
 cube("Controls__Instrument", (-0.995, 1.415, 0), (0.188, 0.132, 0.341), "void", 0.30, (0, 0, 31))
 cube("Controls__Glass", (-0.939, 1.472, 0), (0.129, 0.034, 0.26), "panel", 0.25, (0, 0, 31))

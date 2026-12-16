@@ -383,6 +383,7 @@ func build():
 		swatch.gradient = g
 		swatch.width = 16
 		finishes.set_item_icon(K.FINISH.keys().find(key), swatch)
+	finishes.select(K.FINISH.keys().find("slate"))
 	button(bar, "Assign color", "Apply finish to face or entire part.", paint, true)
 	bar = row(tools_bar)
 	button(bar, "Duplicate", "Duplicate beside part (D).", duplicate_part.bind(false))

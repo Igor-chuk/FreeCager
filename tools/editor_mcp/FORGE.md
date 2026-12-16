@@ -1,4 +1,5 @@
 # CAGE Forge • моделирование прямо в FreeCager
+\n[Forge refinement: larger workspace, native Render and Vanta example](FORGE-REFINEMENT.md).
 
 Forge — встроенная рабочая область на нативном EditorPlugin API (GDScript), **не** замена рендера, отдельный C++-форк или внешняя программа. Для человека достаточно одной папки плагина. Python, MCP, внешний DCC и сетевой сервис не нужны. Нейросеть подключается по желанию через существующий локальный Editor MCP.
 
