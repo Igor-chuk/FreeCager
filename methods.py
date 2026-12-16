@@ -142,7 +142,17 @@ def get_version_info(module_version_string="", silent=False):
 
     import version
 
+    distribution_version = (base_folder / "FREECAGER_VERSION").read_text(encoding="utf-8").strip()
+    release = re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-(?:alpha|beta|rc)\.(0|[1-9][0-9]*))?", distribution_version)
+    if release is None:
+        raise ValueError("Invalid FREECAGER_VERSION: expected X.Y.Z or X.Y.Z-{alpha,beta,rc}.N")
+    distribution_tuple = [int(n) if n is not None else 0 for n in release.groups()]
+    if any(n > 65535 for n in distribution_tuple):
+        raise ValueError("FREECAGER_VERSION components must fit Windows version resources (0..65535)")
+
     version_info = {
+        "distribution_version": distribution_version,
+        "distribution_file_version": ",".join(str(n) for n in distribution_tuple),
         "short_name": str(version.short_name),
         "name": str(version.name),
         "major": int(version.major),
