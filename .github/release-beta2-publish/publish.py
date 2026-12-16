@@ -13,6 +13,7 @@ API = f"repos/{REPO}"
 VERSION = "0.0.1-beta.2"
 TITLE = f"FreeCager {VERSION}"
 SOURCE = "0f3d1040c983f09430a6bca2425bcb85db6e9c91"
+APPROVED_RELEASE_ID = 484541227
 DRAFT_URL = f"https://github.com/{REPO}/releases/tag/untagged-e93b04850bac395375e0"
 PUBLIC_URL = f"https://github.com/{REPO}/releases/tag/{VERSION}"
 ARCHIVES = {
@@ -112,13 +113,13 @@ def root_asset_signature(release, verify_digests=False):
 def release_snapshot(release):
     assert release["name"] == TITLE and release["tag_name"] == VERSION
     assert release["target_commitish"] == SOURCE and release["prerelease"] is True
-    assert int(release["id"]) > 0
+    assert release["id"] == APPROVED_RELEASE_ID
     return release
 
 
 def check_draft(release):
     release_snapshot(release)
-    assert release["html_url"] == DRAFT_URL and release["draft"] is True
+    assert release["draft"] is True  # A draft's provisional URL may change when its tag is edited.
     assert release.get("published_at") is None
     return release
 
@@ -142,8 +143,8 @@ def tag_commit():
 
 def main():
     assert os.environ["GITHUB_REPOSITORY"] == REPO
-    before = get_matching_release()
-    assert before["html_url"] == DRAFT_URL and before["draft"] is True
+    before = api(f"releases/{APPROVED_RELEASE_ID}")
+    assert before["id"] == APPROVED_RELEASE_ID and before["name"] == TITLE and before["draft"] is True
     assert before["prerelease"] is True and before["target_commitish"] == SOURCE
     assert before.get("published_at") is None
     release_id = before["id"]
