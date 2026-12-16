@@ -219,13 +219,35 @@ func forge(op, root, a):
 	if op == "forge_capabilities":
 		return ui.Interface.request(ui, op, root, a)
 	if op == "forge_capture":
+		if a.has("ticket"):
+			var render = ui.stage.take_render(a.ticket)
+			if not render.has("image"):
+				return render
+			var photo = C.image_result(render.image, 1920)
+			photo["guard"] = render.guard
+			photo["camera"] = render.camera
+			photo["offscreen"] = true
+			return photo
 		if not ui.panel.is_visible_in_tree():
 			return C.error("NO_FRAME", "Switch to Forge first and wait for a rendered frame.")
-		var capture = C.capture(ui.stage.viewport, clampi(int(a.get("width", 960)), 160, 1920))
+		var width = a.get("width", 960)
+		var height = a.get("height")
+		if not ui.K.index(width, 1921) or width < 160:
+			return C.error("INVALID_SIZE", "Choose an integer width 160..1920.")
+		var capture
+		ui.refresh()
+		var revision = _forge_stamp(root, ui.active, ui.Interface.source(ui, root, ui.active))
+		if height != null:
+			if not ui.K.index(height, 1081) or height < 160:
+				return C.error("INVALID_SIZE", "Choose an integer height 160..1080.")
+			if DisplayServer.get_name() == "headless":
+				return C.error("NO_DISPLAY", "Use a graphical FreeCager editor.")
+			return ui.stage.begin_render(Vector2i(width, height), revision)
+		capture = C.capture(ui.stage.viewport, int(width))
 		if not capture.has("error"):
-			capture["guard"] = _forge_stamp(
-				root, ui.active, ui.Interface.source(ui, root, ui.active)
-			)
+			capture["guard"] = revision
+			capture["camera"] = ui.stage.camera_state()
+			capture["offscreen"] = false
 		return capture
 	var result = ui.Interface.request(ui, op, root, a)
 	if result.has("error"):

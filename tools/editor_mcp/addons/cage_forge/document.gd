@@ -84,7 +84,7 @@ static func consistent(obj, doc):
 	return true
 
 
-func prepare(scene, path, create, ops, dry, is_recipe = false):
+func prepare(scene, path, create, ops, dry, is_recipe = false, focus = ""):
 	if not scene is Node3D or EditorInterface.is_playing_scene():
 		return K.fail("Stop play and open a Node3D scene.")
 	if not K.identifier(path):
@@ -110,6 +110,10 @@ func prepare(scene, path, create, ops, dry, is_recipe = false):
 	var plan = K.recipe(old, ops) if is_recipe else K.plan(old, ops)
 	if plan.has("error"):
 		return plan
+	if focus:
+		if not plan.doc.parts.has(focus):
+			return K.fail("select_part must exist in the completed model.")
+		plan.part = focus
 	var info = K.summary(plan.doc)
 	info.merge({"model": path, "part": plan.part, "dry_run": dry, "operations": ops.size()})
 	if not dry:

@@ -9,6 +9,7 @@ signal shortcut(key)
 signal view_changed(view)
 const ACCENT = Color("69e2d5")
 var look = Look.new()
+var pending = {}
 var viewport: SubViewport
 var camera: Camera3D
 var display: MeshInstance3D
@@ -28,6 +29,7 @@ var orbit = Vector2(-0.57, 0.31)
 var target = Vector3.ZERO
 var span = 4.0
 var perspective = true
+var vertical_fov = 34.0
 var manually_framed = false
 var drag = ""
 var start = Vector2.ZERO
@@ -143,6 +145,7 @@ func fit(part = ""):
 
 
 func set_view(which, refit = true):
+	vertical_fov = 34.0
 	view_name = which
 	view_changed.emit(view_name)
 	perspective = which == "Studio"
@@ -181,7 +184,7 @@ func sync():
 	if not is_instance_valid(camera):
 		return
 	var radius = display.mesh.get_aabb().size.length() if display.mesh else 1.0
-	camera.fov = 34
+	camera.fov = vertical_fov
 	camera.projection = (
 		Camera3D.PROJECTION_PERSPECTIVE if perspective else Camera3D.PROJECTION_ORTHOGONAL
 	)
@@ -198,6 +201,69 @@ func sync():
 	grid.visible = perspective and show_guides and look.settings.mode == "Model"
 	sync_reference()
 	overlay.queue_redraw()
+
+
+func camera_state():
+	return {
+		"view": view_name,
+		"projection": "perspective" if perspective else "orthographic",
+		"eye": K.xyz(camera.position),
+		"target": K.xyz(target),
+		"frame_size": span,
+		"fov": vertical_fov if perspective else null,
+		"azimuth": rad_to_deg(orbit.x),
+		"elevation": rad_to_deg(orbit.y),
+		"viewport": [viewport.size.x, viewport.size.y]
+	}
+
+
+# Freeze an independent copy of the Forge camera/mesh/lights. Do not
+# draw synchronously from the editor tick or change the real viewport.
+func begin_render(resolution, revision):
+	if not pending.is_empty():
+		return {"error": "RENDER_BUSY", "hint": "A Forge snapshot is in progress."}
+	var output = SubViewport.new()
+	output.size = resolution
+	output.msaa_3d = viewport.msaa_3d
+	output.own_world_3d = true
+	output.render_target_update_mode = SubViewport.UPDATE_ONCE
+	viewport.add_child(output)
+	for node in [display, grid, look.plane] + look.lamps:
+		output.add_child(node.duplicate(0))
+	var lens = camera.duplicate(0)
+	output.add_child(lens)
+	lens.current = true
+	var ticket = Crypto.new().generate_random_bytes(16).hex_encode()
+	pending = {"ticket": ticket, "output": output, "guard": revision, "camera": camera_state()}
+	RenderingServer.frame_post_draw.connect(_rendered.bind(ticket), CONNECT_ONE_SHOT)
+	get_tree().create_timer(12.0).timeout.connect(_expire_render.bind(ticket), CONNECT_ONE_SHOT)
+	return {"pending_render": ticket}
+
+
+func _expire_render(ticket):
+	if pending.get("ticket") == ticket:
+		if pending.has("output"):
+			pending.output.queue_free()
+		pending.clear()
+
+
+func _rendered(ticket):
+	if pending.get("ticket") != ticket:
+		return
+	pending["image"] = pending.output.get_texture().get_image()
+	pending.output.queue_free()
+	pending.erase("output")
+
+
+func take_render(ticket):
+	if not ticket is String or pending.get("ticket") != ticket:
+		return {"error": "NO_RENDER", "hint": "Snapshot expired. Request a new one."}
+	if not pending.has("image"):
+		return {"pending_render": ticket}
+	var result = pending
+	pending = {}
+	result.erase("ticket")
+	return result
 
 
 func select(part, m, f = -1, e = [], v = -1):

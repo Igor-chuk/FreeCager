@@ -209,7 +209,9 @@ async def exercise(session, project, phase):
         {"op": "extrude", "part": "Box1", "face": 4, "distance": 0.2, "inset": 0.38},
         {"op": "finish", "part": "Box1", "face": 4, "finish": "oxide"},
     ]
-    dry = await invoke("forge_edit", **src, operations=ops)
+    await invoke("forge_edit", **src, operations=ops, select_part="Missing", fail="FORGE_INVALID")
+    dry = await invoke("forge_edit", **src, operations=ops, select_part="@keep")
+    assert dry["part"] == "Box1"
     assert dry["dry_run"] and dry["polygons"] == 10
     await invoke("forge_edit", **src, operations=ops, dry_run=False, fail="CONFIRM_REQUIRED")
     invalid = await invoke(
@@ -491,6 +493,32 @@ async def exercise(session, project, phase):
         and max(abs(a - b) for a, b in zip(fixed["target"], [0, 0.3, 0])) < 1e-6
         and fixed["frame_size"] == 4
     ), fixed
+    c = await invoke("forge_view", **fixed["guard"], view="Studio", frame_size=4, target=[0, 0.3, 0])
+    assert c["camera"]["projection"] == "perspective" and c["frame_size"] == 4
+    eye = [-4, 1.9, 3.2]
+    view = await invoke("forge_view", **c["guard"], eye=eye, target=[0, 0.25, 0], fov=29, guides=False)
+    assert max(abs(a - b) for a, b in zip(view["camera"]["eye"], eye)) < 1e-5
+    await invoke("forge_view", **view["guard"], eye=eye, target=eye, fail="FORGE_INVALID")
+    await invoke("forge_view", **view["guard"], azimuth=65, fail="FORGE_INVALID")
+    photo = await invoke("forge_capture", width=1600, height=900, shot="05-custom")
+    assert photo["offscreen"] and photo["camera"] == view["camera"] and photo["guard"] == view["guard"]
+    image = (out / "05-custom.png").read_bytes()
+    assert int.from_bytes(image[16:20], "big") == 1600 and int.from_bytes(image[20:24], "big") == 900
+    assert len(image) > 11000, len(image)
+    orbit = await invoke(
+        "forge_view",
+        **view["guard"],
+        part=data["parts"][0]["part"],
+        frame_part=True,
+        azimuth=45,
+        elevation=15,
+        zoom=1.1,
+    )
+    assert abs(orbit["camera"]["azimuth"] - 45) < 1e-4
+    assert abs(orbit["camera"]["elevation"] - 15) < 1e-4
+    await asyncio.sleep(0.2)
+    snap = await invoke("forge_capture", width=1920, shot="06-focus")
+    assert snap["camera"] == orbit["camera"] and not snap["offscreen"]
     await invoke("forge_render", **context, settings={"mode": "Model"})
     post = await invoke("status")
     assert [post[k] for k in ["version", "unsaved"]] == [snapshot[k] for k in ["version", "unsaved"]], post

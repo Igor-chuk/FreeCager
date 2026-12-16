@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Annotated, Literal
 
 from mcp import types as t
@@ -190,6 +191,12 @@ def register(server, call):
         dry_run: bool = True,
         confirm: bool = False,
         source_id: str = "",
+        select_part: Annotated[
+            str,
+            Field(
+                description="After edit select a part by name, @keep for the currently selected part, or omit for last written. A missing target rejects the batch."
+            ),
+        ] = "",
     ) -> t.CallToolResult:
         """Atomically model in the active Node3D scene, one undo step. Shape is a union of fields: call forge_capabilities(operation) for the subset allowed per op. Specify create=true for a new direct child. Start dry; apply with dry_run=false AND confirm=true. Use current scene_id/version from forge_inspect; pass source_id for mesh identity. Operations: box/cylinder/loft/profile/lathe/tube/rails, shade, round, material, modifiers, transform (optionally one face/edge/vertex), extrude/inset (cap keeps face ID), bevel (reinspect indices), finish, duplicate, delete. Example: [{"op":"box","part":"Core","size":[2,1,1],"chamfer":0.2},{"op":"extrude","part":"Core","face":1,"distance":0.2,"inset":0.3}]. Never saves the scene."""
         args = locals().copy()
@@ -210,14 +217,36 @@ def register(server, call):
         frame_size: Annotated[float, Field(ge=0.01, le=40000)] | None = None,
         target: XYZ | None = None,
         guides: bool = True,
+        source_id: str = "",
+        eye: XYZ | None = None,
+        fov: Annotated[float, Field(ge=10, le=100)] | None = None,
+        azimuth: Annotated[float, Field(ge=-360, le=360)] | None = None,
+        elevation: Annotated[float, Field(ge=-90, le=90)] | None = None,
+        zoom: Annotated[float, Field(ge=0.1, le=20)] = 1.0,
     ) -> t.CallToolResult:
-        """Switch to Forge, optionally select one part/component and frame it. Changes editor view, requires edit access. Side looks down -Z; Front from -X. For an exact orthographic scale, pass both frame_size (vertical units) and target XYZ. Wait a frame before forge_capture."""
+        """Select, frame and orbit the native studio camera; needs edit access. Use the complete guard from a Forge response. With Keep or Studio: eye + target for exact perspective; OR azimuth + elevation in degrees (0 faces from +Z, -90 from -X), optionally part + frame_part=true and zoom (>1 closer). Vertical fov defaults to 34°. To set exact vertical units at target use frame_size + target instead of zoom/part framing, also in Studio. Wait a rendered frame before a viewport capture."""
         return await call("forge_view", locals())
 
     @server.tool()
-    async def forge_capture(width: Annotated[int, Field(ge=160, le=1920)] = 960) -> t.CallToolResult:
-        """PNG of the visible studio render. Use capture(view='editor') for reference overlays, component guides and UI."""
-        return await call("forge_capture", locals())
+    async def forge_capture(
+        width: Annotated[int, Field(ge=160, le=1920)] = 960,
+        height: Annotated[int, Field(ge=160, le=1080)] | None = None,
+    ) -> t.CallToolResult:
+        """PNG + camera + guard. Width alone caps the visible Forge viewport (no upscale). Supply BOTH width and height for an exact independent render at that aspect, holding vertical framing; horizontal crop may differ. Use capture(view='editor') for overlays and UI."""
+        response = await call("forge_capture", {"width": width, "height": height})
+        # The editor's transport is synchronous; wait for its real post-draw
+        # event without delaying the UI thread or forcing a nested render.
+        for _ in range(50):
+            ticket = (response.structured_content or {}).get("pending_render")
+            if not ticket:
+                break
+            await asyncio.sleep(0.04)
+            response = await call("forge_capture", {"ticket": ticket})
+        else:
+            return t.CallToolResult(
+                content=[t.TextContent(type="text", text='{"error":"RENDER_TIMEOUT"}')], isError=True
+            )
+        return response
 
     @server.tool()
     async def forge_export(

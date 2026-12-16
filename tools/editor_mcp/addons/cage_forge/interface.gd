@@ -32,6 +32,7 @@ static func inspect_model(ui, root, a):
 		"finishes": K.FINISH.keys()
 	}
 	var s = ui.stage
+	status["camera"] = s.camera_state()
 	status["selection"] = {
 		"model": ui.active,
 		"part": ui.part,
@@ -103,17 +104,56 @@ static func view_model(ui, root, a):
 	var f = -1
 	var e = []
 	var v = -1
+	if a.get("source_id") and a.source_id != str(result.node.mesh.get_instance_id()):
+		return {"error": "STALE_MODEL", "hint": "The source mesh changed; inspect it again."}
 	var manual_span = a.get("frame_size")
 	var manual_target = a.get("target")
-	if manual_span != null or manual_target != null:
+	var eye = a.get("eye")
+	var azimuth = a.get("azimuth")
+	var elevation = a.get("elevation")
+	var angles = azimuth != null or elevation != null
+	var zoom = a.get("zoom", 1.0)
+	var fov = a.get("fov")
+	var perspective = view in ["Keep", "Studio"]
+	if not K.number(zoom, 0.1, 20.0):
+		return K.fail("Zoom must be 0.1–20.")
+	if fov != null and (not perspective or not K.number(fov, 10.0, 100.0)):
+		return K.fail("Choose a perspective camera with vertical fov 10–100 degrees.")
+	if (
+		angles
+		and (
+			not perspective or not K.number(azimuth, -360, 360) or not K.number(elevation, -90, 90)
+		)
+	):
+		return K.fail(
+			"Supply both azimuth (-360..360) and elevation (-90..90) with Keep or Studio."
+		)
+	if eye != null:
+		if (
+			not perspective
+			or not K.vector(eye)
+			or not K.vector(manual_target)
+			or a.get("frame_part")
+			or manual_span != null
+			or angles
+			or zoom != 1.0
+		):
+			return K.fail(
+				"Use eye + target with Keep or Studio and optional fov, no other framing."
+			)
+		var direction = K.vec(eye) - K.vec(manual_target)
+		manual_span = direction.length() * 2.0 * tan(deg_to_rad(fov if fov != null else 34.0) * 0.5)
+		if not K.number(manual_span, 0.01, 40000.0):
+			return K.fail("Eye and target need a nonzero separation giving frame_size 0.01–40000.")
+	elif manual_span != null or manual_target != null:
 		if (
 			not K.vector(manual_target)
 			or not K.number(manual_span, 0.01, 40000.0)
-			or view not in ["Front", "Side", "Other side", "Rear", "Top"]
 			or a.get("frame_part")
+			or zoom != 1.0
 		):
 			return K.fail(
-				"Exact framing needs an orthographic view, positive frame_size and XYZ target."
+				"Use frame_size (0.01–40000) and target together, without frame_part or zoom."
 			)
 	var selectors = 0
 	if a.get("face") != null:
@@ -146,23 +186,40 @@ static func view_model(ui, root, a):
 		ui.refresh(true)
 	if part:
 		ui.pick_exact(part, m, f, e, v)
+	var stage = ui.stage
 	if view != "Keep":
-		ui.stage.set_view(view, manual_span == null)
+		stage.set_view(view, false)
+	if eye != null or angles or fov != null:
+		stage.perspective = true
+		stage.vertical_fov = 34.0 if fov == null else fov
+		stage.view_name = "Free"
+		stage.view_changed.emit("Free")
+		if eye != null:
+			var dir = K.vec(eye) - K.vec(manual_target)
+			stage.orbit = Vector2(atan2(dir.x, dir.z), atan2(dir.y, Vector2(dir.x, dir.z).length()))
+		elif angles:
+			stage.orbit = Vector2(deg_to_rad(azimuth), deg_to_rad(elevation))
+		stage.sync()
 	if manual_span != null:
-		ui.stage.target = K.vec(manual_target)
-		ui.stage.span = manual_span
-		ui.stage.manually_framed = true
-	if a.get("frame_part"):
-		ui.stage.call_deferred("fit", part)
-	ui.stage.show_guides = a.get("guides", true)
-	ui.stage.sync()
+		stage.target = K.vec(manual_target)
+		stage.span = manual_span
+		stage.manually_framed = true
+	elif a.get("frame_part") or view != "Keep" or angles or fov != null:
+		stage.fit(part if a.get("frame_part") else "")
+		stage.manually_framed = a.get("frame_part", false) or angles
+	if zoom != 1.0:
+		stage.span = clampf(stage.span / zoom, 0.01, 40000.0)
+		stage.manually_framed = true
+	stage.show_guides = a.get("guides", true)
+	stage.sync()
 	return {
 		"model": ui.active,
 		"part": ui.part,
 		"mode": ui.mode,
-		"view": ui.stage.view_name,
-		"frame_size": ui.stage.span,
-		"target": K.xyz(ui.stage.target),
+		"view": stage.view_name,
+		"frame_size": stage.span,
+		"target": K.xyz(stage.target),
+		"camera": stage.camera_state()
 	}
 
 
@@ -252,12 +309,19 @@ static func request(ui, op, root, a):
 		return Exporter.save(root, a.get("model"), a.get("path"))
 	if op == "forge_edit":
 		var tx = D.new()
+		var focus = a.get("select_part", "")
+		if focus == "@keep":
+			if ui.active != a.get("model") or not ui.part:
+				return K.fail("No part selected on this model. Specify select_part by name.")
+			focus = ui.part
 		var result = tx.prepare(
 			root,
 			a.get("model"),
 			a.get("create", false),
 			a.get("operations"),
-			a.get("dry_run", true)
+			a.get("dry_run", true),
+			false,
+			focus
 		)
 		if result.has("error") or a.get("dry_run", true):
 			return result
