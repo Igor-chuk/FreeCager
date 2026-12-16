@@ -755,6 +755,7 @@ static func recipe(doc, payload):
 	for i in batches.size():
 		result = plan(result.doc, batches[i])
 		if result.has("error"):
+			result["batch"] = i
 			result.hint = "Batch %d: %s" % [i + 1, result.hint]
 			return result
 	return result

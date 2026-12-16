@@ -348,8 +348,8 @@ func build():
 	menu.text = "Add shape ▾"
 	bar.add_child(menu)
 	menu.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var kinds = ["cylinder", "loft", "profile", "lathe"]
-	for text in ["Cylinder", "Section loft", "Side profile", "Recessed lathe"]:
+	var kinds = ["cylinder", "loft", "profile", "lathe", "tube"]
+	for text in ["Cylinder", "Section loft", "Side profile", "Recessed lathe", "Tube path"]:
 		menu.get_popup().add_item(text)
 	menu.get_popup().id_pressed.connect(func(i): primitive(kinds[i]))
 	label = title(tools_bar, "NO SELECTION")
@@ -396,11 +396,14 @@ func build():
 	button(
 		bar,
 		"Modifiers…",
-		"Edit, order and toggle non-destructive Mirror and Array.",
+		"Edit, order and toggle Mirror, Array and Polar instances.",
 		open_author.bind("Modifiers")
 	)
 	button(
-		bar, "Materials…", "Author native PBR and Brushed shaders.", open_author.bind("Materials")
+		bar,
+		"Materials…",
+		"Author PBR, Alloy, Hide, Knurl and Brushed finishes.",
+		open_author.bind("Materials")
 	)
 	art_panels = AuthorPanels.new()
 	panel.add_child(art_panels)
@@ -554,7 +557,13 @@ func open_author(which):
 		notify_user("Choose a part first.", true)
 		return
 	art_stamp = {"root": last_root, "model": active, "mesh": mesh, "part": part}
-	art_panels.reset(which, stage.doc, part)
+	if which == "Round" and (mode != "Face" or face < 0):
+		notify_user("Choose a face to roll its edge.", true)
+		return
+	if which == "Path" and not stage.doc.parts[part].has("tube"):
+		notify_user("Add shape → Tube path. Direct mesh edits detach a tube.", true)
+		return
+	art_panels.reset(which, stage.doc, part, face)
 	art_panels.popup_centered()
 
 
@@ -931,9 +940,24 @@ func select_mode(value):
 				"Remove the selected part (Delete). Undo with Ctrl+Z.",
 				remove_part
 			)
+			button(
+				feature,
+				"Surface…",
+				"Adjust split normals, weight and UV tiles.",
+				open_author.bind("Surface")
+			)
+			button(
+				feature, "Path…", "Edit a tube by XYZ controls and radii.", open_author.bind("Path")
+			)
 		"Face":
 			button(feature, "Extrude", "Push face by amount (E)", component.bind("extrude"), true)
 			button(feature, "Inset", "Inset by fraction (I)", component.bind("inset"), true)
+			button(
+				feature,
+				"Round…",
+				"Roll this cap edge with a true multi-segment profile.",
+				open_author.bind("Round")
+			)
 		"Edge":
 			button(
 				feature,
@@ -1064,6 +1088,16 @@ func primitive(kind, new_model = false):
 	var name_ = next_id("Model", model_names()) if make else active
 	var defs = {
 		"box": {"size": [1, 1, 1]},
+		"tube":
+		{
+			"path":
+			[
+				[-0.65, 0, 0, 0.075],
+				[-0.18, 0, 0, 0.075],
+				[0.20, 0.34, 0.1, 0.066],
+				[0.65, 0.34, 0.1, 0.055]
+			]
+		},
 		"cylinder": {"radius": 0.35, "length": 1.25},
 		"profile":
 		{"outline": [[-0.6, -0.25], [0.56, -0.28], [0.8, 0.27], [-0.51, 0.43]], "depth": 0.18},
@@ -1085,13 +1119,24 @@ func primitive(kind, new_model = false):
 		}
 	}
 	var id = next_id(
-		{"box": "Box", "cylinder": "Cylinder", "loft": "Hull", "profile": "Plate", "lathe": "Shell"}[kind],
+		{
+			"box": "Box",
+			"cylinder": "Cylinder",
+			"loft": "Hull",
+			"profile": "Plate",
+			"lathe": "Shell",
+			"tube": "Tube"
+		}[kind],
 		{} if make else stage.doc.parts
 	)
 	var op = defs[kind]
 	op.merge({"op": kind, "part": id, "finish": finishes.get_item_text(finishes.selected)})
 	if not make:
-		op["at"] = [mesh.get_aabb().end.x + (1.15 if kind == "loft" else 0.8), 0, 0]
+		if kind == "tube":
+			for control in op.path:
+				control[0] += mesh.get_aabb().end.x + 0.8
+		else:
+			op["at"] = [mesh.get_aabb().end.x + (1.15 if kind == "loft" else 0.8), 0, 0]
 	run(op, name_, make, true)
 
 

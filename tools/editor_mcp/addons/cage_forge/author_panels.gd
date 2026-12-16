@@ -11,7 +11,7 @@ var selector
 var edit_fields = {}
 
 
-func reset(which, doc, part):
+func reset(which, doc, part, face = -1):
 	for n in get_children():
 		remove_child(n)
 		n.queue_free()
@@ -19,13 +19,19 @@ func reset(which, doc, part):
 	body.custom_minimum_size.x = 455
 	body.add_theme_constant_override("separation", 7)
 	add_child(body)
-	state = {"doc": doc, "part": part}
+	state = {"doc": doc, "part": part, "face": face}
 	rows = []
 	kind = which
 	title = which
 	if which == "Modifiers":
 		state["stack"] = doc.parts[part].get("mods", []).duplicate(true)
 		_stack()
+	elif which == "Surface":
+		_shade()
+	elif which == "Path":
+		_path()
+	elif which == "Round":
+		_round()
 	else:
 		_surface()
 
@@ -72,7 +78,11 @@ func spin(min_, max_, step, value, parent = null):
 	# LineEdit's minimum only reserves room for a few digits, including
 	# neither the sign nor leading digits of an authored decimal. Reserve
 	# the widest allowed decimal and the spinner's arrow + inner margins.
-	var example = "12" if step == 1 else ("-10000.000000" if min_ < 0 else "240.000000")
+	var example = (
+		"12"
+		if step == 1
+		else ("-10000.000000" if min_ < 0 else ("10000.000000" if max_ > 240 else "240.000000"))
+	)
 	var margin = 31.0 * EditorInterface.get_editor_scale()
 	f.custom_minimum_size.x = ceilf(
 		face.get_string_size(example, HORIZONTAL_ALIGNMENT_LEFT, -1, size_).x + margin
@@ -120,6 +130,14 @@ func _stack():
 	rows = []
 	label("MODIFIERS  /  " + state.part)
 	label("Top to bottom • source faces remain editable.")
+	var list_area = body
+	var max_rows = 4 if state.stack.any(func(m): return m.kind == "Polar") else 5
+	if state.stack.size() > max_rows:
+		var scroller = ScrollContainer.new()
+		scroller.custom_minimum_size = Vector2(835, 320)
+		body.add_child(scroller)
+		body = VBoxContainer.new()
+		scroller.add_child(body)
 	for i in state.stack.size():
 		var m = state.stack[i]
 		var line_ = line()
@@ -131,22 +149,35 @@ func _stack():
 		button("↓", _shift.bind(i, 1), line_).disabled = i == state.stack.size() - 1
 		button("Remove", _remove.bind(i), line_)
 		var param = line()
-		label("Plane axis / location" if m.kind == "Mirror" else "Copies / XYZ offset", param)
+		label(
+			{
+				"Mirror": "Plane axis / location",
+				"Array": "Copies / XYZ offset",
+				"Polar": "Axis / copies / XYZ center"
+			}[m.kind],
+			param
+		)
 		var data = {"kind": m.kind, "enabled": active, "original": m}
 		if m.kind == "Mirror":
 			data["axis"] = menu(["X", "Y", "Z"], ["x", "y", "z"].find(m.axis), param)
 			data["pivot"] = spin(-10000, 10000, 0.00001, m.get("pivot", 0), param)
 		else:
-			data["count"] = spin(2, 12, 1, m.count, param)
+			if m.kind == "Polar":
+				data["axis"] = menu(["X", "Y", "Z"], "xyz".find(m.axis), param)
+			data["count"] = spin(2, 32 if m.kind == "Polar" else 12, 1, m.count, param)
 			data["offset"] = []
-			for v in m.offset:
+			for v in m.origin if m.kind == "Polar" else m.offset:
 				data.offset.append(spin(-10000, 10000, 0.00001, v, param))
 		rows.append(data)
+	body = list_area
 	var add = line()
 	button("+ Mirror", _append.bind({"kind": "Mirror", "axis": "z", "pivot": 0}), add).disabled = (
 		rows.size() >= K.Mods.MAX_STACK
 	)
 	button("+ Array", _append.bind({"kind": "Array", "count": 2, "offset": [1, 0, 0]}), add).disabled = (
+		rows.size() >= K.Mods.MAX_STACK
+	)
+	button("+ Polar", _append.bind({"kind": "Polar", "axis": "x", "count": 8, "origin": [0, 0, 0]}), add).disabled = (
 		rows.size() >= K.Mods.MAX_STACK
 	)
 	button("Apply stack", _commit_stack)
@@ -190,7 +221,11 @@ func _collect():
 				v["pivot"] = pivot
 		else:
 			v["count"] = read_number(r.count)
-			v["offset"] = r.offset.map(read_number)
+			if r.kind == "Polar":
+				v["axis"] = "xyz"[r.axis.selected]
+				v["origin"] = r.offset.map(read_number)
+			else:
+				v["offset"] = r.offset.map(read_number)
 		list.append(v)
 	return list
 
@@ -201,13 +236,13 @@ func _commit_stack():
 
 func _surface():
 	label("MATERIAL  /  " + state.part)
-	label("Local PBR or Brushed shader. Applying assigns it to the whole part.")
+	label("PBR maps • Grain: relief strength / Scale: density.")
 	var styles = state.doc.get("materials", {})
 	selector = menu(["Create material"] + styles.keys())
 	var n = LineEdit.new()
 	n.placeholder_text = "Name e.g. Anodized"
 	body.add_child(n)
-	var m = menu(["PBR", "Brushed"])
+	var m = menu(["PBR", "Brushed"] + K.Materials.Maps.TYPES)
 	edit_fields = {"id": n, "type": m}
 	for key in ["color", "metallic", "roughness", "emission", "energy", "grain", "grain_scale"]:
 		var row = line()
@@ -239,7 +274,7 @@ func _surface_values(i):
 	var id = selector.get_item_text(i) if i else ""
 	edit_fields.id.text = id
 	var style = state.doc.get("materials", {}).get(id, K.Materials.DEFAULT)
-	edit_fields.type.select(1 if style.type == "Brushed" else 0)
+	edit_fields.type.select((["PBR", "Brushed"] + K.Materials.Maps.TYPES).find(style.type))
 	for key in ["color", "metallic", "roughness", "emission", "energy", "grain", "grain_scale"]:
 		var component = edit_fields[key]
 		if component is ColorPickerButton:
@@ -264,3 +299,154 @@ func _commit_surface():
 			{"op": "finish", "part": state.part, "finish": id}
 		]
 	)
+
+
+func _shade():
+	label("SURFACE  /  " + state.part)
+	label("Smooth continuous edges up to this angle. Zero = flat.")
+	var s = state.doc.parts[state.part].get("shading", K.Finish.SHADING)
+	var line_ = line()
+	label("Crease angle °", line_).custom_minimum_size.x = 160
+	var angle = spin(0, 89, 0.00001, s.angle, line_)
+	var weighted = CheckBox.new()
+	weighted.text = "Weight by face area as well as corner angle"
+	weighted.button_pressed = s.weighted
+	body.add_child(weighted)
+	var split = CheckBox.new()
+	split.text = "Keep material boundaries sharp"
+	split.button_pressed = s.split_material
+	body.add_child(split)
+	line_ = line()
+	label("UV tiling ×", line_).custom_minimum_size.x = 160
+	var tiles = spin(0.01, 100, 0.00001, s.uv_scale, line_)
+	button(
+		"Apply surface",
+		func():
+			apply_ops.emit(
+				[
+					{
+						"op": "shade",
+						"part": state.part,
+						"angle": read_number(angle),
+						"weighted": weighted.button_pressed,
+						"split_material": split.button_pressed,
+						"uv_scale": read_number(tiles)
+					}
+				]
+			)
+	)
+	button("Cancel", hide)
+
+
+func _round():
+	label("ROLL EDGE  /  " + state.part + "   •   Face " + str(state.face))
+	label("Extend the selected cap along its outward normal.")
+	var row = line()
+	label("Inset width", row).custom_minimum_size.x = 150
+	var width = spin(0.0001, 10000, 0.00001, 0.02, row)
+	row = line()
+	label("Height", row).custom_minimum_size.x = 150
+	var height = spin(0.0001, 10000, 0.00001, 0.02, row)
+	row = line()
+	label("Segments", row).custom_minimum_size.x = 150
+	var segments = spin(1, 8, 1, 3, row)
+	row = line()
+	label("Rim finish", row).custom_minimum_size.x = 150
+	var styles = K.palette(state.doc).keys()
+	var mat = menu(styles, styles.find(state.doc.parts[state.part].m[state.face]), row)
+	label("Uses a constant-width inset. The top keeps its finish.")
+	button(
+		"Roll face edge",
+		func():
+			apply_ops.emit(
+				[
+					{
+						"op": "round",
+						"part": state.part,
+						"face": state.face,
+						"width": read_number(width),
+						"distance": read_number(height),
+						"segments": read_number(segments),
+						"finish": styles[mat.selected]
+					}
+				]
+			)
+	)
+	button("Cancel", hide)
+
+
+func _path():
+	label("TUBE PATH  /  " + state.part)
+	label("Add a midpoint with +. Direct mesh edits detach the path.")
+	var controls = line()
+	var tube = state.doc.parts[state.part].tube
+	label("Sides", controls)
+	state["sides"] = spin(4, 32, 1, tube.sides, controls)
+	label("Steps per span", controls)
+	state["steps"] = spin(1, 8, 1, tube.steps, controls)
+	var scroll = ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(790, 225)
+	body.add_child(scroll)
+	state["grid"] = GridContainer.new()
+	state.grid.columns = 6
+	scroll.add_child(state.grid)
+	_path_rows(tube.path.duplicate(true))
+	button(
+		"Apply path",
+		func():
+			apply_ops.emit(
+				[
+					{
+						"op": "tube",
+						"replace": true,
+						"part": state.part,
+						"sides": read_number(state.sides),
+						"steps": read_number(state.steps),
+						"path": _read_path()
+					}
+				]
+			)
+	)
+	button("Cancel", hide)
+
+
+func _read_path():
+	var points = []
+	for row in rows:
+		points.append(row.map(read_number))
+	return points
+
+
+func _path_rows(points):
+	for n in state.grid.get_children():
+		state.grid.remove_child(n)
+		n.queue_free()
+	rows = []
+	for t in ["X", "Y", "Z", "Radius", "", ""]:
+		label(t, state.grid)
+	for i in points.size():
+		var fields = []
+		for j in 4:
+			fields.append(
+				spin(0.0001 if j == 3 else -10000, 10000, 0.00001, points[i][j], state.grid)
+			)
+		rows.append(fields)
+		button("+", _insert_point.bind(i), state.grid).disabled = (
+			i == points.size() - 1 or points.size() >= 32
+		)
+		button("−", _delete_point.bind(i), state.grid).disabled = points.size() <= 2
+
+
+func _insert_point(i):
+	var points = _read_path()
+	var midpoint = []
+	for j in 4:
+		midpoint.append((points[i][j] + points[i + 1][j]) * 0.5)
+	points.insert(i + 1, midpoint)
+	_path_rows(points)
+
+
+func _delete_point(i):
+	var points = _read_path()
+	points.remove_at(i)
+	_path_rows(points)

@@ -6,19 +6,38 @@ const E = preload("res://addons/cage_forge/exporter.gd")
 func _init():
 	var paths = OS.get_cmdline_user_args()
 	var ops = JSON.parse_string(FileAccess.get_file_as_string(paths[0]))
-	var result = K.plan(K.empty(), ops)
+	var result = K.recipe(K.empty(), ops)
 	if result.has("error"):
 		printerr(result)
 		if result.has("failed_index"):
-			printerr(ops[result.failed_index])
+			printerr(
+				(
+					ops.batches[result.get("batch", 0)][result.failed_index]
+					if ops is Dictionary
+					else ops[result.failed_index]
+				)
+			)
 		quit(1)
 		return
 	assert(K.valid(result.doc))
+	var stats = K.summary(result.doc)
+	print(
+		"Parts ",
+		stats.parts.size(),
+		", shells ",
+		stats.evaluated_shells,
+		", vertices ",
+		stats.vertices,
+		", polygons ",
+		stats.polygons,
+		", triangles ",
+		stats.triangles
+	)
 	var mesh = K.bake(result.doc)
 	var edited = Node3D.new()
-	edited.name = "VantaShowcase"
+	edited.name = "ForgeShowcase"
 	var n = MeshInstance3D.new()
-	n.name = "Vanta"
+	n.name = paths[1].get_file().get_basename()
 	n.mesh = mesh
 	edited.add_child(n)
 	n.owner = edited
@@ -26,6 +45,15 @@ func _init():
 	var err = pack.pack(edited)
 	assert(err == OK)
 	assert(ResourceSaver.save(pack, paths[1]) == OK)
+	var reopened = (
+		ResourceLoader
+		. load(paths[1], "PackedScene", ResourceLoader.CACHE_MODE_IGNORE_DEEP)
+		. instantiate()
+	)
+	var d = preload("res://addons/cage_forge/document.gd")
+	var source = d.read(reopened, str(n.name))
+	assert(source.has("doc") and d.consistent(source.node, source.doc), "Reopen validation")
+	reopened.free()
 	var writer = GLTFDocument.new()
 	var state = GLTFState.new()
 	var preview_mesh = n.mesh

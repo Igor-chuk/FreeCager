@@ -271,7 +271,14 @@ async def exercise(session, project, phase):
     if opts.recipe:
         recipe = json.loads(opts.recipe.read_text())
         context = {**stamp(final), "model": label}
-        args = dict(operations=recipe, create=True, **context)
+        batches = recipe["batches"] if isinstance(recipe, dict) else [recipe]
+        for i, batch in enumerate(batches[:-1]):
+            applied = await invoke(
+                "forge_edit", operations=batch, create=i == 0, **context, dry_run=False, confirm=True
+            )
+            assert not applied["dry_run"]
+            context = stamp(await invoke("forge_inspect", model=label), True)
+        args = dict(operations=batches[-1], create=len(batches) == 1, **context)
         preview = await invoke("forge_edit", **args)
         assert preview["dry_run"]
         demo = await invoke("forge_edit", **args, dry_run=False, confirm=True)
@@ -523,6 +530,69 @@ async def exercise_compact(session, project):
         "PASS 1280x720: MCP view label follows camera; GUI no-op and one-field edits preserve exact modifiers/materials.",
         flush=True,
     )
+
+    # Edit surface controls through the same popup users open at 720p.
+    desktop.inputs((1099, 426))
+    await invoke("capture", view="editor", width=1280, shot="surface")
+    desktop.inputs((499, 180), "Control_L+a", "4", "5", "Return", (295, 216), (635, 330))
+    e = await invoke("forge_inspect", part="Panel")
+    assert e["geometry"]["shading"]["angle"] == 45 and e["geometry"]["shading"]["weighted"]
+    desktop.inputs("Control_L+z")
+    e = await invoke("forge_inspect", part="Panel")
+    assert not e["geometry"]["shading"]["weighted"]
+    operations = [
+        {"op": "material", "part": "Cork", "params": {"type": "Hide", "color": "905b3f", "grain": 0.55}},
+        {"op": "round", "part": "Panel", "face": 4, "width": 0.055, "distance": 0.04, "segments": 4, "finish": "Cork"},
+        {"op": "shade", "part": "Panel", "angle": 38.4523344, "weighted": True, "uv_scale": 2.21},
+        {
+            "op": "tube",
+            "part": "Cable",
+            "path": [[0, 0.2, 0.11, 0.07123], [0.8, 0.5, 0.21, 0.05012344], [1.3, 1.1, 0.35, 0.05]],
+            "finish": "Cork",
+        },
+        {
+            "op": "modifiers",
+            "part": "Cable",
+            "stack": [{"kind": "Polar", "axis": "x", "count": 4, "origin": [0.0, 0.0012112, 0.0]}],
+        },
+    ]
+    preview = await invoke("forge_edit", **stamp(e, True), operations=operations)
+    assert preview["dry_run"]
+    assert stamp(await invoke("forge_inspect"), True) == stamp(e, True)
+    result = await invoke("forge_edit", **stamp(e, True), operations=operations, dry_run=False, confirm=True)
+    assert result["evaluated_shells"] == 7
+    cable = await invoke("forge_inspect", part="Cable")
+    await invoke("forge_view", **stamp(cable), view="Studio", part="Cable")
+    desktop.inputs((1167, 426))
+    await invoke("capture", view="editor", width=1280, shot="path")
+    desktop.inputs((745, 254), "Control_L+a", "0", "period", "0", "8", "Return", (604, 455))
+    b = await invoke("forge_inspect", part="Cable")
+    assert abs(b["geometry"]["tube"]["path"][0][3] - 0.08) < 1e-8
+    assert b["geometry"]["tube"]["path"][1][3] == 0.05012344
+    assert b["geometry"]["modifiers"] == cable["geometry"]["modifiers"]
+    desktop.inputs((1082, 615))
+    await invoke("capture", view="editor", width=1280, shot="polar")
+    desktop.inputs((523, 223), "Control_L+a", "5", "Return", (631, 308))
+    c = await invoke("forge_inspect", part="Cable")
+    assert c["geometry"]["modifiers"][0]["count"] == 5
+    assert c["geometry"]["modifiers"][0]["origin"][1] == 0.0012112
+    panel = await invoke("forge_inspect", part="Panel")
+    await invoke("forge_view", **stamp(panel), view="Side", part="Panel", face=1)
+    desktop.inputs((1130, 426))
+    await invoke("capture", view="editor", width=1280, shot="round")
+    desktop.inputs((637, 475))
+    changed = await invoke("forge_inspect", part="Panel")
+    assert changed["polygons"] == panel["polygons"] + 36
+    desktop.inputs("Control_L+z")
+    assert (await invoke("forge_inspect"))["polygons"] == panel["polygons"]
+    desktop.inputs("Control_L+Shift_L+z")
+    final = await invoke("forge_inspect", part="Cable")
+    assert final["polygons"] == changed["polygons"]
+    await invoke("scene", action="save", confirm=True)
+    await invoke("forge_export", **stamp(final, True), path="res://updated.glb", confirm=True)
+    shutil.copyfile(project / "lab.tscn", out / "updated.tscn")
+    shutil.copyfile(project / "updated.glb", out / "updated.glb")
+    print("PASS typed + GUI edited tubes, polar, normals, rolled face and portable PBR", flush=True)
 
 
 async def main():
