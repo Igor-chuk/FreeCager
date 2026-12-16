@@ -66,7 +66,7 @@ def api(path):
 
 def patch(release_id, fields):
     response = gh(
-        "api", "--method", "PATCH", f"{API}/releases/{release_id}", "--input", "-",
+        "api", "--method", "PATCH", "-H", "Content-Type: application/json", f"{API}/releases/{release_id}", "--input", "-",
         input=json.dumps(fields, ensure_ascii=False).encode("utf-8"), capture_output=True, check=False,
     )
     if response.returncode:
@@ -77,7 +77,10 @@ def patch(release_id, fields):
 def get_matching_release():
     records = gh(
         "api", "--paginate", f"{API}/releases",
-        "--jq", f'.[] | select(.tag_name=={json.dumps(VERSION)}) | .id',
+        "--jq", (
+            f'.[] | select(.html_url=={json.dumps(DRAFT_URL)} '
+            f'or .tag_name=={json.dumps(VERSION)}) | .id'
+        ),
         capture_output=True, text=True,
     )
     ids = records.stdout.splitlines()
@@ -139,16 +142,36 @@ def tag_commit():
 
 def main():
     assert os.environ["GITHUB_REPOSITORY"] == REPO
-    before = check_draft(get_matching_release())
+    before = get_matching_release()
+    assert before["html_url"] == DRAFT_URL and before["draft"] is True
+    assert before["prerelease"] is True and before["target_commitish"] == SOURCE
+    assert before.get("published_at") is None
     release_id = before["id"]
-    english = before["body"]
-    assert isinstance(english, str) and TITLE in english and SOURCE in english
-    assert "\n## Описание на русском" not in english, "A Russian section already exists; not overwriting."
+    details = {k: before.get(k) for k in ("id","name","tag_name","target_commitish","draft","prerelease","html_url")}
+    print("Approved draft observed:", json.dumps(details), flush=True)
+    observed = before["body"]
+    # A previous body-only PATCH may have succeeded before its response
+    # failed validation. Resume that exact English+Russian text, never
+    # append a second copy, and explicitly preserve all release fields.
+    suffix = "\n\n" + RUSSIAN
+    if isinstance(observed, str) and observed.endswith(suffix):
+        english = observed[:-len(suffix)]
+        edited_body = observed
+    else:
+        english = observed
+        assert isinstance(english, str) and "\n## Описание на русском" not in english
+        edited_body = english + suffix
+    assert TITLE in english and SOURCE in english
     original_assets = root_asset_signature(before, verify_digests=True)
     assert tag_commit() in (None, SOURCE), "The version tag points to another revision."
-    edited_body = english + "\n\n" + RUSSIAN
-    # Change only the body first and confirm every context field before publication.
-    edited = check_draft(patch(release_id, {"body": edited_body}))
+    edited_fields = {
+        "tag_name": VERSION, "target_commitish": SOURCE, "name": TITLE,
+        "prerelease": True, "draft": True, "body": edited_body,
+    }
+    # Re-read by ID: GitHub's mutation response may omit/change provisional
+    # draft metadata even though the persisted draft is correct.
+    patch(release_id, edited_fields)
+    edited = check_draft(api(f"releases/{release_id}"))
     assert edited["id"] == release_id and edited["body"] == edited_body
     assert root_asset_signature(edited) == original_assets
     latest = check_draft(get_matching_release())
@@ -158,8 +181,7 @@ def main():
     print(f"Verified the original English notes ({len(english)} chars) and the appended Russian section.", flush=True)
 
     # The user approved removing draft, not making a stable release.
-    result = release_snapshot(patch(release_id, {"draft": False, "prerelease": True}))
-    assert result["id"] == release_id and result["draft"] is False
+    patch(release_id, dict(edited_fields, draft=False))
     published = release_snapshot(api(f"releases/{release_id}"))
     assert published["id"] == release_id and published["draft"] is False
     assert published["published_at"] and published["html_url"] == PUBLIC_URL
