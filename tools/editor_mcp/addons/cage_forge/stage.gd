@@ -6,6 +6,7 @@ const Look = preload("look.gd")
 signal picked(part, face, edge, vertex)
 signal dragged(part, delta)
 signal shortcut(key)
+signal view_changed(view)
 const ACCENT = Color("69e2d5")
 var look = Look.new()
 var viewport: SubViewport
@@ -143,6 +144,7 @@ func fit(part = ""):
 
 func set_view(which, refit = true):
 	view_name = which
+	view_changed.emit(view_name)
 	perspective = which == "Studio"
 	match which:
 		"Studio":
@@ -446,7 +448,9 @@ func _gui_input(event):
 		var dx = event.position - previous
 		previous = event.position
 		if drag == "orbit":
-			view_name = "Free"
+			if view_name != "Free":
+				view_name = "Free"
+				view_changed.emit(view_name)
 			orbit.x -= dx.x * 0.008
 			orbit.y = clampf(orbit.y + dx.y * 0.008, -1.57, 1.57)
 		if drag == "reference":

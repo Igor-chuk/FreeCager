@@ -12,6 +12,7 @@ const TEAL = Color("78e1d0")
 var panel: VBoxContainer
 var stage
 var model_menu: OptionButton
+var camera_menu: OptionButton
 var parts: ItemList
 var mode_menu: OptionButton
 var finishes: OptionButton
@@ -260,10 +261,14 @@ func build():
 	view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	main.add_child(view)
 	bar = row(view)
-	var views = dropdown(
-		bar, VIEWS + ["Other side"], 126, func(i): choose_view((VIEWS + ["Other side"])[i])
+	camera_menu = dropdown(
+		bar,
+		VIEWS + ["Other side", "Free orbit"],
+		126,
+		func(i): choose_view((VIEWS + ["Other side"])[i])
 	)
-	views.tooltip_text = "Perspective or an orthographic view"
+	camera_menu.tooltip_text = "Perspective or an orthographic view"
+	camera_menu.set_item_disabled(camera_menu.item_count - 1, true)
 	button(bar, "Fit all", "Frame the full model.", func(): stage.fit())
 	button(bar, "Frame part", "Frame selection (F)", frame_part)
 	spacer(bar)
@@ -275,6 +280,7 @@ func build():
 	stage.picked.connect(_picked)
 	stage.dragged.connect(_drag)
 	stage.shortcut.connect(_shortcut)
+	stage.view_changed.connect(sync_camera_menu)
 	bar = row(view)
 	snap = CheckBox.new()
 	snap.text = "Snap"
@@ -292,13 +298,17 @@ func build():
 	axis = dropdown(bar, ["X", "Y", "Z"], 57, func(_i): update_snap())
 	spacer(bar)
 	button(bar, "New", "Create a separate model.", func(): primitive("box", true))
-	button(
+	var recipe_button = button(
 		bar,
 		"Recipe",
 		"Build a model from a local Forge JSON recipe.",
 		func(): recipe_dialog.popup_centered_ratio(0.65)
 	)
-	button(bar, "Export GLB", "Create and round-trip check a .glb.", _export, true)
+	recipe_button.focus_mode = Control.FOCUS_ALL
+	var export_button = button(
+		bar, "Export GLB", "Create and round-trip check a .glb.", _export, true
+	)
+	export_button.focus_mode = Control.FOCUS_ALL
 	var rail_frame = PanelContainer.new()
 	main.add_child(rail_frame)
 	var box = StyleBoxFlat.new()
@@ -396,14 +406,26 @@ func build():
 	panel.add_child(art_panels)
 	art_panels.apply_ops.connect(apply_author)
 	render_bar = VBoxContainer.new()
-	render_bar.add_theme_constant_override("separation", 10)
+	render_bar.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	render_bar.add_theme_constant_override("separation", 6)
 	rail.add_child(render_bar)
 	title(render_bar, "NATIVE RENDER", TEAL, 14)
-	native_info = title(render_bar, "", Color("b8c9df"), 13)
+	var scroller = ScrollContainer.new()
+	scroller.name = "RenderControls"
+	scroller.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroller.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroller.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroller.follow_focus = true
+	render_bar.add_child(scroller)
+	var controls = VBoxContainer.new()
+	controls.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	controls.add_theme_constant_override("separation", 6)
+	scroller.add_child(controls)
+	native_info = title(controls, "", Color("b8c9df"), 13)
 	native_info.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	title(render_bar, "Lighting preset")
+	title(controls, "Lighting preset")
 	profile = dropdown(
-		render_bar, stage.look.PRESETS, 94, func(i): set_look({"lighting": stage.look.PRESETS[i]})
+		controls, stage.look.PRESETS, 94, func(i): set_look({"lighting": stage.look.PRESETS[i]})
 	)
 	for item in [
 		["shadows", "Cast shadows"],
@@ -413,32 +435,39 @@ func build():
 		var c = CheckBox.new()
 		c.text = item[1]
 		rig_toggles[item[0]] = c
-		render_bar.add_child(c)
+		controls.add_child(c)
 		var key = item[0]
 		c.toggled.connect(func(v): set_look({key: v}))
-	title(render_bar, "Exposure (EV)")
+	var settings = GridContainer.new()
+	settings.columns = 2
+	settings.add_theme_constant_override("h_separation", 8)
+	settings.add_theme_constant_override("v_separation", 6)
+	controls.add_child(settings)
+	title(settings, "Exposure (EV)")
 	exposure = field(
-		render_bar, 0, -2, 2, 0.1, 82, "Relative to the preview lights; not project exposure."
+		settings, 0, -2, 2, 0.1, 82, "Relative to the preview lights; not project exposure."
 	)
 	exposure.value_changed.connect(func(v): set_look({"exposure": v}))
-	title(render_bar, "Light direction (°)")
-	yaw = field(render_bar, -34, -180, 180, 1, 82, "Orbit the key around the model")
+	title(settings, "Light yaw (°)")
+	yaw = field(settings, -34, -180, 180, 1, 82, "Orbit the key around the model")
 	yaw.value_changed.connect(func(v): set_look({"light_yaw": v}))
-	title(render_bar, "Key strength")
-	light_key = field(render_bar, 1.25, 0.1, 4.0, 0.05, 82, "Key brightness")
+	title(settings, "Key strength")
+	light_key = field(settings, stage.look.settings.key, 0.1, 4.0, 0.001, 82, "Key brightness")
+	light_key.custom_arrow_step = 0.05
 	light_key.value_changed.connect(func(v): set_look({"key": v}))
 	shot_trace = CheckBox.new()
 	shot_trace.text = "GPU Auto in saved shot"
 	shot_trace.tooltip_text = "Adds FreeCager’s runtime path tracer. The editor stays raster; unsupported devices fall back."
 	shot_trace.disabled = not ClassDB.class_exists("CagePathTracer3D")
 	render_bar.add_child(shot_trace)
-	button(
+	var shot_button = button(
 		render_bar,
 		"Save render scene…",
 		"Save a separate, native .tscn with stage camera, lamps and mesh.",
 		_export_shot,
 		true
 	)
+	shot_button.focus_mode = Control.FOCUS_ALL
 	status = note(panel, "")
 	status.add_theme_font_size_override("font_size", 13)
 	status.add_theme_color_override("font_color", Color("c8d6e8"))
@@ -539,6 +568,14 @@ func apply_author(ops):
 		art_panels.hide()
 		notify_user("Selection changed. Reopen the panel.", true)
 		return
+	# Check the actual recipe against the document, not the widgets. Unchanged
+	# Apply closes the popup without replacing the mesh or recording Undo.
+	var plan = K.plan(stage.doc, ops)
+	if plan.has("error") or plan.doc == stage.doc:
+		art_panels.hide()
+		notify_user(plan.get("hint", "No changes to apply."), plan.has("error"))
+		stage.grab_focus()
+		return
 	var tx = D.new()
 	var result = tx.prepare(last_root, active, false, ops, false)
 	if result.has("error"):
@@ -601,6 +638,11 @@ func reflect_look():
 		)
 	else:
 		reflect()
+
+
+func sync_camera_menu(which):
+	var i = (VIEWS + ["Other side"]).find(which)
+	camera_menu.select(i if i >= 0 else camera_menu.item_count - 1)
 
 
 func choose_view(which):

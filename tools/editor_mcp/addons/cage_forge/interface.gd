@@ -23,6 +23,7 @@ static func inspect_model(ui, root, a):
 		"part": ui.part,
 		"mode": ui.mode,
 		"view": s.view_name,
+		"view_label": ui.camera_menu.get_item_text(ui.camera_menu.selected),
 		"guides": s.show_guides
 	}
 	if ui.mode == "Face":

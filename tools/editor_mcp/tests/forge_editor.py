@@ -27,6 +27,11 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("editor", type=Path)
 parser.add_argument("--output", type=Path, required=True)
 parser.add_argument("--isolated-x11", action="store_true")
+parser.add_argument(
+    "--compact-x11",
+    action="store_true",
+    help="Test keyboard/mouse render actions at 1280x720 on an isolated X11 desktop",
+)
 parser.add_argument("--recipe", type=Path)
 opts = parser.parse_args()
 out = opts.output.resolve()
@@ -36,7 +41,7 @@ calls = 0
 
 
 class Desktop:
-    def __init__(self):
+    def __init__(self, width=1364, height=992):
         x = self.x = ct.CDLL("libX11.so.6")
         self.xt = ct.CDLL("libXtst.so.6")
         x.XOpenDisplay.restype = ct.c_void_p
@@ -45,7 +50,7 @@ class Desktop:
         tree = subprocess.check_output(["xwininfo", "-root", "-tree"], text=True)
         assert "1 child:" in tree and "Forge Lab" in tree, tree
         handle = int(next(line for line in tree.splitlines() if "Forge Lab" in line).split()[0], 16)
-        x.XMoveResizeWindow(d, handle, 0, 0, 1364, 992)
+        x.XMoveResizeWindow(d, handle, 0, 0, width, height)
         x.XSetInputFocus(d, handle, 2, 0)
         x.XSync(d, 0)
         time.sleep(0.65)
@@ -409,6 +414,98 @@ async def exercise(session, project, phase):
     assert [post[k] for k in ["version", "unsaved"]] == [snapshot[k] for k in ["version", "unsaved"]], post
 
 
+async def exercise_compact(session, project):
+    """Native small-window regression; no semantic clicks or synthetic results."""
+    await session.initialize()
+
+    async def invoke(name, **args):
+        reply = await session.call_tool(name, args)
+        result = json.loads(reply.content[0].text)
+        assert not reply.is_error, result
+        if name == "capture":
+            (out / "compact.png").write_bytes(base64.b64decode(reply.content[1].data))
+        return result
+
+    current = await invoke("forge_inspect")
+    await invoke(
+        "forge_edit",
+        **{**stamp(current), "model": "Compact"},
+        create=True,
+        operations=[{"op": "box", "part": "Panel"}],
+        dry_run=False,
+        confirm=True,
+    )
+    desktop = Desktop(1280, 720)
+    desktop.inputs((894, 20), (1100, 97))
+    before = await invoke("forge_render")
+    assert before["look"]["mode"] == "Render" and abs(before["look"]["key"] - 1.07) < 1e-8, before
+    # Deliberately enter a non-.05 value. Compare UI entry, API report and
+    # the actual light energy inside the scene saved by the native dialog.
+    desktop.inputs((1197, 490), "Control_L+a", "1", "period", "0", "7", "3", "Return")
+    after = await invoke("forge_render")
+    assert abs(after["look"]["key"] - 1.073) < 1e-8, after
+    img = await invoke("capture", view="editor", width=1280)
+    assert img["source_size"] == [1280, 720], img
+    # Focus the trace checkbox but return it to its original state.
+    # Then activate the sticky Save action using Tab/Enter, not its mouse coordinates.
+    desktop.inputs((1057, 574), (1057, 574), "Tab", "Return")
+    desktop.inputs((795, 567))
+    await asyncio.sleep(0.8)
+    shot = project / "Compact_Shot.tscn"
+    assert shot.is_file(), "Save dialog did not write the new scene at 1280×720"
+    text = shot.read_text()
+    assert 'type="Camera3D"' in text and 'type="DirectionalLight3D"' in text and "light_energy = 1.073" in text
+    # Export action and secondary file dialog at the same size work with the mouse.
+    desktop.inputs((972, 624), (795, 567))
+    await asyncio.sleep(0.8)
+    assert (project / "Compact.glb").read_bytes()[:4] == b"glTF"
+    assert not (await invoke("status"))["playing"]
+    print("PASS 1280x720: precise key, Tab/Enter Save, native TSCN and GLB present.", flush=True)
+
+    desktop.inputs((1034, 97))
+    a = await invoke("forge_inspect", model="Compact", part="Panel")
+    await invoke(
+        "forge_edit",
+        **stamp(a, True),
+        operations=[
+            {"op": "modifiers", "part": "Panel", "stack": [{"kind": "Array", "count": 2, "offset": [4.0004, 0, 0]}]},
+            {
+                "op": "material",
+                "part": "Precision",
+                "params": {"type": "PBR", "metallic": 0.4242421, "roughness": 0.3729317},
+            },
+            {"op": "finish", "part": "Panel", "finish": "Precision"},
+        ],
+        dry_run=False,
+        confirm=True,
+    )
+    a = await invoke("forge_inspect", model="Compact", part="Panel")
+    await invoke("forge_view", **stamp(a), view="Side", part="Panel")
+    a = await invoke("forge_inspect", part="Panel")
+    assert a["selection"]["view"] == a["selection"]["view_label"] == "Side", a
+    desktop.inputs((1082, 615))
+    await invoke("capture", view="editor", width=1280)
+    # The single-row modifier popup is centered. Apply without changing any field.
+    desktop.inputs((638, 440))
+    b = await invoke("forge_inspect", part="Panel")
+    assert stamp(b, True) == stamp(a, True) and b["geometry"] == a["geometry"], b
+    desktop.inputs((1082, 615), (537, 356), "Control_L+a", "3", "Return", (638, 440))
+    c = await invoke("forge_inspect", part="Panel")
+    assert c["geometry"]["modifiers"] == [{"kind": "Array", "count": 3, "offset": [4.0004, 0.0, 0.0]}], c
+    assert c["version"] != a["version"]
+    desktop.inputs((1183, 615), (638, 569))
+    d = await invoke("forge_inspect", part="Panel")
+    assert stamp(c, True) == stamp(d, True) and c["materials"] == d["materials"], d
+    desktop.inputs((1183, 615), (551, 339), "Control_L+a", "0", "period", "5", "3", "Return", (638, 569))
+    e = await invoke("forge_inspect", part="Panel")
+    assert e["version"] != d["version"] and abs(e["materials"]["Precision"]["metallic"] - 0.53) < 1e-8, e
+    assert e["materials"]["Precision"]["roughness"] == 0.3729317, e
+    print(
+        "PASS 1280x720: MCP view label follows camera; GUI no-op and one-field edits preserve exact modifiers/materials.",
+        flush=True,
+    )
+
+
 async def main():
     with tempfile.TemporaryDirectory() as temp:
         project = Path(temp) / "studio"
@@ -428,7 +525,7 @@ renderer/rendering_method="gl_compatibility"
         params = StdioServerParameters(
             command=sys.executable, args=[str(HERE / "server.py"), "--project", str(project)]
         )
-        for phase in ["fresh", "reopen", "readonly"]:
+        for phase in ["compact"] if opts.compact_x11 else ["fresh", "reopen", "readonly"]:
             env = dict(
                 os.environ,
                 HOME=temp,
@@ -472,12 +569,16 @@ renderer/rendering_method="gl_compatibility"
                     await asyncio.sleep(2.6)
                     async with stdio_client(params) as (read, write):
                         async with ClientSession(read, write) as session:
-                            await exercise(session, project, phase)
+                            if opts.compact_x11:
+                                await exercise_compact(session, project)
+                            else:
+                                await exercise(session, project, phase)
                 finally:
                     editor.terminate()
                     editor.wait(timeout=12)
             assert "SCRIPT ERROR:" not in log.read_text(), log.read_text()
-        print("PASS", calls, "stdio calls", flush=True)
+        if not opts.compact_x11:
+            print("PASS", calls, "stdio calls", flush=True)
 
 
 if __name__ == "__main__":

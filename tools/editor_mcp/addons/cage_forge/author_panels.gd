@@ -65,9 +65,25 @@ func spin(min_, max_, step, value, parent = null):
 	f.min_value = min_
 	f.max_value = max_
 	f.step = step
-	f.value = value
+	set_original(f, value)
 	(body if parent == null else parent).add_child(f)
 	return f
+
+
+func set_original(field, value):
+	# A Range quantizes on assignment. Keep the document value separate
+	# from the UI display so reopening/applying never rounds other parameters.
+	field.set_value_no_signal(value)
+	field.set_meta("_forge_original", value)
+	field.set_meta("_forge_displayed", field.value)
+
+
+func read_number(field):
+	return (
+		field.get_meta("_forge_original")
+		if field.value == field.get_meta("_forge_displayed")
+		else field.value
+	)
 
 
 func replace(edit):
@@ -95,15 +111,15 @@ func _stack():
 		button("Remove", _remove.bind(i), line_)
 		var param = line()
 		label("Plane axis / location" if m.kind == "Mirror" else "Copies / XYZ offset", param)
-		var data = {"kind": m.kind, "enabled": active}
+		var data = {"kind": m.kind, "enabled": active, "original": m}
 		if m.kind == "Mirror":
 			data["axis"] = menu(["X", "Y", "Z"], ["x", "y", "z"].find(m.axis), param)
-			data["pivot"] = spin(-10000, 10000, 0.001, m.get("pivot", 0), param)
+			data["pivot"] = spin(-10000, 10000, 0.00001, m.get("pivot", 0), param)
 		else:
 			data["count"] = spin(2, 12, 1, m.count, param)
 			data["offset"] = []
 			for v in m.offset:
-				data.offset.append(spin(-10000, 10000, 0.001, v, param))
+				data.offset.append(spin(-10000, 10000, 0.00001, v, param))
 		rows.append(data)
 	var add = line()
 	button("+ Mirror", _append.bind({"kind": "Mirror", "axis": "z", "pivot": 0}), add).disabled = (
@@ -142,11 +158,18 @@ func _append(value):
 func _collect():
 	var list = []
 	for r in rows:
-		var v = {"kind": r.kind, "enabled": r.enabled.button_pressed}
+		var v = r.original.duplicate(true)
+		var enabled = r.enabled.button_pressed
+		if enabled != v.get("enabled", true):
+			v["enabled"] = enabled
 		if r.kind == "Mirror":
-			v.merge({"axis": "xyz"[r.axis.selected], "pivot": r.pivot.value})
+			v["axis"] = "xyz"[r.axis.selected]
+			var pivot = read_number(r.pivot)
+			if pivot != v.get("pivot", 0):
+				v["pivot"] = pivot
 		else:
-			v.merge({"count": r.count.value, "offset": r.offset.map(func(s): return s.value)})
+			v["count"] = read_number(r.count)
+			v["offset"] = r.offset.map(read_number)
 		list.append(v)
 	return list
 
@@ -178,10 +201,15 @@ func _surface():
 		else:
 			var upper = {"energy": 6, "grain_scale": 240}.get(key, 1)
 			edit_fields[key] = spin(
-				4 if key == "grain_scale" else 0, upper, 0.01, K.Materials.DEFAULT[key], row
+				4 if key == "grain_scale" else 0, upper, 0.000001, K.Materials.DEFAULT[key], row
 			)
 	selector.item_selected.connect(_surface_values)
-	_surface_values(0)
+	var assigned = state.doc.parts[state.part].m
+	var first = assigned[0] if not assigned.is_empty() else ""
+	var single = assigned.all(func(m): return m == first)
+	var index = styles.keys().find(first) + 1 if single else 0
+	selector.select(index)
+	_surface_values(index)
 	button("Apply to selected part", _commit_surface)
 	button("Cancel", hide)
 
@@ -196,7 +224,7 @@ func _surface_values(i):
 		if component is ColorPickerButton:
 			component.color = Color.html(style[key])
 		else:
-			component.value = style[key]
+			set_original(component, style[key])
 
 
 func _commit_surface():
@@ -205,7 +233,9 @@ func _commit_surface():
 	for key in ["color", "metallic", "roughness", "emission", "energy", "grain", "grain_scale"]:
 		var component = edit_fields[key]
 		params[key] = (
-			component.color.to_html(false) if component is ColorPickerButton else component.value
+			component.color.to_html(false)
+			if component is ColorPickerButton
+			else read_number(component)
 		)
 	apply_ops.emit(
 		[
