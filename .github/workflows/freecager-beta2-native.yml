@@ -1,0 +1,131 @@
+# Isolated build branch. No release publishing, credentials or main updates.
+name: FreeCager 0.1-beta.2 native builds
+'on':
+  push:
+    branches: [release-build/0.1-beta.2]
+permissions:
+  contents: read
+jobs:
+  native:
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {label: Linux x86_64 Vulkan, runner: ubuntu-24.04, platform: linuxbsd, arch: x86_64, python_arch: x64, jobs: 4}
+          - {label: Windows x86_64 Vulkan, runner: windows-2022, platform: windows, arch: x86_64, python_arch: x64, jobs: 4}
+          - {label: macOS Apple Silicon Metal, runner: macos-15, platform: macos, arch: arm64, python_arch: arm64, jobs: 3}
+          - {label: macOS Intel Compatibility, runner: macos-15-intel, platform: macos, arch: x86_64, python_arch: x64, jobs: 3}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    env:
+      FREECAGER_COMMIT: 52fb2391c3a44bed250d703868dc1b3bd410347f
+      FREECAGER_VERSION: 0.1-beta.2
+      BUILD_NAME: freecager-0.1-beta.2
+      FC_PLATFORM: ${{ matrix.platform }}
+      FC_ARCH: ${{ matrix.arch }}
+      FC_JOBS: ${{ matrix.jobs }}
+    steps:
+      - name: Checkout the exact merged source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 52fb2391c3a44bed250d703868dc1b3bd410347f
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065b
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.python_arch }}
+      - name: Verify the release source and install SCons
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$FREECAGER_COMMIT"
+          test "$(cat FREECAGER_VERSION | tr -d '\r\n')" = "$FREECAGER_VERSION"
+          test -f tools/editor_mcp/addons/cage_forge/fillet.gd
+          python -m pip install --disable-pip-version-check SCons==4.10.1
+      - name: Install Linux desktop development libraries
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libpulse-dev libudev-dev libx11-dev libxcursor-dev libxinerama-dev libxi-dev libxrandr-dev libwayland-dev libgl-dev libxkbcommon-dev wayland-protocols pkg-config
+      - name: Compile desktop editor and matching release template
+        run: python .github/rt-ci/native.py build
+      - name: Verify native editor and template and smoke-test exported pack
+        shell: bash
+        run: GITHUB_SHA="$FREECAGER_COMMIT" python .github/rt-ci/native.py test
+      - name: Run Forge geometry regressions in the freshly built editor
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          import shutil
+          import subprocess
+          import tempfile
+
+          platform = os.environ["FC_PLATFORM"]
+          arch = os.environ["FC_ARCH"]
+          version = os.environ["FREECAGER_VERSION"]
+          engine = Path(f"bin/godot.{platform}.editor.{arch}" + (".console.exe" if platform == "windows" else "")).resolve()
+          actual = subprocess.check_output([engine, "--headless", "--version"], text=True).strip()
+          assert f".freecager-{version}." in actual, actual
+          print("Verified engine build version:", actual)
+          forge = Path("tools/editor_mcp")
+          with tempfile.TemporaryDirectory() as work:
+              project = Path(work)
+              (project / "project.godot").write_text("config_version=5\n[application]\nconfig/name=\"Forge Release Test\"\n", encoding="utf-8")
+              shutil.copytree(forge / "addons" / "cage_forge", project / "addons" / "cage_forge")
+              for test, expected in (("forge_kernel", "399 checks, 0 failures"), ("forge_workflow", "326 checks, 0 failures")):
+                  shutil.copy2(forge / "tests" / f"{test}.gd", project)
+                  args = [engine, "--headless", "--path", project, "--script", f"res://{test}.gd"]
+                  result = subprocess.run(args, capture_output=True, text=True, timeout=100)
+                  print(result.stdout + result.stderr)
+                  if result.returncode or expected not in result.stdout or "SCRIPT ERROR:" in (result.stdout + result.stderr):
+                      raise SystemExit(f"{test} failed")
+          PY
+      - name: Label checked build and bundle exact Forge and MCP installer sources
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib
+          import os
+          from pathlib import Path
+          import zipfile
+          out = Path("rt-platform-output")
+          platform = os.environ["FC_PLATFORM"]
+          arch = os.environ["FC_ARCH"]
+          version = os.environ["FREECAGER_VERSION"]
+          revision = os.environ["FREECAGER_COMMIT"]
+          engine = out / f"FreeCager-{version}-{platform}-{arch}.tar.gz"
+          (out / f"FreeCager-RT-{platform}-{arch}.tar.gz").rename(engine)
+          mcp = out / f"FreeCager-{version}-Forge-MCP.zip"
+          base = Path("tools/editor_mcp")
+          with zipfile.ZipFile(mcp, "w", compression=zipfile.ZIP_DEFLATED) as z:
+              for p in sorted(base.rglob("*")):
+                  local = p.relative_to(base)
+                  if p.is_file() and local.parts[0] not in {"tests", "examples", "__pycache__"}:
+                      z.write(p, Path("editor_mcp") / local)
+              z.write("LICENSE.txt", "LICENSE.txt")
+          with zipfile.ZipFile(mcp) as z:
+              assert z.testzip() is None
+              assert "editor_mcp/install.py" in z.namelist()
+              assert "editor_mcp/addons/cage_forge/fillet.gd" in z.namelist()
+          lines = []
+          for item in (engine, mcp):
+              with item.open("rb") as f:
+                  lines.append(f"{hashlib.file_digest(f, 'sha256').hexdigest()}  {item.name}")
+          (out / "SHA256SUMS.txt").write_text("\n".join(lines)+"\n", encoding="utf-8")
+          (out / "RELEASE-BUILD.txt").write_text(
+              f"FreeCager {version}\nSource: {revision}\nTarget: {platform} {arch}\n"
+              "Verified: native editor/runtime binaries, standalone headless exported pack, Forge geometry.\n"
+              "The ZIP supplies project addons and the MCP installer. See editor_mcp/FORGE.md.\n"
+              "CI build artifacts only; not a published release. No physical GPU qualification.\n",
+              encoding="utf-8",
+          )
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: FreeCager-0.1-beta.2-${{ matrix.platform }}-${{ matrix.arch }}
+          path: rt-platform-output/
+          if-no-files-found: error
+          compression-level: 0
