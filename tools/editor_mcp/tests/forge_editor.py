@@ -107,6 +107,12 @@ async def exercise(session, project, phase):
             (out / (shot + ".png")).write_bytes(base64.b64decode(response.content[1].data))
         return data
 
+    capabilities = await invoke("forge_capabilities")
+    assert len(capabilities["operations"]) >= 18
+    spec = await invoke("forge_capabilities", operation="bevel")
+    assert spec["operations"] == {"bevel": capabilities["operations"]["bevel"]}
+    assert "width" in spec["operations"]["bevel"]["required"]
+    await invoke("forge_capabilities", operation="missing", fail="FORGE_INVALID")
     state = await invoke("forge_inspect")
     assert state["scene_id"] and isinstance(state["version"], int), state
     if phase == "readonly":
@@ -166,6 +172,19 @@ async def exercise(session, project, phase):
         return
     assert state["models"] == []
     await invoke("forge_capture", fail="NO_FRAME")
+    # Exercise the installed contract on both sides of the actual transport.
+    for name, operation in capabilities["operations"].items():
+        dry = await invoke(
+            "forge_edit",
+            model="Probe",
+            scene_id=state["scene_id"],
+            version=state["version"],
+            create=True,
+            operations=operation["example_operations"],
+        )
+        assert dry["dry_run"] and dry["guard"]["version"] == state["version"], name
+        assert "source_id" not in dry["guard"]
+    assert (await invoke("forge_inspect", guard_only=True))["models"] == []
     desktop = None
     if opts.isolated_x11:
         desktop = Desktop()
@@ -201,15 +220,24 @@ async def exercise(session, project, phase):
         confirm=True,
         fail="FORGE_INVALID",
     )
-    assert invalid["failed_index"] == 2
+    assert invalid["failed_index"] == 2 and "delta" in invalid["contract"]["allowed"]
+    unsupported = await invoke(
+        "forge_edit", **src, operations=[{"op": "box", "part": "Bad", "steps": 3}], fail="FORGE_INVALID"
+    )
+    assert unsupported["operation"] == "box"
+    assert unsupported["contract"] == capabilities["operations"]["box"]
     assert (await invoke("forge_inspect"))["source_id"] == src["source_id"]
     await invoke("forge_edit", **{**src, "source_id": "0"}, operations=ops, fail="STALE_MODEL")
     changed = await invoke("forge_edit", **src, operations=ops, dry_run=False, confirm=True)
     assert changed["polygons"] == 10 and changed["version"] != src["version"]
     await invoke("forge_edit", **src, operations=ops, fail="STALE_VERSION")
-    await invoke("history", action="undo")
+    assert changed["guard"] == stamp(changed, True)
+    reversed_edit = await invoke("history", action="undo")
     assert (await invoke("forge_inspect"))["polygons"] == 6
-    await invoke("history", action="redo")
+    assert reversed_edit["guard"]["source_id"] == src["source_id"]
+    redone = await invoke("history", action="redo")
+    short = await invoke("forge_inspect", model=changed["model"], guard_only=True)
+    assert "parts" not in short and short["guard"] == redone["guard"] == stamp(short, True)
     assert (await invoke("forge_inspect"))["polygons"] == 10
     changed = await invoke("forge_inspect")
     await invoke("forge_view", **stamp(changed), view="Studio", part="Box1", face=4)

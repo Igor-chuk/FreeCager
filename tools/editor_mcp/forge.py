@@ -82,9 +82,7 @@ class Shape(BaseModel):
         max_length=32,
         description="Tube control points [X,Y,Z,radius]. Coordinates in model space, positive radii.",
     )
-    steps: int | None = Field(
-        None, ge=1, le=8, description="Tube cubic samples per span. 1 uses the control polyline."
-    )
+    steps: int | None = Field(None, ge=1, le=8, description="Tube cubic samples per span. 1 uses the control polyline.")
     replace: bool | None = Field(
         None,
         description="Tube or rails: rebuild attached controls, preserving the stack, shading and unspecified strip finishes.",
@@ -167,13 +165,19 @@ class RenderLook(BaseModel):
 
 def register(server, call):
     @server.tool()
+    async def forge_capabilities(operation: str = "") -> t.CallToolResult:
+        """Read exact forge_edit per-op allowed/required fields, constraints, executable example batches, limits and transaction rules from installed Forge. Pass operation (e.g. rails or bevel), or omit for all. No open scene or edit permission required."""
+        return await call("forge_capabilities", locals())
+
+    @server.tool()
     async def forge_inspect(
         model: str = "",
         part: str = "",
         offset: Annotated[int, Field(ge=0)] = 0,
         limit: Annotated[int, Field(ge=1, le=128)] = 48,
+        guard_only: bool = False,
     ) -> t.CallToolResult:
-        """Read Forge models and live human selection, scene_id/version, bounds and counts. Pass part for paged vertices, faces, normals, centers, finishes, editable tube or rail controls and shading. Coordinates are model local; faces are CCW and indices start at zero."""
+        """Read Forge models and live human selection, scene_id/version, bounds and counts. Pass part for paged vertices, faces, normals, centers, finishes, editable tube or rail controls and shading. Coordinates are model local; faces are CCW and indices start at zero. guard_only=true returns a lightweight model revision. Reuse guard returned by successful Forge calls or Forge history for the same model: model+scene_id+version for view, include source_id for edit/export/shot. Reinspect after a stale error."""
         return await call("forge_inspect", locals())
 
     @server.tool()
@@ -187,7 +191,7 @@ def register(server, call):
         confirm: bool = False,
         source_id: str = "",
     ) -> t.CallToolResult:
-        """Atomically model in the active Node3D scene, one undo step. Specify create=true for a new direct child. Start dry; apply with dry_run=false AND confirm=true. Use current scene_id/version from forge_inspect; pass source_id for mesh identity. Operations: box/cylinder/loft/profile/lathe/tube/rails, shade, round, material, modifiers, transform (optionally one face/edge/vertex), extrude/inset (cap keeps face ID), bevel (reinspect indices), finish, duplicate, delete. Example: [{"op":"box","part":"Core","size":[2,1,1],"chamfer":0.2},{"op":"extrude","part":"Core","face":1,"distance":0.2,"inset":0.3}]. Never saves the scene."""
+        """Atomically model in the active Node3D scene, one undo step. Shape is a union of fields: call forge_capabilities(operation) for the subset allowed per op. Specify create=true for a new direct child. Start dry; apply with dry_run=false AND confirm=true. Use current scene_id/version from forge_inspect; pass source_id for mesh identity. Operations: box/cylinder/loft/profile/lathe/tube/rails, shade, round, material, modifiers, transform (optionally one face/edge/vertex), extrude/inset (cap keeps face ID), bevel (reinspect indices), finish, duplicate, delete. Example: [{"op":"box","part":"Core","size":[2,1,1],"chamfer":0.2},{"op":"extrude","part":"Core","face":1,"distance":0.2,"inset":0.3}]. Never saves the scene."""
         args = locals().copy()
         args["operations"] = [op.model_dump(mode="json", by_alias=True, exclude_none=True) for op in operations]
         return await call("forge_edit", args)

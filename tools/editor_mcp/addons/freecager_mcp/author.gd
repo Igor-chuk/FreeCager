@@ -169,11 +169,22 @@ func edit(root, a):
 	return _register_edit(root, result, tx, "MCP: " + a.label.left(80), false)
 
 
+# Only report observed successful state. Never substitute newer stamps
+# into an old request, auto-retry a failed write, or grant access here.
+func _forge_stamp(root, model, source = ""):
+	var revision = {"scene_id": str(root.get_instance_id()), "version": _version(root)}
+	if model:
+		revision["model"] = model
+	if source:
+		revision["source_id"] = source
+	return revision
+
+
 func forge(op, root, a):
-	if not root:
+	if not root and op != "forge_capabilities":
 		return C.error("NO_SCENE")
 	if (
-		op not in ["forge_inspect", "forge_capture"]
+		op not in ["forge_capabilities", "forge_inspect", "forge_capture"]
 		and not (op == "forge_render" and a.get("settings") == null)
 	):
 		var denied = _guard(root, a)
@@ -205,10 +216,17 @@ func forge(op, root, a):
 		return C.error(
 			"FORGE_UNAVAILABLE", "Install and enable CAGE Forge alongside FreeCager MCP."
 		)
+	if op == "forge_capabilities":
+		return ui.Interface.request(ui, op, root, a)
 	if op == "forge_capture":
 		if not ui.panel.is_visible_in_tree():
 			return C.error("NO_FRAME", "Switch to Forge first and wait for a rendered frame.")
-		return C.capture(ui.stage.viewport, clampi(int(a.get("width", 960)), 160, 1920))
+		var capture = C.capture(ui.stage.viewport, clampi(int(a.get("width", 960)), 160, 1920))
+		if not capture.has("error"):
+			capture["guard"] = _forge_stamp(
+				root, ui.active, ui.Interface.source(ui, root, ui.active)
+			)
+		return capture
 	var result = ui.Interface.request(ui, op, root, a)
 	if result.has("error"):
 		return result
@@ -222,8 +240,11 @@ func forge(op, root, a):
 		ui.refresh(switched)
 		ui.select_mode("Part")
 		result["source_id"] = str(tx.node.mesh.get_instance_id())
-	result["scene_id"] = str(root.get_instance_id())
-	result["version"] = _version(root)
+	var model_id = result.get("model", a.get("model", ui.active))
+	var revision = _forge_stamp(root, model_id, ui.Interface.source(ui, root, model_id))
+	result["guard"] = revision
+	result["scene_id"] = revision.scene_id
+	result["version"] = revision.version
 	return result
 
 
@@ -279,7 +300,11 @@ func history(root, a):
 		if problem:
 			stacks.erase(root.get_instance_id())
 			return problem
-	return {"action": a.action, "change": entry.title, "version": stack.version}
+	var result = {"action": a.action, "change": entry.title, "version": stack.version}
+	if entry.tx.has_method("forge_revision"):
+		var revision = entry.tx.forge_revision()
+		result["guard"] = _forge_stamp(root, revision.model, revision.source_id)
+	return result
 
 
 func snapshot(root, a):

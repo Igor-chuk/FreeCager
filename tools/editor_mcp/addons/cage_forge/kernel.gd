@@ -2,6 +2,7 @@
 extends RefCounted
 ## Pure, local-space polygon editor. Faces are CCW in document space; only
 ## the final fan triangulation for RenderingServer reverses winding.
+const Contracts = preload("contracts.gd")
 const Finish = preload("finishing.gd")
 const Mods = preload("modifiers.gd")
 const Materials = preload("materials.gd")
@@ -634,6 +635,35 @@ static func bevel(p, a):
 	return ""
 
 
+static func capabilities(kind = ""):
+	if not kind is String or (kind and not OPTIONS.has(kind)):
+		return fail("Unknown operation. Choose one of: " + ", ".join(OPTIONS.keys()))
+	var operations = {}
+	for name_ in OPTIONS:
+		if not kind or name_ == kind:
+			operations[name_] = Contracts.contract(name_, OPTIONS[name_])
+	return {
+		"operations": operations,
+		"finishes": FINISH.keys(),
+		"limits":
+		{
+			"batch": 128,
+			"parts": MAX_PARTS,
+			"part_vertices": MAX_VERTICES,
+			"part_faces": MAX_FACES,
+			"evaluated_vertices": TOTAL_VERTICES,
+			"evaluated_faces": TOTAL_FACES,
+			"shells": MAX_SHELLS
+		},
+		"coordinates":
+		"Model local, XYZ ±10000, degrees YXZ. IDs start at 0; faces CCW. Part: ASCII identifier up to 48 chars.",
+		"transaction":
+		"Use forge_inspect scene_id/version (source_id for edits); preview via forge_edit dry_run=true. Repeat with dry_run=false and confirm=true for one Undo step. No scene save.",
+		"controls":
+		"Direct mesh edits, painting one face and duplication detach parametric controls on changed parts. Shade, modifiers and whole-part finish keep them."
+	}
+
+
 static func step(doc, a):
 	if (
 		not a is Dictionary
@@ -645,7 +675,10 @@ static func step(doc, a):
 	var options = BASE + OPTIONS[a.op]
 	for k in a:
 		if not k in options:
-			return "Unexpected field '%s' for %s." % [k, a.op]
+			return "Unexpected field '%s' for %s. Allowed: %s." % [k, a.op, ", ".join(options)]
+	for key in Contracts.REQUIRED.get(a.op, []):
+		if not a.has(key):
+			return "%s requires '%s'. %s" % [a.op, key, Contracts.RULES[a.op]]
 	var custom = doc.get("materials", {})
 	if a.op == "material":
 		var params = Materials.canonical(a.get("params"))
@@ -800,6 +833,10 @@ static func plan(doc, ops):
 		if why:
 			var result = fail(why)
 			result["failed_index"] = i
+			var op = ops[i].get("op") if ops[i] is Dictionary else null
+			if op is String and OPTIONS.has(op):
+				result["operation"] = op
+				result["contract"] = Contracts.contract(op, OPTIONS[op])
 			return result
 		if ops[i].op != "material":
 			last = ops[i].get("as", ops[i].part)

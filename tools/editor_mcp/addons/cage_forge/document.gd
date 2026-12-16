@@ -153,6 +153,11 @@ func commit(label: String, forward: bool, execute: bool):
 	manager.commit_action(execute)
 
 
+func forge_revision():
+	var live = is_instance_valid(node) and node.get_parent() == root and node.mesh
+	return {"model": initial_name, "source_id": str(node.mesh.get_instance_id()) if live else ""}
+
+
 func can_reverse(undo):
 	if not is_instance_valid(root) or not is_instance_valid(node):
 		return false

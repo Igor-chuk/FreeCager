@@ -7,10 +7,24 @@ const D = preload("document.gd")
 const Exporter = preload("exporter.gd")
 
 
+static func source(ui, root, id):
+	if not K.identifier(id):
+		return ""
+	var n = root.get_node_or_null(NodePath(id))
+	return str(n.mesh.get_instance_id()) if D.eligible(root, n) else ""
+
+
 static func inspect_model(ui, root, a):
 	var id = a.get("model", "")
 	if not id:
 		id = ui.active
+	if a.get("guard_only", false):
+		if not id:
+			return {"models": D.list(root), "model": ""}
+		var current = source(ui, root, id)
+		if not current:
+			return K.fail("Unknown Forge model: " + id)
+		return {"model": id, "source_id": current}
 	var status = {
 		"models": D.list(root),
 		"model": id,
@@ -209,6 +223,8 @@ static func save_shot(ui, root, model, path, trace):
 
 
 static func request(ui, op, root, a):
+	if op == "forge_capabilities":
+		return K.capabilities(a.get("operation", ""))
 	ui.refresh()
 	if op == "forge_inspect":
 		return inspect_model(ui, root, a)
