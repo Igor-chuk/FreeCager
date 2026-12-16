@@ -1,0 +1,28 @@
+name: Publish approved bilingual FreeCager 0.0.1-beta.2 prerelease
+'on':
+  push:
+    branches: [release-build/0.0.1-beta.2-publish]
+permissions:
+  contents: read
+concurrency:
+  group: freecager-0.0.1-beta.2-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'Igor-chuk/FreeCager'
+    name: Append Russian notes and publish the exact approved draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the single-use publication recipe
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/release-beta2-publish
+          persist-credentials: false
+      - name: Verify the draft, append Russian notes, publish and read back
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/release-beta2-publish/publish.py
