@@ -41,6 +41,7 @@ const FINISH = {
 const CREATE = ["box", "cylinder", "loft", "profile", "lathe", "tube", "rails"]
 const BASE = ["op", "part"]
 const OPTIONS = {
+	"bridge": ["first","second","segments","waist","weld","finish"],
 	"box": ["size", "at", "rotate", "finish", "chamfer"],
 	"cylinder": ["length", "radius", "sides", "at", "rotate", "finish"],
 	"loft": ["rings", "sides", "chamfer", "at", "rotate", "finish"],
@@ -747,6 +748,95 @@ static func fillet(p, a, feedback):
 	return ""
 
 
+## Two distinct modes: a separate fitted collar or one contiguous manifold.
+## Restrict the joint to convex, opposed supporting planes. The untouched
+## endpoint solids then lie entirely outside the connector's open slab.
+static func bridge(parts, a, mat):
+	if parts.has(a.part):
+		return "Choose a new connector name."
+	var ends = []
+	for ref in [a.first,a.second]:
+		if not ref is Dictionary or ref.size()!=2 or not identifier(ref.get("part")) or not parts.has(ref.part):
+			return "Reference two existing parts and their cap face IDs."
+		var p = parts[ref.part]
+		if not index(ref.get("face"),p.f.size()):
+			return "Invalid face on "+ref.part
+		var ids = p.f[int(ref.face)]
+		var axis = normal(p,ids)
+		var c = center(p,ids)
+		for point in p.v:
+			if (point-c).dot(axis) > EPS*4:
+				return "Use an outer supporting cap, not a recessed surface."
+		ends.append({"shell":p,"face":int(ref.face),"ids":ids.duplicate(),"axis":axis,"center":c})
+	var left = ends[0]
+	var right = ends[1]
+	var n = left.ids.size()
+	var spans = a.get("segments",4)
+	var waist = a.get("waist",1.0)
+	var weld = a.get("weld",false)
+	if not index(spans,9) or spans < 1 or not number(waist,0.1,3) or not weld is bool:
+		return "Use 1–8 spans, waist 0.1–3 and a boolean weld."
+	if a.first.part == a.second.part or n != right.ids.size():
+		return "Use distinct parts with matching corner counts."
+	if left.axis.dot(right.axis) > -0.999999 or (right.center-left.center).dot(left.axis) < EPS*10:
+		return "Choose two opposed parallel faces with a gap."
+	if weld and (left.shell.get("mods",[]) or right.shell.get("mods",[])):
+		return "Weld requires unmodified shells. Make a separate collar instead."
+	right.ids.reverse()
+	# Match corresponding vertices by minimum squared stretch, without twisting either ring.
+	var shortest = INF
+	var turn = 0
+	for offset in n:
+		var distance = 0.0
+		for i in n:
+			distance += left.shell.v[left.ids[i]].distance_squared_to(right.shell.v[right.ids[(i+offset)%n]])
+		if distance < shortest:
+			shortest = distance
+			turn = offset
+	right.ids = right.ids.slice(turn)+right.ids.slice(0,turn)
+	var out = {"v":[],"f":[],"m":[]}
+	var rings = []
+	for end in ends:
+		if weld:
+			var start = out.v.size()
+			out.v.append_array(end.shell.v)
+			rings.append(end.ids.map(func(i): return i+start))
+			for j in end.shell.f.size():
+				if j != end.face:
+					add_face(out,end.shell.f[j].map(func(i): return i+start),end.shell.m[j])
+		else:
+			var ids = range(out.v.size(),out.v.size()+n)
+			rings.append(ids)
+			for i in end.ids:
+				out.v.append(end.shell.v[i])
+			var cap = ids.duplicate()
+			if end == left:
+				cap.reverse()
+			add_face(out,cap,mat)
+	var prev = rings[0]
+	for k in range(1,int(spans)+1):
+		var next = rings[1]
+		if k < spans:
+			var t = float(k)/spans
+			var c = left.center.lerp(right.center,t)
+			var ease = smoothstep(0,1,t)
+			var scale = 1.0 + (waist-1.0)*pow(sin(PI*t),2)
+			next = range(out.v.size(),out.v.size()+n)
+			for i in n:
+				var p = left.shell.v[left.ids[i]]-left.center
+				var q = right.shell.v[right.ids[i]]-right.center
+				out.v.append(c+p.lerp(q,ease)*scale)
+		for i in n:
+			var j = (i+1)%n
+			add_face(out,[prev[i],prev[j],next[j],next[i]],mat)
+		prev = next
+	if weld:
+		parts.erase(a.first.part)
+		parts.erase(a.second.part)
+	parts[a.part] = out
+	return ""
+
+
 static func step(doc, a, feedback = []):
 	if (
 		not a is Dictionary
@@ -778,7 +868,9 @@ static func step(doc, a, feedback = []):
 	var id = a.part
 	var parts = doc.parts
 	var err = ""
-	if a.op in CREATE:
+	if a.op == "bridge":
+		err = bridge(parts,a,mat)
+	elif a.op in CREATE:
 		var replace = a.get("replace", false)
 		if not replace is bool:
 			return "Replace must be true or false."

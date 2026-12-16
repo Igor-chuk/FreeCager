@@ -3,6 +3,7 @@ extends RefCounted
 ## Human-readable examples and constraints for the same operation tables
 ## the actual kernel dispatches. Do not copy the allowed fields here.
 const REQUIRED = {
+	"bridge":["first","second"],
 	"cylinder": ["length", "radius"],
 	"loft": ["rings"],
 	"profile": ["outline", "depth"],
@@ -18,6 +19,7 @@ const REQUIRED = {
 	"material": ["params"]
 }
 const RULES = {
+	"bridge":"New part between two distinct opposed parallel source caps with matching vertex counts. first/second = {part,face}. 1–8 segments, waist multiplier .1–3. Default keeps parents. weld=true consumes both unmodified sources, retaining face finishes; undo restores them.",
 	"box":
 	"Positive XYZ size. chamfer 0..0.98 clips YZ corners. Default unit cube; faces 0/1 are -/+X.",
 	"cylinder": "Positive length and radius on X. sides 3..64; default 24.",
@@ -53,6 +55,8 @@ const RULES = {
 # empty model. Examples for component edits include their source topology.
 const BASE_BOX = {"op": "box", "part": "Panel"}
 const EXAMPLES = {
+	"bridge":[BASE_BOX,{"op":"box","part":"End","at":[2,0,0]},
+		{"op":"bridge","part":"Neck","first":{"part":"Panel","face":1},"second":{"part":"End","face":0},"waist":0.75}],
 	"box": [{"op": "box", "part": "Panel", "size": [2, 1, 1], "chamfer": 0.18}],
 	"cylinder": [{"op": "cylinder", "part": "Wheel", "length": 0.3, "radius": 0.6, "sides": 32}],
 	"loft": [{"op": "loft", "part": "Body", "rings": [[-1, 0, 0, 0.3, 0.3], [1, 0, 0, 0.5, 0.5]]}],

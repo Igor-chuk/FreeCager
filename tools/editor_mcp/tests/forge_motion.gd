@@ -18,6 +18,19 @@ func _initialize():
 
 
 func run():
+	var ops = [{"op":"box","part":"Hub","at":[-1,0,0],"finish":"bronze"},
+		{"op":"box","part":"Collar","at":[1,0,0],"size":[1,0.5,0.6],"finish":"teal"}]
+	var joint = {"op":"bridge","part":"Neck","first":{"part":"Hub","face":1},
+		"second":{"part":"Collar","face":0},"waist":0.72,"segments":6,"finish":"steel"}
+	var independent = K.plan(K.empty(),ops+[joint])
+	check(independent.has("doc") and independent.doc.parts.size()==3 and K.valid(independent.doc),"non-destructive bridge")
+	joint.weld = true
+	var welded = K.plan(K.empty(),ops+[joint])
+	check(welded.has("doc") and welded.doc.parts.size()==1 and K.valid(welded.doc),"watertight cap weld")
+	if welded.has("doc"):
+		check(K.bake(welded.doc).get_surface_count()==3,"all three finish slots retained")
+	joint.second.face=1
+	check(K.plan(K.empty(),ops+[joint]).has("error"),"reject mismatched normal")
 	var source = K.plan(K.empty(),[{"op":"box","part":"Link","size":[2,0.2,0.3],"at":[1,0,0]}])
 	var meshes = B.split(source.doc)
 	var recipe = {"bones":[{"name":"Base","pivot":[0,0,0]},

@@ -68,6 +68,7 @@ class Shape(BaseModel):
         "transform",
         "extrude",
         "inset",
+        "bridge",
         "bevel",
         "duplicate",
         "finish",
@@ -76,6 +77,10 @@ class Shape(BaseModel):
         "material",
     ]
     part: Name
+    first: SourceFace | None = None
+    second: SourceFace | None = None
+    waist: float | None = Field(None, ge=0.1, le=3)
+    weld: bool | None = Field(None, description="Merge both parents and bridge into one part. Undo restores parents.")
     params: FinishParameters | None = Field(
         None,
         description="Bounded PBR or built-in procedural shader. For material, part is the new/editable material name.",
@@ -318,7 +323,7 @@ def register(server, call):
             ),
         ] = "",
     ) -> t.CallToolResult:
-        """Atomically model in the active Node3D scene, one undo step. Shape is a union of fields: call forge_capabilities(operation) for the subset allowed per op. Specify create=true for a new direct child. Start dry; apply with dry_run=false AND confirm=true. Use current scene_id/version from forge_inspect; pass source_id for mesh identity. Operations: box/cylinder/loft/profile/lathe/tube/rails, shade, round, material, modifiers, transform (optionally one face/edge/vertex), extrude/inset (cap keeps face ID), bevel (reinspect indices), finish, duplicate, delete. Example: [{"op":"box","part":"Core","size":[2,1,1],"chamfer":0.2},{"op":"extrude","part":"Core","face":1,"distance":0.2,"inset":0.3}]. Never saves the scene."""
+        """Atomically model in the active Node3D scene, one undo step. Shape is a union of fields: call forge_capabilities(operation) for the subset allowed per op. Specify create=true for a new direct child. Start dry; apply with dry_run=false AND confirm=true. Use current scene_id/version from forge_inspect; pass source_id for mesh identity. Operations: box/cylinder/loft/profile/lathe/tube/rails, bridge, shade, round, material, modifiers, transform (optionally one face/edge/vertex), extrude/inset (cap keeps face ID), bevel (reinspect indices), finish, duplicate, delete. Example: [{"op":"box","part":"Core","size":[2,1,1],"chamfer":0.2},{"op":"extrude","part":"Core","face":1,"distance":0.2,"inset":0.3}]. Never saves the scene."""
         args = locals().copy()
         args["operations"] = [op.model_dump(mode="json", by_alias=True, exclude_none=True) for op in operations]
         return await rendered(await call("forge_edit", args))
