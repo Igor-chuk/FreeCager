@@ -241,7 +241,7 @@ func page(tabs,id):
 
 
 func panel_tab(v):
-	label_to(v,"Fracture   ·   static XY box only", Ink)
+	label_to(v,"Fracture   ·   XY cut through solid geometry", Ink)
 	var bar = row(v)
 	menu(bar,"panel",meshes.keys(),120)
 	menu(bar,"material",["wood","clay","glass","rubber"])
@@ -251,6 +251,7 @@ func panel_tab(v):
 	btn(bar,"Apply","Keep recorded contacts and replace panel settings.",record_hit.bind("edit"))
 	btn(bar,"Clear","Remove all panel events.",record_hit.bind("clear"))
 	btn(bar,"Disable","Remove the panel response from this draft.",record_hit.bind("off"))
+	menu(bar,"contact_fx",["dust","spray","none"])
 	for pair in [["Cells",48,8,96,1,"Seed",137,0,999999,1],
 		["Radius",0.24,0.02,2,0.01,"Tough",1,0.02,100,0.01],
 		["Flex",0.025,0,1,0.001,"Dent",0.045,0,1,0.001],
@@ -276,7 +277,7 @@ func record_hit(action):
 	if action=="off":
 		edit({}, "panel")
 		return
-	var cfg = {"part":menus.panel.text,"support":menus.support.text,"material":menus.material.text}
+	var cfg = {"part":menus.panel.text,"contact_fx":menus.contact_fx.text,"support":menus.support.text,"material":menus.material.text}
 	for k in ["Cells","Seed","Tough","Radius","Bounce","Gravity","Dent","Flex"]:
 		cfg[{"Cells":"count","Tough":"toughness","Bounce":"rebound"}.get(k,k.to_lower())]=fields[k].value
 	cfg.hits = [] if action=="clear" else draft.get("panel",{}).get("hits",[]).duplicate(true)
@@ -350,6 +351,7 @@ func reflect_effects():
 	var p = draft.get("panel")
 	if p:
 		menus.panel.select(meshes.keys().find(p.part))
+		menus.contact_fx.select(["dust","spray","none"].find(p.get("contact_fx","none")))
 		menus.support.select(["bottom","top","sides"].find(p.support))
 		menus.material.select(["wood","clay","glass","rubber"].find(p.material))
 		fields.Cells.value = p.count
@@ -401,13 +403,14 @@ func rig_tab(v):
 	menu(bar,"part",meshes.keys(),120,func(_i): reflect_bind())
 	menu(bar,"second",[])
 	bar = row(v)
-	menu(bar,"weight",["Constant","x","y","z"],94)
+	menu(bar,"weight",["Constant","x","y","z","Chain"],94)
 	spin(bar,"Weight",0.5,0,1)
+	spin(bar,"Radius",0.15,0.0001,1000,0.001)
 	bar = row(v)
 	label_to(bar,"Gradient")
 	spin(bar,"Start",0)
 	spin(bar,"End",1)
-	btn(v,"Bind part","Second bone: use constant weight or a model-space gradient from 0 to 1.",bind_part,true)
+	btn(v,"Bind part","Chain uses Radius along the path from the current bone to its selected descendant. Or choose constant weight / XYZ gradient.",bind_part,true)
 	triple(v,"Goal","IK target  ·  tip is the current child bone")
 	bar = row(v)
 	label_to(bar,"Links")
@@ -466,7 +469,7 @@ func assign_joint(add = false):
 		items.append(b)
 	else:
 		items[menus.bone.selected] = b
-	if edit({"bones":items}) and add:
+	if edit({"bones":items}):
 		menus.bone.select(bones.find(id))
 		reflect()
 
@@ -477,6 +480,8 @@ func bind_part():
 		b.second = menus.second.text
 		if menus.weight.selected == 0:
 			b.weight = fields.Weight.value
+		elif menus.weight.selected == 4:
+			b.envelope = fields.Radius.value
 		else:
 			b.merge({"axis":menus.weight.text,"start":fields.Start.value,"end":fields.End.value})
 	var items = draft.bindings.filter(func(x): return x.part != b.part)
@@ -616,7 +621,8 @@ func reflect_bind():
 			fields.Weight.value = b.get("weight",0.5)
 			fields.Start.value = b.get("start",0.0)
 			fields.End.value = b.get("end",1.0)
-			menus.weight.select(["x","y","z"].find(b.get("axis",""))+1)
+			fields.Radius.value = b.get("envelope",.15)
+			menus.weight.select(4 if b.has("envelope") else ["x","y","z"].find(b.get("axis",""))+1)
 
 
 func value_at_time(time_frame):

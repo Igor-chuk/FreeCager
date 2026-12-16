@@ -7,7 +7,7 @@ var clouds = []
 var events = []
 var fps
 var length_frames
-var wind
+var pulses = []
 var owner
 
 
@@ -22,6 +22,33 @@ func _init(parent, recipe):
 		clouds.append(Flow.new(parent,flow))
 
 
+func react(frame, view, lod):
+	var kind = bodies.config.get("contact_fx","none")
+	if kind == "none":
+		return
+	var dust = kind == "dust"
+	var scale = minf(bodies.box.size.x,bodies.box.size.y)
+	for slot in pulses:
+		slot.cloud.hide()
+	for i in events.size():
+		var hit = events[i]
+		var age = float(frame-hit.frame)/fps
+		if age<0 or age>1.3:
+			continue
+		while i>=pulses.size():
+			var layer = Flow.new(owner,{"kind":kind,"origin":[0,0,0],"seed":int(bodies.config.seed)+pulses.size(),
+				"count":72,"wind":[0.15,0,0.12],"life":1.3,"speed":scale*(0.24 if dust else .82),
+				"size":scale*(.093 if dust else .025),"radius":scale*.03,"swirl":.26,"opacity":.34 if dust else .88,
+				"color":"d5b499" if dust else "beeaff","burst":true,"floor_y":bodies.config.floor_y,"start":0})
+			pulses.append(layer)
+		var pulse = pulses[i]
+		var p = bodies.cutter.surface(hit)
+		if p==null:
+			continue
+		pulse.source = p
+		pulse.sample(age,view,lod)
+
+
 func sample(frame):
 	if bodies:
 		bodies.sample(frame,events)
@@ -30,6 +57,8 @@ func sample(frame):
 	if view and owner.is_inside_tree():
 		var distance = view.global_position.distance_to(owner.global_position)
 		lod = clampf(30.0/maxf(30,distance),0.2,1.0)
+	if bodies:
+		react(frame,view,lod)
 	for cloud in clouds:
 		cloud.sample(float(frame)/fps,view,lod)
 
@@ -46,9 +75,11 @@ func replay(records):
 	if not bodies or not records is Array or records.size()>16:
 		return false
 	for hit in records:
-		if not valid_hit(hit,length_frames):
+		if not valid_hit(hit,length_frames) or bodies.cutter.surface(hit) == null:
 			return false
 	events = records.duplicate(true)
 	events.sort_custom(func(a,b):return a.frame < b.frame)
 	return true
+
+
 

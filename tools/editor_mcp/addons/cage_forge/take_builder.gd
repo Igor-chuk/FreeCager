@@ -47,8 +47,8 @@ static func normalize(r, meshes):
 	for bone in r.bones:
 		if not only(bone, ["name","parent","pivot","min_deg","max_deg"]) or not K.identifier(bone.get("name")) or names.has(bone.name) or not K.vector(bone.get("pivot")):
 			return "Provide a unique bone name and absolute model-space pivot."
-		if bone.get("parent","") != "" and not names.has(bone.parent):
-			return "Declare parent bones first."
+		if bone.get("parent","") != "" and not K.identifier(bone.parent):
+			return "Parent must be a bone name."
 		if bone.has("min_deg") or bone.has("max_deg"):
 			if not K.vector(bone.get("min_deg"), -180) or not K.vector(bone.get("max_deg"), -180):
 				return "Joint limits require XYZ min and max in degrees."
@@ -56,14 +56,36 @@ static func normalize(r, meshes):
 				if bone.min_deg[i] > bone.max_deg[i] or bone.max_deg[i] > 180:
 					return "Require -180 ≤ min ≤ max ≤ 180."
 		names[bone.name] = bone
+	# The editor may reparent an early part to a bone created much later.
+	var ordered = []
+	var ready = {}
+	while ordered.size() < names.size():
+		var previous = ordered.size()
+		for bone in r.bones:
+			if not ready.has(bone.name) and (not bone.get("parent","") or ready.has(bone.parent)):
+				ordered.append(bone)
+				ready[bone.name] = true
+		if ordered.size() == previous:
+			return "Missing parent or cycle in rig."
+	r.bones = ordered
 	var bound = {}
 	for bind in r.bindings:
-		if not only(bind, ["part","bone","second","weight","axis","start","end"]) or not meshes.has(bind.get("part")) or bound.has(bind.part):
+		if not only(bind, ["part","bone","second","weight","axis","start","end","envelope"]) or not meshes.has(bind.get("part")) or bound.has(bind.part):
 			return "Name one existing part per binding."
 		bound[bind.part] = true
 		if not names.has(bind.get("bone")) or (bind.has("second") and not names.has(bind.second)):
 			return "Unknown bone in skin binding."
-		if bind.has("axis") or bind.has("start") or bind.has("end"):
+		if bind.has("envelope"):
+			if bind.size()!=4 or not bind.has("second") or not K.number(bind.envelope,0.0001,1000):
+				return "Use a start bone, second (tip), envelope radius and part."
+			var tip = bind.second
+			var count = 1
+			while tip != bind.bone and names[tip].get("parent",""):
+				tip = names[tip].parent
+				count += 1
+			if tip!=bind.bone or count<2 or count>16:
+				return "Envelope needs a continuous chain of 2–16 bones ending in a descendant."
+		elif bind.has("axis") or bind.has("start") or bind.has("end"):
 			if not bind.get("axis") in ["x","y","z"] or not K.number(bind.get("start")) or not K.number(bind.get("end")) or is_equal_approx(float(bind.start), float(bind.end)) or not bind.has("second") or bind.has("weight"):
 				return "Gradient requires a second bone, axis, distinct start/end and no constant weight."
 		elif bind.has("weight") and (not K.number(bind.weight,0,1) or not bind.has("second")):
@@ -109,28 +131,24 @@ static func normalize(r, meshes):
 static func response(r, meshes):
 	if r.has("panel"):
 		var p = r.panel
-		if not only(p,["part","seed","material","support","count","floor_y","gravity","rebound","dent","flex","radius","toughness","hits"]) or not meshes.has(p.get("part")):
+		if not only(p,["part","seed","material","contact_fx","support","count","floor_y","gravity","rebound","dent","flex","radius","toughness","hits"]) or not meshes.has(p.get("part")):
 			return "Choose a panel part."
 		var mesh = meshes[p.part]
 		var b = mesh.get_aabb()
-		if mesh.get_surface_count() != 1 or b.size.x<0.05 or b.size.y<0.05 or b.size.z<0.001:
-			return "Use a simple single-material panel in local XY."
-		var a = mesh.surface_get_arrays(0)
-		if a[Mesh.ARRAY_VERTEX].size() != 24 or a[Mesh.ARRAY_INDEX].size() != 36:
-			return "Use a single unmodified rectangular box."
-		var corners = {}
-		for point in a[Mesh.ARRAY_VERTEX]:
-			var coordinate = (point-b.position)/b.size
-			if not coordinate.is_equal_approx(coordinate.round()):
-				return "Panel edges must be axis-aligned."
-			corners[coordinate.round()] = true
-		if corners.size()!=8:
-			return "Use a rectangular box."
+		if b.size.x<0.05 or b.size.y<0.05 or b.size.z<0.001:
+			return "Use solid geometry at least .05 x .05 x .001 in model space."
+		var indices = 0
+		for i in mesh.get_surface_count():
+			indices += mesh.surface_get_array_index_len(i)
+		if indices < 12 or indices>12288 or mesh.get_surface_count()>16:
+			return "Choose a closed Forge part up to 4096 triangles and 16 finishes."
 		var static_root = r.bones.any(func(j):return j.name==p.part and j.get("parent","")=="")
 		if not static_root or r.bindings.any(func(j):return j.part==p.part or j.bone==p.part or j.get("second","")==p.part) or r.keys.any(func(k):return k.bone==p.part) or r.bones.any(func(j):return j.get("parent","")==p.part):
 			return "Make the panel an independent static part; animate other parts."
 		p.merge({"material":"wood","support":"bottom","seed":137,"count":48,"radius":0.24,
 			"gravity":9.81,"rebound":0.18,"floor_y":b.position.y,"toughness":1.0,"hits":[]})
+		if not p.get("contact_fx","none") in ["none","dust","spray"]:
+			return "Contact effect: none, dust or spray."
 		var soft = p.material == "rubber"
 		p.merge({"dent":0.0 if soft else 0.045,"flex":0.10 if soft else 0.025})
 		if not p.material in ["glass","wood","clay","rubber"] or not p.support in ["bottom","top","sides"]:
@@ -139,6 +157,11 @@ static func response(r, meshes):
 			return "Check floor ≤ panel bottom, cells 8–96, gravity .1–50, rebound / dent / flex 0–1."
 		if not p.hits is Array or p.hits.size()>16 or not p.hits.all(func(h):return Effects.valid_hit(h,r.frames)):
 			return "Use ≤16 contacts, u/v in 0–1, force .01–8, frame inside take."
+		if p.hits:
+			var probe = Effects.Fracture.Section.new(mesh)
+			for hit in p.hits:
+				if probe.surface(hit) == null:
+					return "Contact misses the shell. Pick U / V inside the silhouette."
 		p.hits.sort_custom(func(x,y):return x.frame<y.frame)
 	if not r.get("flows",[]) is Array or r.get("flows",[]).size()>8:
 		return "Use up to eight flow layers."
@@ -157,16 +180,57 @@ static func response(r, meshes):
 	return "2048 active particles per take." if particles > 2048 else ""
 
 
+## An envelope is the union of a named, continuous path through the tree.
+## Compute weights from bind-space segments (not animation poses) and keep
+## at most four contributions per vertex, normalized into native skin slots.
+static func envelope(rig,a,b):
+	var path = [b]
+	while b != a:
+		b = rig.get_bone_parent(b)
+		path.push_front(b)
+	var spans = []
+	for i in path.size():
+		var p = rig.get_bone_global_rest(path[i]).origin
+		var q = rig.get_bone_global_rest(path[i+1]).origin if i+1<path.size() else p
+		spans.append([path[i],p,q])
+	return spans
+
+
+static func influences(spans,p,radius):
+	var ranked = []
+	for span in spans:
+		var nearest = span[1] if span[1]==span[2] else Geometry3D.get_closest_point_to_segment(p,span[1],span[2])
+		ranked.append([p.distance_squared_to(nearest),span[0]])
+	ranked.sort_custom(func(x,y):return x[0]<y[0])
+	var slots = PackedInt32Array([0,0,0,0])
+	var weights = PackedFloat32Array([0,0,0,0])
+	var total = 0.0
+	for i in mini(4,ranked.size()):
+		slots[i] = ranked[i][1]
+		var w = exp(-(ranked[i][0]-ranked[0][0])/(radius*radius))
+		total += w
+		weights[i] = w
+	for i in 4:
+		weights[i] /= total
+	return [slots,weights]
+
+
 static func skin(mesh, rig, bind):
 	var a = rig.find_bone(bind.bone)
 	var b = rig.find_bone(bind.get("second",bind.bone))
 	var axis = ["x","y","z"].find(bind.get("axis",""))
+	var spans = envelope(rig,a,b) if bind.has("envelope") else []
 	var result = ArrayMesh.new()
 	for i in mesh.get_surface_count():
 		var arrays = mesh.surface_get_arrays(i)
 		var bones = PackedInt32Array()
 		var weights = PackedFloat32Array()
 		for p in arrays[Mesh.ARRAY_VERTEX]:
+			if spans:
+				var components = influences(spans,p,bind.envelope)
+				bones.append_array(components[0])
+				weights.append_array(components[1])
+				continue
 			var w = bind.get("weight",0.5) if a != b else 0.0
 			if axis >= 0:
 				w = clampf(inverse_lerp(float(bind.start),float(bind.end),p[axis]),0,1)
@@ -223,4 +287,5 @@ static func build(meshes, recipe, runtime = false):
 	if runtime:
 		take.set_script(Playback)
 	return take
+
 

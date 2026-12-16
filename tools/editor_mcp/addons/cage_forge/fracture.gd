@@ -14,7 +14,8 @@ var split_at = -1
 var grain = 1.0
 var hits = []
 var fps
-var mat
+const Section = preload("shell_cut.gd")
+var cutter
 var core
 var rng = RandomNumberGenerator.new()
 
@@ -24,7 +25,7 @@ func _init(parent, recipe):
 	fps = recipe.fps
 	original = parent.get_node("Rig/"+config.part)
 	box = original.mesh.get_aabb()
-	mat = original.mesh.surface_get_material(0)
+	cutter = Section.new(original.mesh)
 	core = StandardMaterial3D.new()
 	core.roughness = 0.86
 	core.albedo_color = {"glass": Color("a9c1cb"),"wood":Color("c18c54"),"clay":Color("99543d"),"rubber":Color("202024")}[config.material]
@@ -80,24 +81,26 @@ func generate(hit):
 		var anchor = false
 		for p in poly:
 			c += p
-			if config.support == "bottom":
-				anchor = anchor or abs(p.y-lo.y) < EPS
-			elif config.support == "sides":
-				anchor = anchor or abs(p.x-lo.x) < EPS or abs(p.x-hi.x) < EPS
-			elif config.support == "top":
-				anchor = anchor or abs(p.y-hi.y) < EPS
 		c /= max(1,poly.size())
-		cells.append({"poly":poly,"anchor":anchor,"c":c,"links":[],"detach":-1.0,"spin":rng.randf_range(-6,6),"noise":rng.randf_range(0.82,1.22)})
-	# A shared edge needs two coincident vertices, not merely a corner.
+		var cell = {"poly":poly,"anchor":anchor,"c":c,"links":[],"detach":-1.0,"spin":rng.randf_range(-6,6),"noise":rng.randf_range(0.82,1.22)}
+		if cutter.split(cell):
+			cell.c = Section.xy(cell.origin)
+			var ext = cell.bounds
+			match config.support:
+				"bottom":cell.anchor = ext.position.y-lo.y < EPS
+				"top":cell.anchor = hi.y-ext.end.y < EPS
+				"sides":cell.anchor = ext.position.x-lo.x < EPS or hi.x-ext.end.x < EPS
+			cells.append(cell)
+	# A shared boundary must also carry real cut material, not empty air.
 	for i in cells.size():
 		for j in i:
-			var count = 0
-			for p in cells[i].poly:
-				for q in cells[j].poly:
+			var common = false
+			for p in cells[i].seams:
+				for q in cells[j].seams:
 					if p.distance_squared_to(q) < w*w*0.00000001:
-						count += 1
+						common = true
 						break
-			if count >= 2:
+			if common:
 				var k = edges.size()
 				edges.append({"a":i,"b":j,"middle":(cells[i].c+cells[j].c)*0.5,"strength":rng.randf_range(0.8,1.2)})
 				cells[i].links.append(k)
@@ -148,47 +151,14 @@ func break_bonds(hit):
 		cell.velocity = Vector3(radial.x*1.3,1.0+radial.y*1.55,-1.7*cell.noise)*speed
 
 
-func corner(p, z, center, events):
-	var depth = 0.0
-	for hit in events:
-		depth += falloff(p,hit)
-	var amount = clampf(depth*config.dent,0,0.5)*minf(box.size.x,box.size.y)
-	return Vector3(p.x-center.x,p.y-center.y,z-amount)
-
-
-static func tri(st, a,b,c):
-	var normal = (b-a).cross(c-a)
-	if normal.length_squared()<1e-16:
-		return
-	st.set_normal(normal.normalized())
-	for v in [a,c,b]:
-		st.set_uv(Vector2(v.x,v.y))
-		st.add_vertex(v)
-
-
 func geometry(cell, events):
-	var mesh = ArrayMesh.new()
-	var poly = cell.poly
-	var depth = box.size.z*0.5
-	for cap in [true,false]:
-		var surface = SurfaceTool.new()
-		surface.begin(Mesh.PRIMITIVE_TRIANGLES)
-		surface.set_material(mat if cap else core)
-		var front = corner(cell.c,depth,cell.c,events)
-		var back = corner(cell.c,-depth,cell.c,events)
-		for j in poly.size():
-			var a = corner(poly[j-1],depth,cell.c,events)
-			var b = corner(poly[j],depth,cell.c,events)
-			var c = b-Vector3.BACK*box.size.z
-			var d = a-Vector3.BACK*box.size.z
-			if cap:
-				tri(surface,front,a,b)
-				tri(surface,back,c,d)
-			else:
-				tri(surface,a,d,c)
-				tri(surface,a,c,b)
-		surface.commit(mesh)
-	cell.node.mesh = mesh
+	var dent = func(p):
+		var depth = 0.0
+		for hit in events:
+			depth += falloff(Section.xy(p),hit)
+		p.z -= clampf(depth*config.dent,0,0.5)*minf(box.size.x,box.size.y)
+		return p
+	cell.node.mesh = cutter.bake(cell,core,dent)
 
 
 func sample(frame, events):
@@ -206,13 +176,13 @@ func sample(frame, events):
 			geometry(cell,hits.filter(func(h):return cell.detach < 0 or h.frame <= cell.detach*fps+0.001))
 	var seconds = float(frame)/fps
 	for cell in cells:
-		var p = Vector3(cell.c.x,cell.c.y,box.get_center().z)
+		var p = cell.origin
 		var rot = Vector3.ZERO
 		if cell.detach >= 0:
 			var t = seconds-cell.detach
 			var v = cell.velocity
 			var g = config.gravity
-			var floor_y = minf(config.floor_y,p.y)+box.size.z*0.5
+			var floor_y = minf(config.floor_y,p.y)+cell.bounds.size.z*0.5
 			var land = (v.y+sqrt(v.y*v.y+2*g*maxf(0,p.y-floor_y)))/g
 			var bounce = maxf(0,(g*land-v.y)*config.rebound)
 			var airborne = minf(t,land+2*bounce/g)
@@ -235,4 +205,5 @@ func sample(frame, events):
 
 func detached_count():
 	return cells.filter(func(cell):return cell.detach>=0).size() if container.visible else 0
+
 

@@ -207,6 +207,7 @@ class Binding(MotionData):
     part: Name
     bone: Name
     second: Name | None = None
+    envelope: float | None = Field(None, ge=0.0001, le=1000, description="Automatic 4-slot gradient around the chain from bone to its descendant second. Radius in model units; do not combine with axis or weight.")
     weight: float | None = Field(None, ge=0, le=1, description="Fraction for second bone; default .5.")
     axis: Literal["x", "y", "z"] | None = None
     start: float | None = None
@@ -238,6 +239,8 @@ class Contact(MotionData):
 
 
 class Panel(MotionData):
+    """Cut one static, closed Forge part along local XY. Up to 4096 triangles, 16 finishes."""
+    contact_fx: Literal["none", "dust", "spray"] = "none"
     part: Name
     seed: int = Field(137, ge=0, le=2147483647)
     material: Literal["wood", "glass", "clay", "rubber"] = "wood"
