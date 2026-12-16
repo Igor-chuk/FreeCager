@@ -68,7 +68,7 @@ func switch(next):
 	chapter = Chapters[page].new()
 	chapter.name = ["Canopy","Quay","Workshop","Gait"][page]
 	add_child(chapter)
-	camera.fov = [53,42,38,33][page]
+	camera.fov = [53,37,38,33][page]
 	lighting()
 	chapter.generate(fast)
 	chapter.advance(0,camera,origin,after)
@@ -108,11 +108,12 @@ func lighting():
 		sun.light_energy = 1.65
 		sun.rotation_degrees = Vector3(-28,-148,0)
 	if page==1 and after:
-		environment.fog_density = .0032
-		environment.fog_light_energy = .43
-		environment.fog_light_color = Color("614986")
-		environment.ambient_light_energy = .31
-		environment.tonemap_exposure = .82
+		environment.fog_density = .00341
+		sun.light_energy=.45
+		environment.fog_light_energy = .438
+		environment.fog_light_color = Color("8f78ab")
+		environment.ambient_light_energy = .415
+		environment.tonemap_exposure = 1.018
 	if page>=2:
 		sun.rotation_degrees = Vector3(-39,-38,0)
 		sun.light_energy = 1.16
@@ -172,4 +173,5 @@ func _process(delta):
 		print("MEASURE ",chapter.name," frame_ms p50=",times[times.size()>>1]," p95=",times[ceili(.95*times.size())-1]," max=",times[-1],
 			" draw_calls=",Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
 			" primitives=",Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME))
+
 

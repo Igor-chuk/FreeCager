@@ -11,15 +11,24 @@ float n(vec2 p){
 void sky(){
 	vec3 ray=EYEDIR;
 	float elevation=max(0.,ray.y);
-	vec3 horizon=dusk?vec3(1.0,.38,.31):vec3(1.12,1.08,.94);
-	vec3 zenith=dusk?vec3(.11,.11,.44):vec3(.17,.43,.75);
+	vec3 horizon=dusk?vec3(.88,.616,.801):vec3(1.12,1.08,.94);
+	vec3 zenith=dusk?vec3(.33,.289,.567):vec3(.17,.43,.75);
 	vec3 sky=mix(horizon,zenith,smoothstep(.0,.65,elevation));
 	vec2 p=ray.xz/(elevation+.1)*.86;
 	float noise=.54*n(p)+.25*n(p*2.15+1.)+.13*n(4.5*p)+.06*n(9.3*p)+.03*n(21.*p);
 	float clouds=smoothstep(.41,.70,noise)*smoothstep(.0,.1,elevation);
-	sky=mix(sky,dusk?mix(vec3(.72,.36,.48),vec3(.16,.10,.27),clouds):vec3(1.04,1.08,1.2),clouds);
+	sky=mix(sky,dusk?mix(vec3(.557,.44,.68),vec3(.274,.19,.498),clouds):vec3(1.04,1.08,1.2),clouds);
+	if(dusk){
+		vec2 col=vec2(atan(ray.x,-ray.z),elevation);
+		float veil=.52*n(4.2*col+1.3)+.29*n(9.*col)+.11*n(22.*col)+.05*n(45.*col);
+		float haze=smoothstep(.07,.24,elevation)-smoothstep(.35,.47,elevation);
+		float cumulus=smoothstep(.38,.57,veil+.26-1.6*elevation);
+		sky=mix(sky,vec3(.867,.558,.683),.41*haze);
+		sky=mix(sky,vec3(.426,.369,.587)+.16*veil,cumulus*.8);
+		sky=mix(sky,vec3(.689,.533,.719),.64*(1.-smoothstep(.01,.19,elevation)));
+	}
 	float peak=max(0.,dot(normalize(sun),ray));
-	sky+=vec3(1.0,.78,.46)*(pow(peak,9.)*.3+pow(peak,320.)*.98+pow(peak,6800.)*4.);
+	if(!dusk) sky+=vec3(1.0,.78,.46)*(pow(peak,9.)*.3+pow(peak,320.)*.98+pow(peak,6800.)*4.);
 	COLOR = mix(vec3(.035,.044,.054),sky,smoothstep(-.25,0.,ray.y));
 }
 """
@@ -36,4 +45,5 @@ static func make(dusk):
 	sky.sky_material = material
 	sky.radiance_size = Sky.RADIANCE_SIZE_128
 	return sky
+
 
