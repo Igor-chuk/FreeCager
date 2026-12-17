@@ -1,4 +1,4 @@
-# Live SubViewport mipmaps (Compatibility)
+# Live SubViewport mipmaps
 
 Run a **windowed** FreeCager binary built from this tree. Headless/dummy mode cannot perform this pixel test; dummy **audio** is fine.
 
@@ -27,3 +27,24 @@ when testing an RD device with 1× and 4× but no 2× support. The latter is not
 expected on all GPUs. Run `override/project.godot` in a windowed Forward+ or
 Mobile build for the native mono XR-override lifecycle and pixel contract; no
 physical headset is required.
+
+Run `area/project.godot` to check the optional **Render Target > Color
+Mipmap Filter**. Legacy preserves existing behavior. Area (Data) conserves
+numeric values including odd edges; use an untyped data sampler. Area
+(Linear Color) decodes the stored sRGB RGB channels, computes an
+area-weighted linear mean, then encodes RGB back to sRGB. Use
+`source_color` on a mipmapped sampler for a linear-light consumer,
+otherwise the raw sample is still sRGB encoded. Alpha has no transfer
+curve. The filter averages the existing associated RGB and coverage
+independently; it does not reinterpret or re-premultiply the source's
+LOD0. Physical/scRGB HDR is not filtered by this feature. Switching the
+filter changes the next rendered update, not the current image.
+
+The fixture includes nested texture transfer, black/white and distinct raw
+vs tagged samples, premultiplied transparent coverage, 3×2 and 2×3 edges,
+the last corner through two NPOT reductions, and switching, saving/reopening,
+MSAA, and HDR fallback. The area modes require Forward+ or Mobile;
+Compatibility keeps its existing downsampler (platform-dependent at odd
+extents). Off and legacy projects retain the old images. More than a
+bilinear tap and up to nine texel reads are used for each generated area mip
+pixel; time depends on target size, pixel format and device.

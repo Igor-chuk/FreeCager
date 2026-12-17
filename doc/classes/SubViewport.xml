@@ -23,6 +23,10 @@
 			The clear mode when the sub-viewport is used as a render target.
 			[b]Note:[/b] This property is intended for 2D usage.
 		</member>
+		<member name="render_target_color_mipmap_filter" type="int" setter="set_render_target_color_mipmap_filter" getter="get_render_target_color_mipmap_filter" enum="SubViewport.ColorMipmapFilter" default="0">
+			How the viewport reduces its color texture on a rendered update when [member render_target_color_mipmaps] is enabled. This does not change level zero, transparency handling, or screenshot readback. A disabled viewport keeps the old generated image until its next update.
+			[b]Note:[/b] Area filtering is available in Forward+ and Mobile. Compatibility keeps the legacy filter.
+		</member>
 		<member name="render_target_color_mipmaps" type="bool" setter="set_render_target_color_mipmaps" getter="is_render_target_color_mipmaps_enabled" default="false">
 			If [code]true[/code], generates mipmaps for this viewport's color texture after each rendered update. This lets mipmapped samplers filter the texture when it is minified or sampled at an explicit LOD, such as a planar reflection on rough water. Shader samplers must use a mipmap filter (for example, [code]filter_linear_mipmap[/code]).
 			[b]Note:[/b] Supported for internally owned, non-HDR, mono render targets. The mip chain is available to shaders; image readback remains at the base level.
@@ -54,6 +58,15 @@
 		</constant>
 		<constant name="CLEAR_MODE_ONCE" value="2" enum="ClearMode">
 			Clear the render target on the next frame, then switch to [constant CLEAR_MODE_NEVER].
+		</constant>
+		<constant name="COLOR_MIPMAP_FILTER_LEGACY" value="0" enum="ColorMipmapFilter">
+			Use the existing backend-specific filter. Forward+ and Mobile use a bilinear sample in the stored value space.
+		</constant>
+		<constant name="COLOR_MIPMAP_FILTER_AREA_DATA" value="1" enum="ColorMipmapFilter">
+			Average the numerical values of the previous mip level by pixel overlap, including odd-sized edges. Choose this for textures that contain data rather than sRGB color.
+		</constant>
+		<constant name="COLOR_MIPMAP_FILTER_AREA_LINEAR_COLOR" value="2" enum="ColorMipmapFilter">
+			Decode the sRGB values before averaging each footprint and encode the result to sRGB for storage. Alpha is averaged without a color-space conversion, and RGB keeps the association it had in the decoded source. Use a [code]source_color[/code] mipmapped shader sampler in a linear-light pass. This does not recover HDR radiance from a tone-mapped image.
 		</constant>
 		<constant name="UPDATE_DISABLED" value="0" enum="UpdateMode">
 			Do not update the render target.

@@ -4450,6 +4450,14 @@
 				If [code]true[/code], the viewport renders its background as transparent.
 			</description>
 		</method>
+		<method name="viewport_set_render_target_color_mipmap_filter">
+			<return type="void" />
+			<param index="0" name="viewport" type="RID" />
+			<param index="1" name="filter" type="int" enum="RenderingServer.ViewportColorMipmapFilter" />
+			<description>
+				Sets the reduction filter used when generating viewport color mipmaps. See [member SubViewport.render_target_color_mipmap_filter].
+			</description>
+		</method>
 		<method name="viewport_set_render_target_color_mipmaps">
 			<return type="void" />
 			<param index="0" name="viewport" type="RID" />
@@ -5395,6 +5403,15 @@
 		</constant>
 		<constant name="VIEWPORT_UPDATE_ALWAYS" value="4" enum="ViewportUpdateMode">
 			Always update the viewport's render target.
+		</constant>
+		<constant name="VIEWPORT_COLOR_MIPMAP_FILTER_LEGACY" value="0" enum="ViewportColorMipmapFilter">
+			Use the default viewport mipmap filter.
+		</constant>
+		<constant name="VIEWPORT_COLOR_MIPMAP_FILTER_AREA_DATA" value="1" enum="ViewportColorMipmapFilter">
+			Use pixel-overlap area averaging in the stored value space.
+		</constant>
+		<constant name="VIEWPORT_COLOR_MIPMAP_FILTER_AREA_LINEAR_COLOR" value="2" enum="ViewportColorMipmapFilter">
+			Average sRGB color in linear light and encode back to sRGB, retaining linear alpha coverage.
 		</constant>
 		<constant name="VIEWPORT_CLEAR_ALWAYS" value="0" enum="ViewportClearMode">
 			Always clear the viewport's render target before drawing.
