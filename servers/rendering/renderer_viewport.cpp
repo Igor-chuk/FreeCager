@@ -900,6 +900,11 @@ void RendererViewport::draw_viewports(bool p_swap_buffers) {
 
 				// and draw viewport
 				_draw_viewport(vp);
+				// A mono interface can return no borrowed attachments on
+				// this frame. Finish the owned chain for parent samplers.
+				if (vp->render_target_color_mipmaps) {
+					RSG::texture_storage->render_target_generate_color_mipmaps(vp->render_target);
+				}
 
 				// commit our eyes
 				Vector<RenderingServerTypes::BlitToScreen> blits = xr_interface->post_draw_viewport(vp->render_target, vp->viewport_to_screen_rect);

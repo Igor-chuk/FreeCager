@@ -4525,6 +4525,10 @@ void TextureStorage::render_target_set_override(RID p_render_target, RID p_color
 			// the owner toggles mipmaps. Reconcile only the internal texture
 			// once the override ends, even if the viewport size did not change.
 			_update_render_target(rt);
+			// XR releases can happen mid-frame, after the usual update of
+			// material bindings. Later viewports must not draw with uniforms
+			// that still point at one of the removed texture views.
+			MaterialStorage::get_singleton()->_update_queued_materials();
 		}
 	}
 	rt->overridden.velocity = p_velocity_texture;
