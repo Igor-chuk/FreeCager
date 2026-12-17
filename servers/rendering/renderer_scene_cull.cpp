@@ -35,6 +35,7 @@
 #include "core/math/geometry_3d.h"
 #include "core/object/callable_mp.h"
 #include "core/object/worker_thread_pool.h"
+#include "servers/rendering/render_clip_plane.h"
 #include "servers/rendering/rendering_light_culler.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_default.h"
@@ -125,9 +126,8 @@ void RendererSceneCull::camera_set_transform(RID p_camera, const Transform3D &p_
 void RendererSceneCull::camera_set_render_clip_plane(RID p_camera, const Plane &p_plane) {
 	Camera *camera = camera_owner.get_or_null(p_camera);
 	ERR_FAIL_NULL(camera);
-	ERR_FAIL_COND_MSG(!p_plane.is_finite(), "The render clip plane must be finite.");
-	const Plane plane = p_plane.normal.is_zero_approx() ? Plane() : p_plane.normalized();
-	ERR_FAIL_COND_MSG(!plane.is_finite(), "The normalized render clip plane must be finite.");
+	Plane plane;
+	ERR_FAIL_COND_MSG(!normalize_render_clip_plane(p_plane, plane), "The render clip plane is non-finite or cannot be represented after normalization.");
 	camera->render_clip_plane = plane;
 }
 

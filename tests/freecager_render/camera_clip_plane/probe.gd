@@ -134,6 +134,32 @@ func _probe() -> void:
 	require(control_rgb == control.get_texture().get_image().get_data(), "parallel camera sharing the same world is byte-identical")
 	require(base_proj == camera.get_camera_projection() and base_ray == camera.project_ray_normal(Vector2(180, 90)), "projection and picking rays are untouched")
 
+	for factor: float in [1.0e-30, 1.0e-6, 1.0e20, 1.0e30]:
+		var authored := Plane(Vector3.UP * factor, 0.0)
+		camera.set(PROPERTY, authored)
+		var equivalent := await screenshot()
+		require(camera.get(PROPERTY) == authored and equivalent.get_data() == enabled.get_data(),
+				"authored scale %s applies the same world plane byte for byte" % String.num_scientific(factor))
+	var good := Plane(Vector3.UP * 1.0e20, 0.0)
+	for bad: Plane in [Plane(Vector3(0, NAN, 0), 0.0), Plane(Vector3.UP, INF),
+			Plane(Vector3.UP * 1.0e-4, 1.0e38), Plane(Vector3.UP * 1.0e20, 1.0e-30)]:
+		camera.set(PROPERTY, good)
+		camera.set(PROPERTY, bad)
+		var rejected := await screenshot()
+		require(camera.get(PROPERTY) == good and rejected.get_data() == enabled.get_data(),
+				"unrepresentable input preserves getter and rendered state: %s" % bad)
+
+	# The RID API also checks the plane (it can bypass Camera3D entirely).
+	var rid := camera.get_camera_rid()
+	RenderingServer.camera_set_render_clip_plane(rid, Plane(Vector3.DOWN * 1.0e-20, 0.0))
+	var rid_flipped := await screenshot()
+	require(matches(at(rid_flipped, camera, left), LEFT) and matches(at(rid_flipped, camera, right), BACK),
+			"RID API keeps the half-space of tiny non-zero normals")
+	RenderingServer.camera_set_render_clip_plane(rid, Plane(Vector3.UP * 1.0e-4, 1.0e38))
+	var rid_rejected := await screenshot()
+	require(rid_rejected.get_data() == rid_flipped.get_data(),
+			"RID API rejection does not replace the previously rendered plane")
+
 	camera.set(PROPERTY, Plane(Vector3.DOWN, 0.0))
 	var flipped := await screenshot()
 	require(matches(at(flipped, camera, left), LEFT) and matches(at(flipped, camera, right), BACK), "negating the normal swaps the kept half-space")
@@ -147,13 +173,24 @@ func _probe() -> void:
 	var moved := await screenshot()
 	require(matches(at(moved, camera, left), BACK) and matches(at(moved, camera, right), RIGHT), "camera motion preserves the fixed world-space clip")
 	require(matches(at(moved, camera, Vector3(0.0, 0.03, 0.21)), BACK) and matches(at(moved, camera, above), CROSS), "non-unit plane normal preserves its geometric offset")
+	var small_with_offset := Plane(Vector3.UP * 1.0e-20, 1.0e-21)
+	camera.set(PROPERTY, small_with_offset)
+	var scaled_offset := await screenshot()
+	require(camera.get(PROPERTY) == small_with_offset and scaled_offset.get_data() == moved.get_data(),
+			"normal and nonzero offset can both be rescaled")
+	camera.set(PROPERTY, Plane(Vector3.UP * 1.0e-4, 1.0e38))
 	var scene := PackedScene.new()
 	require(scene.pack(camera) == OK and ResourceSaver.save(scene, "user://clip-plane-camera.tscn") == OK, "native Camera3D with clipping writes a scene")
 	var loaded: PackedScene = ResourceLoader.load("user://clip-plane-camera.tscn", "", ResourceLoader.CACHE_MODE_IGNORE)
 	if loaded:
-		var reopened := loaded.instantiate()
-		require(reopened.get(PROPERTY) == Plane(Vector3.UP * 2.0, 0.20), "saved camera reopens with its plane and offset")
+		var reopened := loaded.instantiate() as Camera3D
+		require(reopened.get(PROPERTY) == small_with_offset, "save and reopen keep the last valid authored scale and offset")
+		source.add_child(reopened)
+		reopened.make_current()
+		var reopened_image := await screenshot()
+		require(reopened_image.get_data() == moved.get_data(), "reopened camera has the same clipped render")
 		reopened.free()
+		camera.make_current()
 	else:
 		require(false, "saved camera reopens")
 

@@ -36,6 +36,7 @@
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "scene/main/viewport.h"
+#include "servers/rendering/render_clip_plane.h"
 #include "servers/rendering/rendering_server.h"
 
 void Camera3D::_update_audio_listener_state() {
@@ -766,10 +767,13 @@ void Camera3D::set_far(real_t p_far) {
 
 void Camera3D::set_render_clip_plane(const Plane &p_plane) {
 	ERR_MAIN_THREAD_GUARD;
-	ERR_FAIL_COND_MSG(!p_plane.is_finite(), "The render clip plane must be finite.");
+	Plane normalized;
+	ERR_FAIL_COND_MSG(!normalize_render_clip_plane(p_plane, normalized), "The render clip plane is non-finite or cannot be represented after normalization.");
 	if (render_clip_plane == p_plane) {
 		return;
 	}
+	// Preserve the authored coefficients for property editing and serialization.
+	// Send the same accepted input to the server, which keeps the normalized plane.
 	render_clip_plane = p_plane;
 	RS::get_singleton()->camera_set_render_clip_plane(camera, p_plane);
 }
