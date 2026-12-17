@@ -118,6 +118,30 @@ Error MovieWriterPNGWAV::write_begin(const Size2i &p_movie_size, uint32_t p_fps,
 		ERR_FAIL_COND_V(d.is_null(), FAILED);
 
 		String file = base_path.get_file();
+		if (d->file_exists(file + ".wav")) {
+			// Pre-directory EXR takes used this very same WAV name. Protect
+			// them before touching legacy PNG frames or opening that WAV.
+			d->set_include_hidden(true);
+			const bool case_sensitive = d->is_case_sensitive(d->get_current_dir());
+			const String stem = case_sensitive ? file : file.to_lower();
+			for (const String &existing : d->get_files()) {
+				const String name = case_sensitive ? existing : existing.to_lower();
+				if (!name.begins_with(stem) || !name.has_extension("exr")) {
+					continue;
+				}
+				const String number = name.get_basename().trim_prefix(stem);
+				if (number.length() != MAX_TRAILING_ZEROS || !number.is_valid_int() ||
+						number.begins_with("+") || number.begins_with("-")) {
+					continue;
+				}
+				const Ref<FileAccess> frame = FileAccess::open(base_path.get_base_dir().path_join(existing), FileAccess::READ | FileAccess::SKIP_PACK);
+				// An unreadable matching frame is not grounds to discard audio.
+				constexpr uint32_t EXR_MAGIC = 20000630;
+				ERR_FAIL_COND_V_MSG(frame.is_null() || (frame->get_length() >= 4 && frame->get_32() == EXR_MAGIC), ERR_ALREADY_EXISTS,
+						"This WAV may belong to an existing flat OpenEXR take. Choose a new PNG output name.");
+			}
+		}
+
 		while (true) {
 			String path = file + zeros_str(idx) + ".png";
 			if (d->remove(path) != OK) {

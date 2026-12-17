@@ -1,5 +1,6 @@
 """Exercise the real Movie Maker with protected output and ordinary legacy PNG output."""
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -81,6 +82,26 @@ with tempfile.TemporaryDirectory(prefix="freecager-film-") as root:
     assert prior_wav.read_bytes() == prior_audio
     assert sample_count(root / "sdr-first.frames/sdr-first.wav") == 4000
     print("PASS same EXR/PNG stem separated and PNG rerenders unchanged")
+
+    flat = root / "prior-flat"
+    flat.mkdir()
+    for stem, offsets in (("visible", [0, 1, 2]), (".hidden-gap", [7, 42])):
+        for number in offsets:
+            shutil.copyfile(take / "shot00000000.exr", flat / f"{stem}{number:08d}.exr")
+        shutil.copyfile(take / "shot.wav", flat / f"{stem}.wav")
+        old_png = flat / f"{stem}00000000.png"
+        old_png.write_bytes(SENTINEL)
+        before = snapshot(flat)
+        check(flat / f"{stem}.png", False, frames=5, fps=29, contains=("existing flat OpenEXR take",))
+        assert snapshot(flat) == before
+    # Similar spelling alone does not turn a non-EXR file into an old take.
+    shutil.copyfile(take / "shot.wav", flat / "ordinary.wav")
+    false_match = flat / "ordinary00000007.exr"
+    false_match.write_bytes(SENTINEL)
+    check(flat / "ordinary.png", True, frames=5, fps=29)
+    assert sample_count(flat / "ordinary.wav") == 8275
+    assert false_match.read_bytes() == SENTINEL
+    print("PASS old flat EXR audio survives same-stem PNG, including hidden and gapped frames")
 
     late = root / "late.frames"
     intruder = late / "late00000001.exr"
