@@ -4518,12 +4518,13 @@ void TextureStorage::render_target_set_override(RID p_render_target, RID p_color
 			p_color_texture.is_null() && p_depth_texture.is_null();
 	rt->overridden.color = p_color_texture;
 	rt->overridden.depth = p_depth_texture;
-	if (released_external_target && !rt->use_hdr && rt->view_count == 1 && rt->color.is_valid()) {
-		const bool wants_mips = rt->color_mipmaps && MAX(rt->size.width, rt->size.height) > 1;
-		if (wants_mips != rt->color_mip_chain.is_valid()) {
-			// A borrowed color or depth target must not be reallocated when
-			// the owner toggles mipmaps. Reconcile only the internal texture
-			// once the override ends, even if the viewport size did not change.
+	if (released_external_target && rt->color.is_valid()) {
+		const bool wants_mips = rt->color_mipmaps && !rt->use_hdr && rt->view_count == 1 && MAX(rt->size.width, rt->size.height) > 1;
+		const bool wrong_format = rt->color_format != render_target_get_color_format(rt->use_hdr, false);
+		if (wrong_format || wants_mips != rt->color_mip_chain.is_valid()) {
+			// Changes to HDR and mipmaps can be deferred while the interface
+			// supplies attachments. Rebuild only the internal texture once
+			// the override ends, even if the viewport size did not change.
 			_update_render_target(rt);
 			// XR releases can happen mid-frame, after the usual update of
 			// material bindings. Later viewports must not draw with uniforms
