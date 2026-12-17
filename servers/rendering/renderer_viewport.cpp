@@ -1017,6 +1017,9 @@ void RendererViewport::viewport_set_use_xr(RID p_viewport, bool p_use_xr) {
 	// re-configured when enabling XR in draw_viewports().
 	if (!p_use_xr) {
 		viewport->view_count = 1;
+		// If rendering is paused or the XR interface still owns its images,
+		// there may not be a final XR frame to return the borrowed attachments.
+		RSG::texture_storage->render_target_set_override(viewport->render_target, RID(), RID(), RID(), RID());
 		_configure_3d_render_buffers(viewport);
 	}
 }

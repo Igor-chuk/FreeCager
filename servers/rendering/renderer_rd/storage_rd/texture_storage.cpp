@@ -4514,8 +4514,19 @@ void TextureStorage::render_target_set_override(RID p_render_target, RID p_color
 	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
 	ERR_FAIL_NULL(rt);
 
+	const bool released_external_target = (rt->overridden.color.is_valid() || rt->overridden.depth.is_valid()) &&
+			p_color_texture.is_null() && p_depth_texture.is_null();
 	rt->overridden.color = p_color_texture;
 	rt->overridden.depth = p_depth_texture;
+	if (released_external_target && !rt->use_hdr && rt->view_count == 1 && rt->color.is_valid()) {
+		const bool wants_mips = rt->color_mipmaps && MAX(rt->size.width, rt->size.height) > 1;
+		if (wants_mips != rt->color_mip_chain.is_valid()) {
+			// A borrowed color or depth target must not be reallocated when
+			// the owner toggles mipmaps. Reconcile only the internal texture
+			// once the override ends, even if the viewport size did not change.
+			_update_render_target(rt);
+		}
+	}
 	rt->overridden.velocity = p_velocity_texture;
 	rt->overridden.velocity_depth = p_velocity_depth_texture;
 }
