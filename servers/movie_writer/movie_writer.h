@@ -72,6 +72,8 @@ protected:
 	virtual void write_end();
 	virtual bool uses_linear_hdr(const String &p_path) const { return false; }
 	void set_movie_output_location(const String &p_path) { output_location = p_path; }
+	void mark_recording_failed() { recording_failed = true; }
+	bool has_recording_failed() const { return recording_failed; }
 
 	GDVIRTUAL0RC_REQUIRED(uint32_t, _get_audio_mix_rate)
 	GDVIRTUAL0RC_REQUIRED(AudioServer::SpeakerMode, _get_audio_speaker_mode)

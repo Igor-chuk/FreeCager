@@ -34,6 +34,7 @@
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/object/class_db.h"
+#include "core/os/os.h"
 #include "core/os/time.h"
 #include "core/templates/rb_set.h"
 #include "scene/main/scene_tree.h"
@@ -42,6 +43,8 @@
 #include "servers/display/display_server.h"
 #include "servers/display/display_server_enums.h"
 #include "servers/rendering/rendering_server.h"
+
+#include <cstdlib>
 
 MovieWriter *MovieWriter::writers[MovieWriter::MAX_WRITERS];
 uint32_t MovieWriter::writer_count = 0;
@@ -295,9 +298,10 @@ void MovieWriter::end() {
 	}
 	movie_path = ProjectSettings::get_singleton()->globalize_path(movie_path);
 	if (recording_failed) {
-		print_line(vformat("Movie Maker stopped with an error; output at %s may be incomplete.", movie_path));
+		OS::get_singleton()->set_exit_code(EXIT_FAILURE);
+		print_line(vformat("Movie Maker stopped with an error; output at %s is incomplete.", movie_path));
 		if (linear_hdr_capture) {
-			print_line("The incomplete take was kept. Use a new output name to record again.");
+			print_line("The incomplete take was kept. Do not import trailing frames beyond the reported count. Use a new output name to record again.");
 		}
 	} else {
 		print_line(vformat("Done recording movie at path: %s", movie_path));

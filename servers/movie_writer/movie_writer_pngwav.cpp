@@ -207,6 +207,14 @@ Error MovieWriterPNGWAV::write_begin(const Size2i &p_movie_size, uint32_t p_fps,
 
 	f_wav->store_32(0); //data size... wooh
 	wav_data_size_pos = f_wav->get_position();
+	if (exr) {
+		f_wav->flush();
+		const bool valid_header = wav_data_size_pos == 44 && f_wav->get_length() == wav_data_size_pos;
+		if (!valid_header) {
+			f_wav.unref();
+			ERR_FAIL_V_MSG(ERR_FILE_CANT_WRITE, "Movie Maker could not write the WAV header. Use a new output name to record again.");
+		}
+	}
 
 	return OK;
 }
@@ -214,8 +222,9 @@ Error MovieWriterPNGWAV::write_begin(const Size2i &p_movie_size, uint32_t p_fps,
 Error MovieWriterPNGWAV::write_frame(const Ref<Image> &p_image, const int32_t *p_audio_data) {
 	ERR_FAIL_COND_V(f_wav.is_null(), ERR_UNCONFIGURED);
 
+	const bool exr = frame_extension == ".exr";
 	Vector<uint8_t> frame_buffer;
-	if (frame_extension == ".exr") {
+	if (exr) {
 		const Image::Format format = p_image->get_format();
 		ERR_FAIL_COND_V_MSG(format != Image::FORMAT_RGBF && format != Image::FORMAT_RGBAF &&
 						format != Image::FORMAT_RGBH && format != Image::FORMAT_RGBAH,
@@ -226,13 +235,34 @@ Error MovieWriterPNGWAV::write_frame(const Ref<Image> &p_image, const int32_t *p
 		frame_buffer = p_image->save_png_to_buffer();
 	}
 	ERR_FAIL_COND_V_MSG(frame_buffer.is_empty(), ERR_FILE_CANT_WRITE, "Movie Maker failed to encode an image.");
+	if (exr) {
+		// Commit one WAV block before opening the matching image. If an
+		// image cannot be completed, write_end rolls back just our own WAV.
+		const uint64_t audio_end = wav_data_size_pos + (uint64_t(frame_count) + 1) * audio_block_size;
+		ERR_FAIL_COND_V_MSG(audio_end - 8 > UINT32_MAX, ERR_OUT_OF_MEMORY,
+				"OpenEXR Movie Maker cannot exceed the WAV RIFF 4 GiB limit.");
+		const bool wrote = f_wav->store_buffer((const uint8_t *)p_audio_data, audio_block_size);
+		f_wav->flush();
+		ERR_FAIL_COND_V_MSG(!wrote || f_wav->get_length() != audio_end, ERR_FILE_CANT_WRITE,
+				"Cannot write a complete movie audio block.");
+	}
+
 	const String frame_path = base_path + zeros_str(frame_count) + frame_extension;
 	Error file_error = OK;
-	const int frame_mode = FileAccess::WRITE | (frame_extension == ".exr" ? FileAccessInternal::CREATE_EXCLUSIVE : 0);
+	const int frame_mode = FileAccess::WRITE | (exr ? FileAccessInternal::CREATE_EXCLUSIVE : 0);
 	Ref<FileAccess> fi = FileAccess::open(frame_path, frame_mode, &file_error);
 	ERR_FAIL_COND_V_MSG(fi.is_null(), file_error, "Cannot create movie frame: " + frame_path);
-	ERR_FAIL_COND_V_MSG(!fi->store_buffer(frame_buffer), ERR_FILE_CANT_WRITE, "Cannot write movie frame: " + frame_path);
-	ERR_FAIL_COND_V_MSG(!f_wav->store_buffer((const uint8_t *)p_audio_data, audio_block_size), ERR_FILE_CANT_WRITE, "Cannot write movie audio.");
+	const bool wrote_frame = fi->store_buffer(frame_buffer);
+	if (exr) {
+		// A buffered write can report success before a device refuses the
+		// tail at flush/close time. Validate the backing file, not just fwrite.
+		fi->flush();
+		ERR_FAIL_COND_V_MSG(!wrote_frame || fi->get_length() != uint64_t(frame_buffer.size()), ERR_FILE_CANT_WRITE,
+				"Cannot write a complete OpenEXR movie frame: " + frame_path);
+	} else {
+		ERR_FAIL_COND_V_MSG(!wrote_frame, ERR_FILE_CANT_WRITE, "Cannot write movie frame: " + frame_path);
+		ERR_FAIL_COND_V_MSG(!f_wav->store_buffer((const uint8_t *)p_audio_data, audio_block_size), ERR_FILE_CANT_WRITE, "Cannot write movie audio.");
+	}
 
 	frame_count++;
 
@@ -240,14 +270,58 @@ Error MovieWriterPNGWAV::write_frame(const Ref<Image> &p_image, const int32_t *p
 }
 
 void MovieWriterPNGWAV::write_end() {
-	if (f_wav.is_valid()) {
-		uint32_t total_size = 4 /* WAVE */ + 8 /* fmt+size */ + 16 /* format */ + 8 /* data+size */;
-		uint32_t datasize = f_wav->get_position() - wav_data_size_pos;
+	if (f_wav.is_null()) {
+		return;
+	}
+	if (frame_extension != ".exr") {
+		const uint32_t datasize = f_wav->get_position() - wav_data_size_pos;
 		f_wav->seek(4);
-		f_wav->store_32(total_size + datasize);
+		f_wav->store_32(36 + datasize);
 		f_wav->seek(0x28);
 		f_wav->store_32(datasize);
 		f_wav.unref();
+		return;
+	}
+
+	// Do not reopen, truncate by name, or delete anything. This handle is
+	// the WAV created exclusively by this take. Retain the longest prefix
+	// composed of synchronized frame / audio pairs.
+	f_wav->flush();
+	const uint32_t paired_bytes = uint64_t(frame_count) * audio_block_size;
+	const uint64_t expected_length = wav_data_size_pos + paired_bytes;
+	const uint64_t actual_length = f_wav->get_length();
+	bool valid = actual_length >= expected_length &&
+			(actual_length == expected_length || f_wav->resize(expected_length) == OK);
+	if (valid) {
+		f_wav->seek(4);
+		const bool riff_size_written = f_wav->store_32(36 + paired_bytes);
+		f_wav->seek(0x28);
+		const bool data_size_written = f_wav->store_32(paired_bytes);
+		f_wav->flush();
+		f_wav->seek(4);
+		const uint32_t riff_size = f_wav->get_32();
+		f_wav->seek(0x28);
+		const uint32_t data_size = f_wav->get_32();
+		valid = riff_size_written && data_size_written && riff_size == 36 + paired_bytes &&
+				data_size == paired_bytes && f_wav->get_length() == expected_length;
+	}
+	f_wav.unref();
+	if (!valid) {
+		mark_recording_failed();
+		ERR_PRINT("Could not finalize the OpenEXR take's WAV. Do not treat the incomplete take as synchronized.");
+	}
+
+	if (has_recording_failed()) {
+		const String message = vformat("Incomplete take. Completed image frames: %d.\n%s\n"
+										  "Do not import trailing images after the completed frame count.\n"
+										  "Choose a new output name to record again.\n",
+				frame_count,
+				valid ? "The WAV contains audio for only those completed frames." :
+						"The WAV could not be finalized; do not use it as synchronized audio.");
+		const Ref<FileAccess> note = FileAccess::open(base_path.get_base_dir().path_join("INCOMPLETE.txt"), FileAccess::WRITE | FileAccessInternal::CREATE_EXCLUSIVE);
+		if (note.is_valid()) {
+			note->store_string(message);
+		}
 	}
 }
 

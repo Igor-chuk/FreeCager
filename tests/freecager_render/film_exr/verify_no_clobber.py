@@ -106,10 +106,10 @@ with tempfile.TemporaryDirectory(prefix="freecager-film-") as root:
     late = root / "late.frames"
     intruder = late / "late00000001.exr"
     check(root / "late.exr", False, args=(f"--inject-existing={intruder}",),
-          contains=("Cannot create movie frame", "may be incomplete", "1 frames at 24 FPS"))
+          contains=("Cannot create movie frame", "is incomplete", "1 frames at 24 FPS"))
     assert intruder.read_bytes() == SENTINEL
     assert (late / "late00000000.exr").read_bytes()[:4] == EXR_MAGIC
-    assert snapshot(late).keys() == {intruder.name, "late00000000.exr", "late.wav"}
+    assert snapshot(late).keys() == {intruder.name, "late00000000.exr", "late.wav", "INCOMPLETE.txt"}
     assert sample_count(late / "late.wav") == 2000
     print("PASS frame appeared during recording; foreign bytes and prior A/V preserved")
 
