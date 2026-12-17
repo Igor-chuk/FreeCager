@@ -228,6 +228,97 @@ func workshop_case():
 	study.free()
 
 
+func live_workshop_pick():
+	var bench = Workshop.new()
+	root.add_child(bench)
+	bench.generate(false)
+	var camera = Camera3D.new()
+	root.add_child(camera)
+	camera.current = true
+	camera.fov = 38
+	var take = bench.take
+	var shell = take.effects.bodies
+	bench.advance(4.0,camera,Vector3.ZERO,true)
+	var hole = shell.cutter.surface({"u":.68,"v":.55})
+	var pixel = camera.unproject_position(hole)
+	var p = camera.project_ray_origin(pixel)
+	var d = camera.project_ray_normal(pixel)
+	var bodies = Builder.Effects.Fracture
+	check(shell.cutter.ray(p, d) != null and shell.cells.all(
+		func(cell): return bodies.ray_mesh(cell.node,p,d).is_empty()), "original baked ray hits, but all live fragments miss the through-hole")
+	var records = take.recording()
+	var releases = shell.detached_count()
+	var pulses = take.effects.pulses.duplicate()
+	var origins = take.effects.origin_cache.duplicate()
+	var visibility = pulses.map(func(layer): return layer.cloud.visible)
+	bench.press(camera,pixel)
+	check(take.recording()==records and shell.detached_count()==releases
+		and take.effects.pulses==pulses and take.effects.origin_cache==origins
+		and pulses.map(func(layer): return layer.cloud.visible)==visibility,
+		"click through actual opening neither records nor creates particles")
+	var texel = null
+	for uv in [Vector2(.48,.62),Vector2(.51,.76),Vector2(.81,.8),Vector2(.43,.64)]:
+		var surface = shell.cutter.surface({"u":uv.x,"v":uv.y})
+		if surface == null:
+			continue
+		var candidate = camera.unproject_position(surface)
+		var selected = shell.pick_uv(camera.project_ray_origin(candidate), camera.project_ray_normal(candidate))
+		if selected != null and selected.distance_to(uv)<.07:
+			texel = candidate
+			break
+	check(texel!=null,"retained curved skin still selectable")
+	if texel!=null:
+		bench.press(camera,texel)
+		check(take.recording().size()==records.size()+1 and take.effects.pulses.size()>pulses.size(),
+			"neighbouring solid hit adds exactly one record and a particle emitter")
+	take.replay(records)
+	take.seek_frame(96.0)
+	var hits = []
+	# Sample the first visible face of the material added by the slice
+	# (not its outward surface), including the frame's elastic transform.
+	for cell in shell.cells:
+		if cell.detach >= 0:
+			continue
+		var node = cell.node
+		for surf in node.mesh.get_surface_count():
+			if node.mesh.surface_get_material(surf) != shell.core:
+				continue
+			var a = node.mesh.surface_get_arrays(surf)
+			var v = a[Mesh.ARRAY_VERTEX]
+			for i in range(0,v.size(),3):
+				var center = node.to_global((v[i]+v[i+1]+v[i+2])/3.)
+				var towards = camera.global_position.direction_to(center)
+				var target = bodies.ray_mesh(node,camera.global_position,towards)
+				if target.is_empty() or node.to_global(target.local).distance_to(center)>.0005:
+					continue
+				var address = shell.pick_uv(camera.global_position,towards)
+				if address!=null and address.is_equal_approx(shell.local_to_uv(target.local+cell.origin)):
+					hits.append(camera.unproject_position(center))
+					break
+			if not hits.is_empty():
+				break
+		if not hits.is_empty():
+			break
+	check(not hits.is_empty(),"exposed cut material maps back to the original panel coordinates")
+	if not hits.is_empty():
+		bench.press(camera,hits[0])
+		check(take.recording().size()==records.size()+1,"visible cut edge accepted by record replay")
+		take.replay(records)
+		take.seek_frame(96.0)
+	bench.transform = Transform3D(Basis.from_euler(Vector3(.23,.41,-.09)).scaled(Vector3(.8,1.3,1.15)),Vector3(-2,1.3,.7))
+	p = bench.to_global(p)
+	d = (bench.global_basis*d).normalized()
+	check(shell.pick_uv(p,d)==null,"rotated, translated and nonuniformly scaled opening still misses")
+	take.seek_frame(0.0)
+	var full = shell.pick_uv(p,d)
+	check(full!=null and full.distance_to(Vector2(.68,.55))<.002,"rewind uses intact transformed shell, not cached pieces")
+	var floor_bounds = bench.get_node("Surface").mesh.get_aabb()
+	check(absf(floor_bounds.position.z+3.0)<.00001 and absf(floor_bounds.end.z-3.0)<.00001,
+		"all workshop grid lines stay on the slab")
+	bench.free()
+	camera.free()
+
+
 func launch_case():
 	# Keep the real Forge hull document on the baked mesh. Freeze procedural
 	# accessories as individual MeshInstance3Ds rather than re-running _init.
@@ -314,6 +405,7 @@ func run():
 	gait_case(true)
 	gait_case(false)
 	workshop_case()
+	live_workshop_pick()
 	inspect_parity()
 	launch_case()
 	if "--environments" in OS.get_cmdline_user_args():

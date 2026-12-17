@@ -240,6 +240,63 @@ func sample(frame, events):
 		cell.node.position = p
 		cell.node.rotation = rot
 
+## Project a world-space ray onto the actual visible panel at this frame.
+## Records stay in the original XY of the panel so moving/scaled instances,
+## dents and new cut edges do not change the replay format. Loose fragments
+## occlude the remaining skin, but aren't valid targets for a new bond break.
+func pick_uv(origin: Vector3, direction: Vector3) -> Variant:
+	if not origin.is_finite() or not direction.is_finite() or direction.is_zero_approx():
+		return null
+	var axis = direction.normalized()
+	if original.is_visible_in_tree():
+		var hit = ray_mesh(original, origin, axis)
+		return local_to_uv(hit.local) if not hit.is_empty() else null
+	if not container.is_visible_in_tree():
+		return null
+	var best = {}
+	for cell in cells:
+		var candidate = ray_mesh(cell.node, origin, axis)
+		if candidate.is_empty() or (not best.is_empty() and candidate.distance >= best.distance):
+			continue
+		best = candidate
+		best["detached"] = cell.detach >= 0
+		# The mesh was centred on cell.origin. Dents alter Z only; the
+		# retained surface and cut edges still share the authored XY.
+		best["panel_local"] = candidate.local + cell.origin
+	if best.is_empty() or best.detached:
+		return null
+	return local_to_uv(best.panel_local)
+
+
+func local_to_uv(point_: Vector3) -> Vector2:
+	return Section.xy((point_ - box.position) / box.size).clamp(Vector2.ZERO, Vector2.ONE)
+
+
+static func ray_mesh(node: MeshInstance3D, origin: Vector3, direction: Vector3) -> Dictionary:
+	if not node.is_visible_in_tree() or not node.mesh:
+		return {}
+	var to_world = node.global_transform
+	if absf(to_world.basis.determinant()) < 1e-12:
+		return {}
+	var inverse = to_world.affine_inverse()
+	var start = inverse * origin
+	var axis = (inverse.basis * direction).normalized()
+	var bounds = node.mesh.get_aabb().grow(EPS)
+	if not bounds.has_point(start) and bounds.intersects_ray(start, axis) == null:
+		return {}
+	var faces = node.mesh.get_faces()
+	var result = {}
+	var nearest = INF
+	for i in range(0, faces.size(), 3):
+		var hit = Geometry3D.ray_intersects_triangle(start, axis, faces[i], faces[i+1], faces[i+2])
+		if hit == null:
+			continue
+		var distance = origin.distance_squared_to(to_world * hit)
+		if distance < nearest:
+			nearest = distance
+			result = {"local":hit,"distance":distance}
+	return result
+
 
 func detached_count():
 	return cells.filter(func(cell):return cell.detach>=0).size() if container.visible else 0

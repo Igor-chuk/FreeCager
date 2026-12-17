@@ -77,10 +77,16 @@ func generate(_fast):
 	take.playing = false
 	take.prepare_contacts()
 	var floor_mesh = G.new()
-	floor_mesh.box(Vector3(0,-.045,0),Vector3(10,.2,6),Color("363e42"))
-	for k in range(-10,11):
-		floor_mesh.box(Vector3(k*.42,.056,0),Vector3(.007,.005,6),Color("788388"))
-		floor_mesh.box(Vector3(0,.056,k*.42),Vector3(10,.005,.007),Color("788388"))
+	var deck_size = Vector3(10,.2,6)
+	var inset = .042
+	var spacing = .42
+	floor_mesh.box(Vector3(0,-.045,0),deck_size,Color("363e42"))
+	var divisions_x = floori((deck_size.x*.5 - inset)/spacing)
+	var divisions_z = floori((deck_size.z*.5 - inset)/spacing)
+	for k in range(-divisions_x, divisions_x+1):
+		floor_mesh.box(Vector3(k*spacing,.056,0),Vector3(.007,.005,deck_size.z-2*inset),Color("788388"))
+	for k in range(-divisions_z, divisions_z+1):
+		floor_mesh.box(Vector3(0,.056,k*spacing),Vector3(deck_size.x-2*inset,.005,.007),Color("788388"))
 	for x in [-1.12,2.21]:
 		floor_mesh.box(Vector3(x,.24,0),Vector3(.15,.42,.27),Color("252427"))
 		for j in 3:
@@ -109,10 +115,9 @@ func press(camera,pixel):
 	if not take:
 		return
 	var shell = take.effects.bodies
-	var point = shell.cutter.ray(camera.project_ray_origin(pixel),camera.project_ray_normal(pixel))
-	if point==null:
+	var uv = shell.pick_uv(camera.project_ray_origin(pixel),camera.project_ray_normal(pixel))
+	if uv == null:
 		return
-	var uv = shell.cutter.xy((point-shell.box.position)/shell.box.size)
 	if take.contact(uv,2):
 		var hit = {"u":uv.x,"v":uv.y,"frame":take.frame,"force":2}
 		print("CONTACT ",hit," detached=",take.effects.bodies.detached_count())
