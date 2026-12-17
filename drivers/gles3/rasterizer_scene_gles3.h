@@ -107,6 +107,7 @@ struct RenderDataGLES3 {
 	Projection cam_projection;
 	bool cam_orthogonal = false;
 	uint32_t camera_visible_layers = 0xFFFFFFFF;
+	Vector4 camera_clip_plane; // View space; all zeros means disabled.
 
 	// For billboards to cast correct shadows.
 	Transform3D main_cam_transform;

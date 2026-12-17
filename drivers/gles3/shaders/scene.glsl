@@ -40,6 +40,7 @@ RENDER_MATERIAL = false
 SECOND_REFLECTION_PROBE = false
 LIGHTMAP_BICUBIC_FILTER = false
 RENDER_MOTION_VECTORS = false
+USE_CAMERA_CLIP_PLANE = false
 
 
 #[vertex]
@@ -516,6 +517,10 @@ uniform mediump vec2 uv_offset;
 /* Varyings */
 
 out highp vec3 vertex_interp;
+
+#if defined(USE_CAMERA_CLIP_PLANE) && defined(USE_GLES_OVER_GL)
+uniform highp vec4 camera_clip_plane;
+#endif
 #ifdef NORMAL_USED
 out vec3 normal_interp;
 #endif
@@ -756,6 +761,14 @@ void vertex_shader(vec4 vertex_angle_attrib_input,
 #endif
 
 	vertex_interp = vertex;
+#if defined(USE_CAMERA_CLIP_PLANE) && defined(USE_GLES_OVER_GL)
+#if defined(OVERRIDE_POSITION)
+	// Screen-space shaders explicitly bypass the world-space camera projection.
+	gl_ClipDistance[0] = 1.0;
+#else
+	gl_ClipDistance[0] = dot(vec4(vertex, 1.0), camera_clip_plane);
+#endif
+#endif
 
 	// Normalize TBN vectors before interpolation, per MikkTSpace.
 	// See: http://www.mikktspace.com/

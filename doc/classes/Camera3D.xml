@@ -207,6 +207,10 @@
 		<member name="projection" type="int" setter="set_projection" getter="get_projection" enum="Camera3D.ProjectionType" default="0">
 			The camera's projection mode. In [constant PROJECTION_PERSPECTIVE] mode, objects' Z distance from the camera's local space scales their perceived size.
 		</member>
+		<member name="render_clip_plane" type="Plane" setter="set_render_clip_plane" getter="get_render_clip_plane" default="Plane(0, 0, 0, 0)">
+			An optional world-space plane that clips rendered 3D geometry in this camera. Fragments on the negative side of the plane are not written to color or depth. A zero normal disables clipping. For example, [code]Plane(Vector3.UP, 0.0)[/code] keeps geometry above world Y = 0, which is useful in a mirrored camera for planar water reflections.
+			[b]Note:[/b] Currently supported in the Compatibility renderer with desktop OpenGL for non-XR cameras. It has no effect on OpenGL ES-based Compatibility implementations. It does not change this camera's projection, visibility layers, picking, shadow maps, sky or 2D layers. Spatial shader materials that directly override [code]POSITION[/code] bypass this world-space clipping operation.
+		</member>
 		<member name="size" type="float" setter="set_size" getter="get_size" default="1.0">
 			The camera's size in meters measured as the diameter of the width or height, depending on [member keep_aspect]. Only applicable in orthogonal and frustum modes.
 		</member>

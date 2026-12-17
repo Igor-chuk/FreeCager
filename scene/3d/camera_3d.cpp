@@ -660,6 +660,8 @@ void Camera3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_v_offset"), &Camera3D::get_v_offset);
 	ClassDB::bind_method(D_METHOD("set_cull_mask", "mask"), &Camera3D::set_cull_mask);
 	ClassDB::bind_method(D_METHOD("get_cull_mask"), &Camera3D::get_cull_mask);
+	ClassDB::bind_method(D_METHOD("set_render_clip_plane", "plane"), &Camera3D::set_render_clip_plane);
+	ClassDB::bind_method(D_METHOD("get_render_clip_plane"), &Camera3D::get_render_clip_plane);
 	ClassDB::bind_method(D_METHOD("set_environment", "env"), &Camera3D::set_environment);
 	ClassDB::bind_method(D_METHOD("get_environment"), &Camera3D::get_environment);
 	ClassDB::bind_method(D_METHOD("set_attributes", "env"), &Camera3D::set_attributes);
@@ -684,6 +686,7 @@ void Camera3D::_bind_methods() {
 
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "keep_aspect", PROPERTY_HINT_ENUM, "Keep Width,Keep Height"), "set_keep_aspect_mode", "get_keep_aspect_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "cull_mask", PROPERTY_HINT_LAYERS_3D_RENDER), "set_cull_mask", "get_cull_mask");
+	ADD_PROPERTY(PropertyInfo(Variant::PLANE, "render_clip_plane"), "set_render_clip_plane", "get_render_clip_plane");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "environment", PROPERTY_HINT_RESOURCE_TYPE, Environment::get_class_static()), "set_environment", "get_environment");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "attributes", PROPERTY_HINT_RESOURCE_TYPE, "CameraAttributesPractical,CameraAttributesPhysical"), "set_attributes", "get_attributes");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "compositor", PROPERTY_HINT_RESOURCE_TYPE, Compositor::get_class_static()), "set_compositor", "get_compositor");
@@ -759,6 +762,21 @@ void Camera3D::set_frustum_offset(Vector2 p_offset) {
 void Camera3D::set_far(real_t p_far) {
 	_far = p_far;
 	_update_camera_mode();
+}
+
+void Camera3D::set_render_clip_plane(const Plane &p_plane) {
+	ERR_MAIN_THREAD_GUARD;
+	ERR_FAIL_COND_MSG(!p_plane.is_finite(), "The render clip plane must be finite.");
+	if (render_clip_plane == p_plane) {
+		return;
+	}
+	render_clip_plane = p_plane;
+	RS::get_singleton()->camera_set_render_clip_plane(camera, p_plane);
+}
+
+Plane Camera3D::get_render_clip_plane() const {
+	ERR_READ_THREAD_GUARD_V(Plane());
+	return render_clip_plane;
 }
 
 void Camera3D::set_cull_mask(uint32_t p_layers) {

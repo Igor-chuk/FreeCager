@@ -122,6 +122,15 @@ void RendererSceneCull::camera_set_transform(RID p_camera, const Transform3D &p_
 	camera->transform = p_transform.orthonormalized();
 }
 
+void RendererSceneCull::camera_set_render_clip_plane(RID p_camera, const Plane &p_plane) {
+	Camera *camera = camera_owner.get_or_null(p_camera);
+	ERR_FAIL_NULL(camera);
+	ERR_FAIL_COND_MSG(!p_plane.is_finite(), "The render clip plane must be finite.");
+	const Plane plane = p_plane.normal.is_zero_approx() ? Plane() : p_plane.normalized();
+	ERR_FAIL_COND_MSG(!plane.is_finite(), "The normalized render clip plane must be finite.");
+	camera->render_clip_plane = plane;
+}
+
 void RendererSceneCull::camera_set_cull_mask(RID p_camera, uint32_t p_layers) {
 	Camera *camera = camera_owner.get_or_null(p_camera);
 	ERR_FAIL_NULL(camera);
@@ -2733,6 +2742,7 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 		}
 
 		camera_data.set_camera(transform, projection, is_orthogonal, vaspect, jitter, taa_frame_count, camera->visible_layers);
+		camera_data.render_clip_plane = camera->render_clip_plane;
 #ifndef XR_DISABLED
 	} else {
 		XRServer *xr_server = XRServer::get_singleton();
