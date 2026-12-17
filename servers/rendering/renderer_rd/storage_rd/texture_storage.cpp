@@ -1888,7 +1888,9 @@ Ref<Image> TextureStorage::texture_2d_get(RID p_texture) const {
 		return tex->image_cache_2d;
 	}
 #endif
-	Vector<uint8_t> data = RD::get_singleton()->texture_get_data(tex->rd_texture, 0);
+	// Viewport screenshots and Movie Maker still read only the base level.
+	const RID read_texture = tex->render_target && tex->render_target->color_mip_chain.is_valid() ? tex->render_target->color : tex->rd_texture;
+	Vector<uint8_t> data = RD::get_singleton()->texture_get_data(read_texture, 0);
 	ERR_FAIL_COND_V(data.is_empty(), Ref<Image>());
 	Ref<Image> image;
 
@@ -1940,7 +1942,9 @@ Ref<Image> TextureStorage::texture_2d_layer_get(RID p_texture, int p_layer) cons
 	Texture *tex = texture_owner.get_or_null(p_texture);
 	ERR_FAIL_NULL_V(tex, Ref<Image>());
 
-	Vector<uint8_t> data = RD::get_singleton()->texture_get_data(tex->rd_texture, p_layer);
+	// Viewport screenshots and Movie Maker still read only the base level.
+	const RID read_texture = tex->render_target && tex->render_target->color_mip_chain.is_valid() ? tex->render_target->color : tex->rd_texture;
+	Vector<uint8_t> data = RD::get_singleton()->texture_get_data(read_texture, p_layer);
 	ERR_FAIL_COND_V(data.is_empty(), Ref<Image>());
 	Ref<Image> image = Image::create_from_data(tex->width, tex->height, tex->mipmaps > 1, tex->validated_format, data);
 	if (image->is_empty()) {
@@ -4234,7 +4238,11 @@ void TextureStorage::_clear_render_target(RenderTarget *rt) {
 		rt->framebuffer_uniform_set = RID(); //chain deleted
 	}
 
-	if (rt->color.is_valid()) {
+	if (rt->color_mip_chain.is_valid()) {
+		RD::get_singleton()->free_rid(rt->color_mip_chain);
+		rt->color_mip_chain = RID();
+		rt->color_mip_slices.clear(); // The owning image freed the views.
+	} else if (rt->color.is_valid()) {
 		RD::get_singleton()->free_rid(rt->color);
 	}
 	rt->color_slices.clear(); // these are automatically freed.
@@ -4313,7 +4321,34 @@ void TextureStorage::_update_render_target(RenderTarget *rt) {
 	}
 
 	// TODO see if we can lazy create this once we actually use it as we may not need to create this if we have an overridden color buffer...
-	rt->color = RD::get_singleton()->texture_create(rd_color_attachment_format, rd_view);
+	if (rt->color_mipmaps && !rt->use_hdr && rt->view_count == 1) {
+		const uint32_t levels = Image::get_image_required_mipmaps(rt->size.width, rt->size.height, Image::FORMAT_RGBA8) + 1;
+		if (levels > 1) {
+			RD *rd = RD::get_singleton();
+			RD::TextureFormat chain_format = rd_color_attachment_format;
+			chain_format.mipmaps = levels;
+			RID owner = rd->texture_create(chain_format, rd_view);
+			if (owner.is_valid()) {
+				for (uint32_t mip = 0; mip < levels; mip++) {
+					RID slice = rd->texture_create_shared_from_slice(RD::TextureView(), owner, 0, mip);
+					if (slice.is_null()) {
+						break;
+					}
+					rt->color_mip_slices.push_back(slice);
+				}
+				if (uint32_t(rt->color_mip_slices.size()) == levels) {
+					rt->color_mip_chain = owner;
+					rt->color = rt->color_mip_slices[0];
+				} else {
+					rd->free_rid(owner);
+					rt->color_mip_slices.clear();
+				}
+			}
+		}
+	}
+	if (rt->color.is_null()) {
+		rt->color = RD::get_singleton()->texture_create(rd_color_attachment_format, rd_view);
+	}
 	ERR_FAIL_COND(rt->color.is_null());
 
 	if (rt->msaa != RSE::VIEWPORT_MSAA_DISABLED) {
@@ -4357,10 +4392,11 @@ void TextureStorage::_update_render_target(RenderTarget *rt) {
 		if (!rt->is_transparent) {
 			view.swizzle_a = RD::TEXTURE_SWIZZLE_ONE;
 		}
-		tex->rd_texture = RD::get_singleton()->texture_create_shared(view, rt->color);
+		const RID sampling_image = rt->color_mip_chain.is_valid() ? rt->color_mip_chain : rt->color;
+		tex->rd_texture = RD::get_singleton()->texture_create_shared(view, sampling_image);
 		if (rt->color_format_srgb != RD::DATA_FORMAT_MAX) {
 			view.format_override = rt->color_format_srgb;
-			tex->rd_texture_srgb = RD::get_singleton()->texture_create_shared(view, rt->color);
+			tex->rd_texture_srgb = RD::get_singleton()->texture_create_shared(view, sampling_image);
 		}
 		tex->rd_view = view;
 		tex->width = rt->size.width;
@@ -4685,6 +4721,42 @@ bool TextureStorage::render_target_is_using_hdr(RID p_render_target) const {
 	ERR_FAIL_NULL_V(rt, false);
 
 	return rt->use_hdr;
+}
+
+bool TextureStorage::render_target_set_color_mipmaps(RID p_render_target, bool p_enabled) {
+	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
+	ERR_FAIL_NULL_V(rt, false);
+	if (rt->color_mipmaps == p_enabled) {
+		return false;
+	}
+	rt->color_mipmaps = p_enabled;
+	if (rt->use_hdr || rt->view_count != 1 || rt->overridden.color.is_valid() || rt->overridden.depth.is_valid() || rt->color.is_null()) {
+		return false;
+	}
+	_update_render_target(rt);
+	return true;
+}
+
+void TextureStorage::render_target_generate_color_mipmaps(RID p_render_target) {
+	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
+	ERR_FAIL_NULL(rt);
+	if (rt->color_mip_slices.size() < 2 || rt->overridden.color.is_valid() || rt->overridden.depth.is_valid()) {
+		return;
+	}
+	CopyEffects *effects = CopyEffects::get_singleton();
+	ERR_FAIL_NULL(effects);
+	RD *rd = RD::get_singleton();
+	rd->draw_command_begin_label("Viewport Color Mipmaps");
+	Size2i mip_size = rt->size;
+	for (int mip = 1; mip < rt->color_mip_slices.size(); mip++) {
+		mip_size = (mip_size / 2).maxi(1);
+		// Bilinear reduction of the previous level. Use a single-mip
+		// attachment on both RD backends; do not sample the full chain
+		// while writing a part of that same chain.
+		const RID fb = FramebufferCacheRD::get_singleton()->get_cache(rt->color_mip_slices[mip]);
+		effects->copy_to_fb_rect(rt->color_mip_slices[mip - 1], fb, Rect2i(Point2i(), mip_size));
+	}
+	rd->draw_command_end_label();
 }
 
 void TextureStorage::render_target_set_use_debanding(RID p_render_target, bool p_use_debanding) {

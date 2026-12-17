@@ -82,8 +82,8 @@ func set_dimensions(value: Vector2i) -> void:
 
 func _probe() -> void:
 	source = SubViewport.new()
-	if not source.has_method("set_render_target_color_mipmaps") or RenderingServer.get_current_rendering_method() != "gl_compatibility":
-		push_error("Run with a native FreeCager build containing the option, in a real Compatibility window.")
+	if not source.has_method("set_render_target_color_mipmaps") or RenderingServer.get_current_rendering_method() not in ["gl_compatibility", "forward_plus", "mobile"]:
+		push_error("Run with a native FreeCager build containing the option, in a real Compatibility, Forward+ or Mobile window.")
 		source.free()
 		quit(2)
 		return
