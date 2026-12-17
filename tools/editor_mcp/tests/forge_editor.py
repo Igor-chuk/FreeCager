@@ -153,6 +153,20 @@ async def studio_regressions(invoke, project):
     await open_scene("Walker")
     copy = await invoke("forge_inspect", model="Source", take="WalkerClone", at_frame=11)
     assert copy["motion"]["joints"] == readback["motion"]["joints"]
+    assert all("pole" in g for g in copy["motion"]["recipe"]["ik"])
+    recipe = dict(copy["motion"]["recipe"], keys=[], active="Idle", frames=96,
+                  retarget={"take":"Walker","name":"Transferred"})
+    args = dict(**copy["guard"],take="Adapted",recipe=recipe)
+    await invoke("forge_take", **args)
+    await invoke("forge_take", **args, dry_run=False, confirm=True)
+    baked = await invoke("forge_inspect", model="Source", take="Adapted", at_frame=22)
+    saved = baked["motion"]["recipe"]
+    assert saved["active"] == "Transferred" and "retarget" not in saved
+    assert len(saved["keys"])==len(copy["motion"]["recipe"]["keys"])
+    for a,b in zip(baked["motion"]["joints"],copy["motion"]["joints"],strict=True):
+        assert a["bone"]==b["bone"] and max(abs(x-y) for x,y in zip(a["position"],b["position"])) < 2e-5
+    await invoke("history",action="undo")
+    print("PASS real Walker → Adapted: twice the frame count, same pose, IK and Undo",flush=True)
     await open_scene("Kiln")
     readback = await invoke("forge_inspect", model="Source", take="Kiln", at_frame=85)
     response = readback["motion"]["response"]

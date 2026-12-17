@@ -66,6 +66,32 @@ static func inspect_take(scene,source,doc,name,frame):
 	return K.fail("No such take for this source.")
 
 
+## Only local, owned Forge takes. Never follow node paths from a recipe.
+static func source_options(scene):
+	var choices = []
+	for n in scene.get_children():
+		if n.owner==scene and n is Node3D and n.get_script()==Builder.Playback and n.has_meta(Builder.META) and K.identifier(str(n.name)):
+			choices.append(str(n.name))
+	return choices
+
+
+static func transfer(scene,request,recipe):
+	if not Builder.only(request,["take","clip","name","remap"]) or not K.identifier(request.get("take")) or not request.take in source_options(scene):
+		return K.fail("Select an authored Forge take in this scene.")
+	var item = scene.get_node(NodePath(request.take))
+	var model = D.read(scene,item.get_meta("_forge_source",""))
+	if model.has("error") or not D.consistent(model.node,model.doc):
+		return K.fail("The source model needs a clean Forge mesh.")
+	var raw = item.get_meta(Builder.META)
+	if not raw is Dictionary:
+		return K.fail("No authored source recipe.")
+	var src = raw.duplicate(true)
+	var error = Builder.normalize(src,Builder.split(model.doc))
+	if error:
+		return K.fail("Source clip: "+error)
+	return preload("clip_transfer.gd").bake(src,recipe,request.get("clip",src.active),request.get("name"),request.get("remap",{}))
+
+
 func prepare(scene, a):
 	if EditorInterface.is_playing_scene():
 		return K.fail("Stop play first.")
@@ -86,10 +112,21 @@ func prepare(scene, a):
 	if not a.get("recipe") is Dictionary:
 		return K.fail("Provide a Motion recipe.")
 	var recipe = a.recipe.duplicate(true)
+	var import_clip = recipe.has("retarget")
+	var request = recipe.get("retarget")
+	recipe.erase("retarget")
 	var meshes = Builder.split(current.doc)
 	var error = Builder.normalize(recipe,meshes)
 	if error:
 		return K.fail(error)
+	if import_clip:
+		var copied = transfer(scene,request,recipe)
+		if copied.has("error"):
+			return copied
+		recipe.merge(copied,true)
+		error = Builder.normalize(recipe,meshes)
+		if error:
+			return K.fail(error)
 	var dry = a.get("dry_run",true)
 	var result = {"model":a.model,"part":current.doc.parts.keys()[0],"take":take_name,
 		"dry_run":dry,"bones":recipe.bones.size(),"keys":recipe.keys.size(),"bindings":meshes.size(),

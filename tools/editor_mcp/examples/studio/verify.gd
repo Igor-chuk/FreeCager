@@ -485,7 +485,63 @@ func volume_case():
 	kiln.free()
 
 
+func rig_case():
+	var transfer = preload("res://addons/cage_forge/clip_transfer.gd")
+	var r = {"bones":[{"name":"Base","pivot":[0,0,0]},{"name":"Arm","parent":"Base","pivot":[0,1,0]},
+		{"name":"Wrist","parent":"Arm","pivot":[0,2,0]}],
+		"ik":[{"tip":"Wrist","target":[0,1,0],"pole":[1,.5,0]}],
+		"keys":[{"bone":"Wrist","channel":"target","xyz":[0,1,0],"frame":0},
+			{"bone":"Wrist","channel":"target","xyz":[0,1.3,0],"frame":24},
+			{"bone":"Base","channel":"translate","xyz":[0,.1,0],"frame":24}]}
+	check(Builder.normalize(r,{}).is_empty(),"straight robotic arm recipe with bend guide")
+	for side in [1,-1]:
+		r.ik[0].pole[0] = side
+		var robot = Builder.build({},r)
+		var rig = robot.get_node("Rig")
+		Builder.Motion.pose(robot,r,0.)
+		var elbow = Builder.Motion.model_pose(rig,1).origin
+		var wrist = Builder.Motion.model_pose(rig,2).origin
+		check(elbow.x*side>.8 and absf(elbow.y-.55)<.0001 and wrist.distance_to(Vector3.UP)<.0001,
+			"straight two-link chain follows mirrored pole "+str(side))
+		root.add_child(robot)
+		Builder.Motion.pose(robot,r,36.)
+		Builder.Motion.pose(robot,r,0.)
+		check(elbow.distance_to(rig.get_bone_global_pose(1).origin)<.00001,"bend is seek-stable and matches live skeleton")
+		robot.free()
+	var bad = r.duplicate(true)
+	bad.ik[0].links = 1
+	check(not Builder.normalize(bad,{}).is_empty(),"one-link pole refused")
+	var dst = {"frames":96,"bones":[{"name":"Root","pivot":[1,0,0]},
+		{"name":"Elbow","parent":"Root","pivot":[1,2,0]},{"name":"Hand","parent":"Elbow","pivot":[1,4,0]}],
+		"ik":[{"tip":"Hand","target":[1,2,0],"pole":[3,.5,0]}]}
+	var pairs = {"Base":"Root","Arm":"Elbow","Wrist":"Hand"}
+	check(Builder.normalize(dst,{}).is_empty(),"renamed, translated double-length robot")
+	var wrong = transfer.bake(r,dst,"Main","Carry",{"Base":"Hand","Arm":"Elbow","Wrist":"Root"})
+	check(wrong.has("error") and not dst.keys,"invalid remapping leaves destination untouched")
+	var short_take = dst.duplicate(true)
+	short_take.frames = 1
+	short_take.keys = []
+	var crowded = r.duplicate(true)
+	crowded.keys[1].frame = 1
+	check(transfer.bake(crowded,short_take,"Main","Carry",pairs).has("error"),"frame quantization collision rejected")
+	var copy = transfer.bake(r,dst,"Main","Carry",pairs)
+	if copy.has("error"):
+		check(false,copy.hint)
+		return
+	dst.merge(copy,true)
+	check(Builder.normalize(dst,{}).is_empty() and dst.keys[1].frame==48 and dst.keys[1].bone=="Hand"
+		and K.vec(dst.keys[1].xyz).distance_to(Vector3(1,2.6,0))<.00001
+		and absf(dst.keys[2].xyz[1]-.2)<.00001 and dst.ik[0].pole[0]==3,
+		"retarget rescales time, goal, stride and preserves destination pole")
+	var take = Builder.build({},dst)
+	Builder.Motion.pose(take,dst,48.)
+	check(Builder.Motion.model_pose(take.get_node("Rig"),2).origin.distance_to(Vector3(1,2.6,0))<.0001,
+		"transferred robot reaches the new world-space goal")
+	take.free()
+
+
 func run():
+	rig_case()
 	gait_case(true)
 	gait_case(false)
 	workshop_case()

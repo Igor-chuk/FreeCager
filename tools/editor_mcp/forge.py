@@ -220,6 +220,7 @@ class Reach(MotionData):
     weight: float = Field(1, ge=0, le=1)
     iterations: int = Field(10, ge=1, le=32)
     links: int = Field(2, ge=1, le=16)
+    pole: XYZ | None = Field(None, description="Optional model-space knee/elbow guide for a two-link chain. Orient the bend without changing the end target.")
 
 
 class MotionKey(MotionData):
@@ -280,7 +281,15 @@ class FlowLayer(MotionData):
     opacity: float | None = Field(None, ge=0, le=1)
 
 
+class ClipTransfer(MotionData):
+    take: Name = Field(description="Sibling Forge take in this scene. Copies authored keys only, never scene scripts.")
+    clip: Name | None = Field(None, description="Defaults to the source take's active clip.")
+    name: Name = Field(description="New unused clip name. Becomes active on the new take.")
+    remap: dict[Name, Name] = Field(default_factory=dict, max_length=256, description="Optional source→destination bone names. Preserve spine/limb parent relationships and IK link counts.")
+
+
 class Take(MotionData):
+    retarget: ClipTransfer | None = Field(None, description="Bake one time-normalized copy from a compatible Forge rig and retain the destination bindings.")
     panel: Panel | None = None
     flows: list[FlowLayer] = Field(default_factory=list, max_length=8)
     fps: int = Field(24, ge=1, le=120)

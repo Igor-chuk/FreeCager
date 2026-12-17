@@ -95,11 +95,13 @@ static func normalize(r, meshes):
 			return "Bind part " + id + " to a bone or use auto rig."
 	var tips = {}
 	for goal in r.ik:
-		if not only(goal, ["tip","target","weight","iterations","links"]) or not names.has(goal.get("tip")) or tips.has(goal.tip) or not names[goal.tip].get("parent","") or not K.vector(goal.get("target")):
+		if not only(goal, ["tip","target","weight","iterations","links","pole"]) or not names.has(goal.get("tip")) or tips.has(goal.tip) or not names[goal.tip].get("parent","") or not K.vector(goal.get("target")):
 			return "Use a unique child bone as IK tip and a model-space XYZ target."
 		goal.merge({"weight":1.0, "iterations":10, "links":2})
 		if not K.number(goal.weight,0,1) or not K.index(goal.iterations,33) or goal.iterations < 1 or not K.index(goal.links,17) or goal.links < 1:
 			return "IK: 1–32 iterations, 1–16 links and 0–1 weight."
+		if goal.has("pole") and (not K.vector(goal.pole) or goal.links!=2 or not names[names[goal.tip].parent].get("parent","")):
+			return "A model-space bend pole needs a two-link chain with two ancestors."
 		tips[goal.tip] = true
 	var seen = {}
 	var curves = {}

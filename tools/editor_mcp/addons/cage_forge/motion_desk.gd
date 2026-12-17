@@ -30,6 +30,9 @@ var playing = false
 var caption
 var name_field
 var clip_field
+var transfer_name
+var transfer_clip
+var transfer_map
 var bones = []
 var take_id
 var tracks
@@ -429,6 +432,11 @@ func rig_tab(v):
 	label_to(bar,"IK weight")
 	spin(bar,"Strength",1,0,1)
 	bar = row(v)
+	label_to(bar,"Iterations")
+	spin(bar,"Iterations",10,1,32,1)
+	menu(bar,"bend",["Free","Pole · 2 links"],120)
+	triple(v,"Pole","Bend guide  ·  model-space point")
+	bar = row(v)
 	btn(bar,"Set goal","Solve from FK toward the goal at each frame.",set_goal.bind(true),true)
 	btn(bar,"Remove IK","Use FK only. Delete target keys first.",set_goal.bind(false))
 
@@ -459,6 +467,41 @@ func mix_tab(v):
 	btn(bar,"Sway","Replace rotation track on active bone with a looping arc.",preset.bind("rotate"))
 	btn(bar,"Float","Replace translation track with a floating motion.",preset.bind("translate"))
 	btn(bar,"Breathe","Replace scale track with a subtle swell.",preset.bind("scale"))
+
+
+	label_to(v,"Transfer an authored clip  ·  same scene",Ink)
+	bar = row(v)
+	menu(bar,"source_take",T.source_options(root),118)
+	transfer_clip = text_box(bar,"Active clip","Source clip. Leave blank for the active one.")
+	transfer_name = text_box(v,"New clip name","Destination clip. Existing keys are preserved.")
+	transfer_map = text_box(v,"Hip=Pelvis, Knee=Elbow","Optional source=target pairs for renamed joints. Parent chains must match.")
+	btn(v,"Transfer clip","Adapt offsets, IK goals and timing. The new clip is editable and can be undone.",copy_motion,true)
+
+
+func text_box(parent,placeholder,tip):
+	var box = LineEdit.new()
+	box.placeholder_text = placeholder
+	box.tooltip_text = tip
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	parent.add_child(box)
+	return box
+
+
+func copy_motion():
+	var request = {"take":menus.source_take.text,"name":transfer_name.text.strip_edges(),"remap":{}}
+	if transfer_clip.text.strip_edges():
+		request.clip = transfer_clip.text.strip_edges()
+	for entry in transfer_map.text.split(",",false):
+		var pair = entry.split("=")
+		if pair.size()!=2 or request.remap.has(pair[0].strip_edges()):
+			notice("Use unique source=destination pairs, separated by commas.",true)
+			return
+		request.remap[pair[0].strip_edges()] = pair[1].strip_edges()
+	var copied = T.transfer(root,request,draft)
+	if copied.has("error"):
+		notice(copied.hint,true)
+		return
+	edit(copied)
 
 
 func use_clip(_i):
@@ -503,7 +546,11 @@ func bind_part():
 func set_goal(add):
 	var items = draft.ik.filter(func(x): return x.tip != menus.bone.text)
 	if add:
-		items.append({"tip":menus.bone.text,"target":read("Goal"),"weight":fields.Strength.value,"links":int(fields.Links.value)})
+		var goal = {"tip":menus.bone.text,"target":read("Goal"),"weight":fields.Strength.value,
+			"links":int(fields.Links.value),"iterations":int(fields.Iterations.value)}
+		if menus.bend.selected==1:
+			goal.pole = read("Pole")
+		items.append(goal)
 	edit({"ik":items})
 
 
@@ -612,11 +659,18 @@ func reflect():
 	put("Goal",spec.pivot)
 	fields.Links.value = 2
 	fields.Strength.value = 1
+	fields.Iterations.value = 10
+	menus.bend.select(0)
+	put("Pole",[spec.pivot[0]+1,spec.pivot[1],spec.pivot[2]])
 	for chain in draft.ik:
 		if chain.tip == spec.name:
 			put("Goal",chain.target)
 			fields.Links.value = chain.links
 			fields.Strength.value = chain.weight
+			fields.Iterations.value = chain.iterations
+			if chain.has("pole"):
+				put("Pole",chain.pole)
+				menus.bend.select(1)
 	if meshes.has(spec.name):
 		menus.part.select(meshes.keys().find(spec.name))
 	reflect_bind()

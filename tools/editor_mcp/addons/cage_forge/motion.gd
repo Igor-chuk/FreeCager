@@ -89,9 +89,54 @@ static func model_pose(rig, index):
 	return pose
 
 
+## Analytic two-link seed. Work in the upper joint's parent space so
+## a rotated, translated or uniformly scaled character bends identically.
+## Preserve the unconstrained FK pose for partial weights. CCD below
+## refines the result after joint limits and non-uniform authored scales.
+static func seed_bend(rig, tip, target, pole, specs, saved):
+	var middle = rig.get_bone_parent(tip)
+	var start = rig.get_bone_parent(middle)
+	if start < 0:
+		return
+	var parent = rig.get_bone_parent(start)
+	var inv = model_pose(rig,parent).affine_inverse() if parent >= 0 else Transform3D.IDENTITY
+	var base = rig.get_bone_pose_position(start)
+	var elbow = inv * model_pose(rig,middle).origin - base
+	var end = inv * model_pose(rig,tip).origin - base
+	var a = elbow.length()
+	var b = (end-elbow).length()
+	if minf(a,b) <= .00001:
+		return
+	var desired = inv * target - base
+	var distance = clampf(desired.length(),maxf(.00001,absf(a-b)),a+b)
+	var axis = desired.normalized() if desired.length_squared() > 1e-12 else end.normalized()
+	if axis.is_zero_approx():
+		axis = Vector3.DOWN
+	var side = (inv * pole - base).slide(axis)
+	if side.length_squared() < 1e-10:
+		side = elbow.slide(axis)
+	if side.length_squared() < 1e-10:
+		side = axis.cross(Vector3.UP if absf(axis.y)<.9 else Vector3.RIGHT)
+	var along = (a*a-b*b+distance*distance)/(2.0*distance)
+	var bend = axis*along+side.normalized()*sqrt(maxf(0,a*a-along*along))
+	saved[start] = rig.get_bone_pose_rotation(start)
+	saved[middle] = rig.get_bone_pose_rotation(middle)
+	var delta = Quaternion(elbow.normalized(),bend.normalized())
+	rig.set_bone_pose_rotation(start,(delta*saved[start]).normalized())
+	constrain(rig,start,specs[start])
+	var local_goal = model_pose(rig,start).affine_inverse() * target - rig.get_bone_pose_position(middle)
+	var line = rig.get_bone_pose(middle).basis * rig.get_bone_pose_position(tip)
+	if minf(line.length_squared(),local_goal.length_squared()) > 1e-12:
+		delta = Quaternion(line.normalized(),local_goal.normalized())
+		rig.set_bone_pose_rotation(middle,(delta*saved[middle]).normalized())
+		constrain(rig,middle,specs[middle])
+
+
 static func reach(rig, tip, target, settings, specs):
 	# CCD. Always restart from the frame's FK pose, including when seeking backward.
 	var saved = {}
+	if settings.has("pole"):
+		seed_bend(rig,tip,target,v(settings.pole),specs,saved)
 	for iteration in int(settings.iterations):
 		var joint = rig.get_bone_parent(tip)
 		for _link in int(settings.links):

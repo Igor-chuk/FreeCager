@@ -58,7 +58,8 @@ class Figure:
 			[[x,y,z,fat*1.27],[x+knee*.5,.774,z,fat*1.1],[x+knee,.49,z,fat*.77],
 			[x+knee*.54,.29,z,fat*.6],[x,.096,z,fat*(.45 if deer else .75)]],foot,.145)
 		ellipse(id+"Shoe",foot,"Night",[x+.025,.067,z],[.074 if deer else .139,.074,.05 if deer else .082])
-		r.ik.append({"tip":foot,"links":2,"iterations":28,"target":[x,.096,z]})
+		r.ik.append({"tip":foot,"links":2,"iterations":28,"target":[x,.096,z],
+			"pole":[x+(-1 if rear else 1),.47,z]})
 		for k in 9:
 			var theta = TAU*k/8+phase
 			var stride = -.158*cos(theta)
