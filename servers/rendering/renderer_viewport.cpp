@@ -1401,7 +1401,17 @@ void RendererViewport::viewport_set_msaa_2d(RID p_viewport, RSE::ViewportMSAA p_
 		return;
 	}
 	viewport->msaa_2d = p_msaa;
-	RSG::texture_storage->render_target_set_msaa(viewport->render_target, p_msaa);
+	RSE::ViewportMSAA effective_msaa = p_msaa;
+	if (RD::get_singleton() && p_msaa != RSE::VIEWPORT_MSAA_DISABLED) {
+		const uint32_t mask = RD::get_singleton()->get_device_capabilities().framebuffer_sample_counts;
+		while (effective_msaa > RSE::VIEWPORT_MSAA_DISABLED && (mask & (1u << effective_msaa)) == 0) {
+			effective_msaa = RSE::ViewportMSAA(int(effective_msaa) - 1);
+		}
+		if (effective_msaa != p_msaa) {
+			WARN_PRINT_ONCE(vformat("Unsupported 2D framebuffer sample count %d; using %d instead.", 1u << p_msaa, 1u << effective_msaa));
+		}
+	}
+	RSG::texture_storage->render_target_set_msaa(viewport->render_target, effective_msaa);
 }
 
 void RendererViewport::viewport_set_msaa_3d(RID p_viewport, RSE::ViewportMSAA p_msaa) {
