@@ -47,16 +47,37 @@ void fragment() {
 	SPECULAR = sqrt(f0 / .16);
 	RADIANCE = vec4(0.0);
 	if (planar_present && strength > 0.0) {
-		// Exact projection for a level surface, plus a bounded
-		// wave-normal approximation when this finite plane is displaced.
 		vec3 up = normalize((VIEW_MATRIX * MODEL_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
-		vec2 uv = SCREEN_UV + clamp((n - up).xy * .09, vec2(-.085), vec2(.085));
+		// A level plane projects to the unshifted mirrored feed. Wave
+		// normals change the reflection direction; reflecting it back
+		// through that level plane expresses it in the true camera axes.
+		// This is an angular lookup, not depth-aware ray tracing.
+		vec3 incoming = -normalize(VIEW);
+		vec3 shifted = reflect(reflect(incoming, n), up);
+		vec4 straight_clip = PROJECTION_MATRIX * vec4(incoming, 0.0);
+		vec4 shifted_clip = PROJECTION_MATRIX * vec4(shifted, 0.0);
+		vec2 displacement = (n - up).xy * .09; // Orthographic fallback.
+		float direction_valid = 1.0;
+		if (straight_clip.w > 0.001) {
+			direction_valid = smoothstep(0.01, 0.10, shifted_clip.w);
+			vec2 projected = shifted_clip.xy / max(shifted_clip.w, 0.001) - straight_clip.xy / straight_clip.w;
+			displacement = clamp(projected * .5, vec2(-.4), vec2(.4));
+		}
+		vec2 uv = SCREEN_UV + displacement;
 		if (flip_planar_y) {
 			uv.y = 1.0 - uv.y;
 		}
 		vec2 edge = min(uv, 1.0 - uv);
-		float valid = smoothstep(0.002, 0.045, min(edge.x, edge.y));
-		vec3 reflected = textureLod(planar, uv, surface_roughness * surface_roughness * 6.0).rgb;
+		float valid = direction_valid * smoothstep(0.002, 0.055, min(edge.x, edge.y));
+		vec2 resolution = vec2(textureSize(planar, 0));
+		// Project the rough lobe onto the sampled camera. The lower bound
+		// also covers pixel motion/zoom, rather than sharpening beyond
+		// the projected footprint. A feed with no mips clamps to LOD0.
+		float grazing = inversesqrt(max(cos_theta, .12));
+		float lobe = surface_roughness * surface_roughness * min(resolution.x, resolution.y) * .10 * grazing;
+		float pixel = length(fwidth(uv) * resolution);
+		float lod = log2(max(1.0, max(lobe, pixel)));
+		vec3 reflected = textureLod(planar, uv, lod).rgb;
 		RADIANCE = vec4(reflected, strength * valid);
 	}
 #ifdef CAGE_WATER_TRANSPARENT
