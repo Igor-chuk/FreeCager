@@ -4764,7 +4764,13 @@ void TextureStorage::render_target_generate_color_mipmaps(RID p_render_target) {
 		// Bilinear reduction of the previous level. Use a single-mip
 		// attachment on both RD backends; do not sample the full chain
 		// while writing a part of that same chain.
-		const RID fb = FramebufferCacheRD::get_singleton()->get_cache(rt->color_mip_slices[mip]);
+		// In a 2D MSAA target the image is tagged as a resolve destination
+		// for mip 0. Higher levels are still ordinary single-sample color
+		// attachments; explicitly describe the pass instead of inheriting
+		// the default resolve role from the parent texture.
+		RD::FramebufferPass pass;
+		pass.color_attachments.push_back(0);
+		const RID fb = FramebufferCacheRD::get_singleton()->get_cache_multipass({ rt->color_mip_slices[mip] }, { pass });
 		effects->copy_to_fb_rect(rt->color_mip_slices[mip - 1], fb, Rect2i(Point2i(), mip_size));
 	}
 	rd->draw_command_end_label();
