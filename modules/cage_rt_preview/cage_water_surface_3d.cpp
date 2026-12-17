@@ -1,10 +1,10 @@
 #include "cage_water_surface_3d.h"
 #include "core/object/class_db.h"
 #include "core/config/engine.h"
+#include "core/object/callable_mp.h"
 #include "scene/resources/shader.h"
 
-static constexpr char WATER_SHADER[] = R"water(shader_type spatial;
-render_mode cull_disabled;
+static constexpr char WATER_WAVES[] = R"water(
 uniform float wave_time=0.0;
 uniform float wave_amp=0.015;
 uniform float wave_len=3.6;
@@ -18,29 +18,215 @@ void vertex(){
  vec2 g=wave_amp*k*(cos(a)*vec2(.8192319,.5734623)+.5216*cos(b)*vec2(-.3713907,.9284767));
  NORMAL=normalize(vec3(-g.x,1.,-g.y));
 }
+)water";
+
+static constexpr char WATER_LEGACY[] = R"water(
 void fragment(){ALBEDO=mix(tint.rgb,vec3(.87,.94,.96),strength*.68);METALLIC=strength;ROUGHNESS=mix(.22,.035,strength);SPECULAR=.55;}
 )water";
+
+// The local specular lobe stays in the renderer's native BRDF. A supplied
+// reflected camera feed replaces only indirect radiance, not scene lights,
+// shadowing, exposure, or the framebuffer's depth/alpha.
+static constexpr char WATER_DIELECTRIC[] = R"water(
+uniform float surface_roughness : hint_range(0.02,1.0) = .14;
+uniform float ior : hint_range(1.0,2.0) = 1.333;
+uniform float water_opacity : hint_range(0.0,1.0) = 1.0;
+uniform sampler2D planar : source_color, filter_linear_mipmap, repeat_disable;
+uniform bool planar_present = false;
+uniform bool flip_planar_y = true;
+
+void fragment() {
+	vec3 n = normalize(NORMAL);
+	float cos_theta = clamp(abs(dot(n, normalize(VIEW))), 0.0, 1.0);
+	float f0 = (ior - 1.0) / (ior + 1.0);
+	f0 *= f0;
+	// Godot's dielectric parameter uses F0 = .16 * SPECULAR².
+	ALBEDO = tint.rgb;
+	METALLIC = 0.0;
+	ROUGHNESS = surface_roughness;
+	SPECULAR = sqrt(f0 / .16);
+	RADIANCE = vec4(0.0);
+	if (planar_present && strength > 0.0) {
+		// Exact projection for a level surface, plus a bounded
+		// wave-normal approximation when this finite plane is displaced.
+		vec3 up = normalize((VIEW_MATRIX * MODEL_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+		vec2 uv = SCREEN_UV + clamp((n - up).xy * .09, vec2(-.085), vec2(.085));
+		if (flip_planar_y) {
+			uv.y = 1.0 - uv.y;
+		}
+		vec2 edge = min(uv, 1.0 - uv);
+		float valid = smoothstep(0.002, 0.045, min(edge.x, edge.y));
+		vec3 reflected = textureLod(planar, uv, surface_roughness * surface_roughness * 6.0).rgb;
+		RADIANCE = vec4(reflected, strength * valid);
+	}
+#ifdef CAGE_WATER_TRANSPARENT
+	// Coverage depends on the view-angle Fresnel. This is native
+	// straight-alpha composition; it does not pretend to trace refraction.
+	float fresnel = f0 + (1.0 - f0) * pow(1.0 - cos_theta, 5.0);
+	ALPHA = mix(water_opacity, 1.0, fresnel);
+#endif
+}
+)water";
+
 void CageWaterSurface3D::_bind_methods(){
 #define W_BIND(prop,vt,hint,hstr) ClassDB::bind_method(D_METHOD("set_" #prop,"value"),&CageWaterSurface3D::set_##prop);ClassDB::bind_method(D_METHOD("get_" #prop),&CageWaterSurface3D::get_##prop);ADD_PROPERTY(PropertyInfo(vt,#prop,hint,hstr),"set_" #prop,"get_" #prop)
  W_BIND(wave_preset,Variant::INT,PROPERTY_HINT_ENUM,"Calm cove,Harbor ripple,Choppy water,Custom");W_BIND(surface_size,Variant::VECTOR2,PROPERTY_HINT_NONE,""); W_BIND(water_color,Variant::COLOR,PROPERTY_HINT_NONE,"");
  W_BIND(reflection_strength,Variant::FLOAT,PROPERTY_HINT_RANGE,"0,1,0.01");
  W_BIND(wave_amplitude,Variant::FLOAT,PROPERTY_HINT_RANGE,"0,1,0.005,suffix:m");W_BIND(wave_length,Variant::FLOAT,PROPERTY_HINT_RANGE,"0.4,32,0.05,suffix:m");
  W_BIND(wave_speed,Variant::FLOAT,PROPERTY_HINT_RANGE,"0,5,0.05");W_BIND(animate,Variant::BOOL,PROPERTY_HINT_NONE,"");
+	W_BIND(surface_mesh, Variant::OBJECT, PROPERTY_HINT_RESOURCE_TYPE, "PlaneMesh");
+	W_BIND(optics, Variant::INT, PROPERTY_HINT_ENUM, "Legacy,Dielectric");
+	W_BIND(surface_roughness, Variant::FLOAT, PROPERTY_HINT_RANGE, "0.02,1,0.01");
+	W_BIND(index_of_refraction, Variant::FLOAT, PROPERTY_HINT_RANGE, "1,2,0.001");
+	W_BIND(surface_opacity, Variant::FLOAT, PROPERTY_HINT_RANGE, "0,1,0.001");
+	W_BIND(reflection_texture, Variant::OBJECT, PROPERTY_HINT_RESOURCE_TYPE, "Texture2D");
+	ClassDB::bind_method(D_METHOD("set_reflection_flip_y", "flip"), &CageWaterSurface3D::set_reflection_flip_y);
+	ClassDB::bind_method(D_METHOD("is_reflection_flip_y"), &CageWaterSurface3D::is_reflection_flip_y);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "reflection_flip_y"), "set_reflection_flip_y", "is_reflection_flip_y");
+	ClassDB::bind_method(D_METHOD("get_active_surface_size"), &CageWaterSurface3D::get_active_surface_size);
+	ClassDB::bind_method(D_METHOD("supports_analytic_trace"), &CageWaterSurface3D::supports_analytic_trace);
  ClassDB::bind_method(D_METHOD("set_wave_time","radians"),&CageWaterSurface3D::set_wave_time);ClassDB::bind_method(D_METHOD("get_wave_time"),&CageWaterSurface3D::get_wave_time);
 #undef W_BIND
 }
 void CageWaterSurface3D::_validate_property(PropertyInfo &p) const {
- if(p.name=="mesh"||p.name=="material_override"||p.name.begins_with("surface_material_override/")){p.usage=PROPERTY_USAGE_NONE;}
+	if (p.name == "mesh" || p.name == "material_override" || p.name.begins_with("surface_material_override/")) {
+		p.usage = PROPERTY_USAGE_NONE;
+	} else if (optics == 0 && (p.name == "surface_roughness" || p.name == "index_of_refraction" || p.name == "surface_opacity" || p.name == "reflection_texture" || p.name == "reflection_flip_y")) {
+		p.usage &= ~PROPERTY_USAGE_EDITOR;
+	}
 }
-CageWaterSurface3D::CageWaterSurface3D(){
- plane.instantiate();water.instantiate();Ref<Shader> shader;shader.instantiate();shader->set_code(WATER_SHADER);water->set_shader(shader);plane->set_material(water);set_mesh(plane);set_cast_shadows_setting(SHADOW_CASTING_SETTING_OFF);_shape();_sync();
+CageWaterSurface3D::CageWaterSurface3D() {
+	plane.instantiate();
+	water.instantiate();
+	_update_optics_shader();
+	plane->set_material(water);
+	set_mesh(plane);
+	set_cast_shadows_setting(SHADOW_CASTING_SETTING_OFF);
+	_shape();
+	_sync();
 }
-void CageWaterSurface3D::_shape(){
- if(!plane.is_valid()){return;}plane->set_size(extent);
- plane->set_subdivide_width(CLAMP(int(Math::ceil(extent.x*10./wavelength)),4,128));plane->set_subdivide_depth(CLAMP(int(Math::ceil(extent.y*10./wavelength)),4,128));
- set_custom_aabb(AABB(Vector3(-extent.x*.5,-amplitude*1.33-.01,-extent.y*.5),Vector3(extent.x,amplitude*2.66+.02,extent.y)));
+void CageWaterSurface3D::_update_optics_shader() {
+	Ref<Shader> shader;
+	shader.instantiate();
+	const bool transparent = optics == 1 && surface_opacity < 1.0;
+	String source = "shader_type spatial;\n";
+	source += transparent ? "render_mode cull_disabled,blend_mix,depth_draw_never;\n#define CAGE_WATER_TRANSPARENT\n" : "render_mode cull_disabled;\n";
+	source += WATER_WAVES;
+	source += optics == 1 ? WATER_DIELECTRIC : WATER_LEGACY;
+	shader->set_code(source);
+	water->set_shader(shader);
 }
-void CageWaterSurface3D::_sync(){if(water.is_valid()){water->set_shader_parameter("wave_amp",amplitude);water->set_shader_parameter("wave_len",wavelength);water->set_shader_parameter("strength",strength);water->set_shader_parameter("tint",tint);water->set_shader_parameter("wave_time",phase);}}
+bool CageWaterSurface3D::_supports_authored_plane() const {
+	return surface_mesh.is_valid() && surface_mesh->get_orientation() == PlaneMesh::FACE_Y &&
+			surface_mesh->get_center_offset().is_zero_approx() && surface_mesh->get_size().is_finite() &&
+			surface_mesh->get_size().x > 0.0 && surface_mesh->get_size().y > 0.0;
+}
+void CageWaterSurface3D::_surface_mesh_changed() {
+	const bool authored = _supports_authored_plane();
+	set_mesh(authored ? Ref<Mesh>(surface_mesh) : Ref<Mesh>(plane));
+	set_material_override(authored ? Ref<Material>(water) : Ref<Material>());
+	_shape();
+	update_configuration_warnings();
+}
+void CageWaterSurface3D::_shape() {
+	if (plane.is_null()) {
+		return;
+	}
+	plane->set_size(extent);
+	plane->set_subdivide_width(CLAMP(int(Math::ceil(extent.x * 10.0 / wavelength)), 4, 128));
+	plane->set_subdivide_depth(CLAMP(int(Math::ceil(extent.y * 10.0 / wavelength)), 4, 128));
+	const Vector2 active_extent = get_active_surface_size();
+	set_custom_aabb(AABB(Vector3(-active_extent.x * .5, -amplitude * 1.33 - .01, -active_extent.y * .5),
+			Vector3(active_extent.x, amplitude * 2.66 + .02, active_extent.y)));
+}
+Vector2 CageWaterSurface3D::get_active_surface_size() const {
+	return _supports_authored_plane() ? surface_mesh->get_size() : extent;
+}
+PackedStringArray CageWaterSurface3D::get_configuration_warnings() const {
+	PackedStringArray result = MeshInstance3D::get_configuration_warnings();
+	if (surface_mesh.is_valid() && !_supports_authored_plane()) {
+		result.push_back(RTR("The selected water mesh is no longer a centered Y-facing plane. The generated grid is used instead."));
+	}
+	return result;
+}
+bool CageWaterSurface3D::supports_analytic_trace() const {
+	// The opt-in dielectric reflects the actual authored probe/feed and may
+	// be translucent. A depth-only analytic overlay would replace that
+	// composition and cannot correctly see the background through the water.
+	return optics == 0;
+}
+void CageWaterSurface3D::set_surface_mesh(const Ref<PlaneMesh> &p_mesh) {
+	if (surface_mesh == p_mesh) {
+		return;
+	}
+	ERR_FAIL_COND_MSG(p_mesh.is_valid() && (p_mesh->get_orientation() != PlaneMesh::FACE_Y ||
+			!p_mesh->get_center_offset().is_zero_approx() || !p_mesh->get_size().is_finite() ||
+			p_mesh->get_size().x <= 0.0 || p_mesh->get_size().y <= 0.0),
+			"The optical surface requires a centered, positive-sized Y-facing PlaneMesh.");
+	const Callable callback = callable_mp(this, &CageWaterSurface3D::_surface_mesh_changed);
+	if (surface_mesh.is_valid()) {
+		surface_mesh->disconnect_changed(callback);
+	}
+	surface_mesh = p_mesh;
+	if (surface_mesh.is_valid()) {
+		surface_mesh->connect_changed(callback);
+	}
+	_surface_mesh_changed();
+}
+void CageWaterSurface3D::_sync() {
+	if (water.is_null()) {
+		return;
+	}
+	water->set_shader_parameter("wave_amp", amplitude);
+	water->set_shader_parameter("wave_len", wavelength);
+	water->set_shader_parameter("strength", strength);
+	water->set_shader_parameter("tint", tint);
+	water->set_shader_parameter("wave_time", phase);
+	if (optics == 1) {
+		water->set_shader_parameter("surface_roughness", surface_roughness);
+		water->set_shader_parameter("ior", index_of_refraction);
+		water->set_shader_parameter("water_opacity", surface_opacity);
+		water->set_shader_parameter("planar", reflection_texture);
+		water->set_shader_parameter("planar_present", reflection_texture.is_valid());
+		water->set_shader_parameter("flip_planar_y", reflection_flip_y);
+	}
+}
+void CageWaterSurface3D::set_optics(int p_mode) {
+	ERR_FAIL_INDEX(p_mode, 2);
+	if (optics != p_mode) {
+		optics = p_mode;
+		_update_optics_shader();
+		_sync();
+		notify_property_list_changed();
+	}
+}
+void CageWaterSurface3D::set_surface_roughness(real_t p_roughness) {
+	ERR_FAIL_COND(!Math::is_finite(p_roughness));
+	surface_roughness = CLAMP(p_roughness, .02, 1.0);
+	_sync();
+}
+void CageWaterSurface3D::set_index_of_refraction(real_t p_ior) {
+	ERR_FAIL_COND(!Math::is_finite(p_ior));
+	index_of_refraction = CLAMP(p_ior, 1.0, 2.0);
+	_sync();
+}
+void CageWaterSurface3D::set_surface_opacity(real_t p_opacity) {
+	ERR_FAIL_COND(!Math::is_finite(p_opacity));
+	const bool was_opaque = surface_opacity == 1.0;
+	surface_opacity = CLAMP(p_opacity, 0.0, 1.0);
+	if (optics == 1 && was_opaque != (surface_opacity == 1.0)) {
+		_update_optics_shader();
+	}
+	_sync();
+}
+void CageWaterSurface3D::set_reflection_texture(const Ref<Texture2D> &p_texture) {
+	reflection_texture = p_texture;
+	_sync();
+}
+void CageWaterSurface3D::set_reflection_flip_y(bool p_flip) {
+	reflection_flip_y = p_flip;
+	_sync();
+}
 void CageWaterSurface3D::set_wave_preset(int v){
 	if(v<0||v>3){return;}wave_preset=v;
 	if(v<3){const real_t heights[]={.015,.032,.10},lengths[]={3.6,3.2,2.5};amplitude=heights[v];wavelength=lengths[v];_shape();_sync();notify_property_list_changed();}
