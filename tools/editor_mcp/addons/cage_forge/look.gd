@@ -12,7 +12,12 @@ const DEFAULT = {
 	"light_yaw": -34.0,
 	"key": 1.07,
 }
-const PRESETS = ["Neutral", "Warm", "Overcast", "Softbox"]
+const Meter = preload("studio_light.gd")
+const PRESETS = ["Neutral", "Warm", "Overcast", "Softbox","Canopy","Quay"]
+var spread = 70.0
+var outdoor_override = false
+var previous_rig = {}
+var prior_environment = {}
 var default_sky: Sky
 var studio_sky: Sky
 var settings := DEFAULT.duplicate()
@@ -63,7 +68,10 @@ func fit(box: AABB):
 		box.get_center().x, box.position.y - length * 0.004, box.get_center().z
 	)
 	plane.scale = Vector3.ONE * length * 40.0
-	lamps[0].directional_shadow_max_distance = minf(length * 16.0, 5000)
+	spread = minf(length * 16.0, 5000)
+	lamps[0].directional_shadow_max_distance = spread
+	if outdoor_override:
+		Meter.sunlight(lamps[0],spread*0.25,settings.lighting == "Quay",false)
 
 
 static func method():
@@ -110,6 +118,13 @@ func softbox():
 
 
 func apply():
+	if outdoor_override:
+		for key in previous_rig:
+			lamps[0].set(key,previous_rig[key])
+		lamps[0].directional_shadow_max_distance = spread
+		outdoor_override = false
+		for key in prior_environment:
+			environment.set(key,prior_environment[key])
 	var ready = settings.mode == "Render"
 	var neutral = settings.lighting == "Neutral"
 	var warm = settings.lighting == "Warm"
@@ -149,6 +164,20 @@ func apply():
 		lamps[1].light_color = Color("cddcf8")
 		lamps[1].light_energy = .74 * exposure
 		lamps[2].light_energy = .13 * exposure
+	if ready and settings.lighting in Meter.PRESETS:
+		outdoor_override = true
+		var dusk = settings.lighting == "Quay"
+		for k in ["shadow_bias","shadow_normal_bias","shadow_blur","light_angular_distance","directional_shadow_split_1","directional_shadow_split_2","directional_shadow_split_3","directional_shadow_blend_splits","directional_shadow_fade_start"]:
+			previous_rig[k] = lamps[0].get(k)
+		for k in ["tonemap_exposure","tonemap_white","ssao_radius","ssao_intensity","glow_intensity","glow_hdr_threshold"]:
+			prior_environment[k] = environment.get(k)
+		Meter.sunlight(lamps[0],spread*0.25,dusk,false)
+		Meter.meter(environment,dusk,settings.exposure,settings.effects)
+		environment.background_color = Color("372c55") if dusk else Color("788484")
+		lamps[0].light_energy = (0.95 if dusk else 2.3)*settings.key
+		lamps[1].light_color = Color("9782ff") if dusk else Color("bfd3e4")
+		lamps[1].light_energy = 0.72 if dusk else 0.28
+		lamps[2].light_energy = 0.08
 	plane.visible = ready and settings.ground
 
 

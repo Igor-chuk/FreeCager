@@ -35,6 +35,7 @@
 #include "core/math/geometry_3d.h"
 #include "core/object/callable_mp.h"
 #include "core/object/worker_thread_pool.h"
+#include "servers/rendering/render_clip_plane.h"
 #include "servers/rendering/rendering_light_culler.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_default.h"
@@ -120,6 +121,14 @@ void RendererSceneCull::camera_set_transform(RID p_camera, const Transform3D &p_
 	ERR_FAIL_NULL(camera);
 
 	camera->transform = p_transform.orthonormalized();
+}
+
+void RendererSceneCull::camera_set_render_clip_plane(RID p_camera, const Plane &p_plane) {
+	Camera *camera = camera_owner.get_or_null(p_camera);
+	ERR_FAIL_NULL(camera);
+	Plane plane;
+	ERR_FAIL_COND_MSG(!normalize_render_clip_plane(p_plane, plane), "The render clip plane is non-finite or cannot be represented after normalization.");
+	camera->render_clip_plane = plane;
 }
 
 void RendererSceneCull::camera_set_cull_mask(RID p_camera, uint32_t p_layers) {
@@ -2733,6 +2742,7 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 		}
 
 		camera_data.set_camera(transform, projection, is_orthogonal, vaspect, jitter, taa_frame_count, camera->visible_layers);
+		camera_data.render_clip_plane = camera->render_clip_plane;
 #ifndef XR_DISABLED
 	} else {
 		XRServer *xr_server = XRServer::get_singleton();

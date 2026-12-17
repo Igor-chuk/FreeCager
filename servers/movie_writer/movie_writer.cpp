@@ -34,12 +34,17 @@
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/object/class_db.h"
+#include "core/os/os.h"
 #include "core/os/time.h"
 #include "core/templates/rb_set.h"
+#include "scene/main/scene_tree.h"
 #include "scene/main/window.h"
 #include "servers/audio/audio_driver_dummy.h"
+#include "servers/display/display_server.h"
 #include "servers/display/display_server_enums.h"
 #include "servers/rendering/rendering_server.h"
+
+#include <cstdlib>
 
 MovieWriter *MovieWriter::writers[MovieWriter::MAX_WRITERS];
 uint32_t MovieWriter::writer_count = 0;
@@ -99,8 +104,21 @@ void MovieWriter::get_supported_extensions(List<String> *r_extensions) const {
 	}
 }
 
-void MovieWriter::begin(const Size2i &p_movie_size, uint32_t p_fps, const String &p_base_path) {
+Error MovieWriter::begin(const Size2i &p_movie_size, uint32_t p_fps, const String &p_base_path) {
+	recording_failed = false;
+	recorded_frames = 0;
+	ERR_FAIL_COND_V_MSG(p_fps == 0, ERR_INVALID_PARAMETER, "Movie Maker requires a positive recording FPS.");
+	linear_hdr_capture = uses_linear_hdr(p_base_path);
+	if (linear_hdr_capture) {
+		const SceneTree *tree = SceneTree::get_singleton();
+		const Window *window = tree ? tree->get_root() : nullptr;
+		ERR_FAIL_COND_V_MSG(!window || !window->is_using_hdr_2d() || DisplayServer::get_singleton()->get_name() == "headless", ERR_UNAVAILABLE,
+				"OpenEXR Movie Maker requires Rendering > Viewport > HDR 2D and a renderable main window.");
+		ERR_FAIL_COND_V_MSG((get_audio_mix_rate() % p_fps) != 0, ERR_INVALID_PARAMETER,
+				"OpenEXR Movie Maker requires an audio sample rate divisible by the recording FPS.");
+	}
 	project_name = GLOBAL_GET("application/config/name");
+	output_location = p_base_path;
 	movie_size = p_movie_size;
 
 	print_line(vformat(U"Movie Maker mode enabled, recording movie in %s×%s @ %d FPS...", movie_size.width, movie_size.height, p_fps));
@@ -132,7 +150,7 @@ void MovieWriter::begin(const Size2i &p_movie_size, uint32_t p_fps, const String
 	audio_channels = AudioDriverDummy::get_dummy_singleton()->get_channels();
 	audio_mix_buffer.resize(mix_rate * audio_channels / fps);
 
-	write_begin(movie_size, p_fps, p_base_path);
+	return write_begin(movie_size, p_fps, p_base_path);
 }
 
 void MovieWriter::_bind_methods() {
@@ -183,7 +201,7 @@ void MovieWriter::set_extensions_hint() {
 	ProjectSettings::get_singleton()->set_custom_property_info(PropertyInfo(Variant::STRING, "editor/movie_writer/movie_file", PROPERTY_HINT_GLOBAL_SAVE_FILE, ext_hint));
 }
 
-void MovieWriter::add_frame() {
+Error MovieWriter::add_frame() {
 	const int movie_time_seconds = Engine::get_singleton()->get_frames_drawn() / fps;
 	const int frame_remainder = Engine::get_singleton()->get_frames_drawn() % fps;
 	const String movie_time = vformat("%s:%s:%s:%s",
@@ -200,6 +218,16 @@ void MovieWriter::add_frame() {
 	RID main_vp_rid = RenderingServer::get_singleton()->viewport_find_from_screen_attachment(DisplayServerEnums::MAIN_WINDOW_ID);
 	RID main_vp_texture = RenderingServer::get_singleton()->viewport_get_texture(main_vp_rid);
 	Ref<Image> vp_tex = RenderingServer::get_singleton()->texture_2d_get(main_vp_texture);
+	if (vp_tex.is_null() || vp_tex->is_empty()) {
+		recording_failed = true;
+		ERR_FAIL_V_MSG(ERR_UNAVAILABLE, "Movie Maker could not read the main viewport.");
+	}
+
+	const bool viewport_hdr = RenderingServer::get_singleton()->viewport_is_using_hdr_2d(main_vp_rid);
+	if (linear_hdr_capture && !viewport_hdr) {
+		recording_failed = true;
+		ERR_FAIL_V_MSG(ERR_UNAVAILABLE, "OpenEXR Movie Maker lost its HDR viewport.");
+	}
 
 	if (vp_tex->get_size() != movie_size) {
 		// Resize the texture to the output resolution if it differs from the current viewport size.
@@ -231,7 +259,7 @@ void MovieWriter::add_frame() {
 		vp_tex->resize(movie_size.width, movie_size.height, Image::INTERPOLATE_BILINEAR);
 	}
 
-	if (RenderingServer::get_singleton()->viewport_is_using_hdr_2d(main_vp_rid)) {
+	if (viewport_hdr && !linear_hdr_capture) {
 		vp_tex->convert(Image::FORMAT_RGBA8);
 		vp_tex->linear_to_srgb();
 	}
@@ -244,9 +272,14 @@ void MovieWriter::add_frame() {
 	AudioDriverDummy::get_dummy_singleton()->mix_audio(mix_rate / fps, audio_mix_buffer.ptr());
 
 	uint64_t encoding_start_usec = Time::get_singleton()->get_ticks_usec();
-	write_frame(vp_tex, audio_mix_buffer.ptr());
+	const Error err = write_frame(vp_tex, audio_mix_buffer.ptr());
 	uint64_t encoding_end_usec = Time::get_singleton()->get_ticks_usec();
 	encoding_time_usec += encoding_end_usec - encoding_start_usec;
+	recording_failed = err != OK;
+	if (err == OK) {
+		recorded_frames++;
+	}
+	return err;
 }
 
 void MovieWriter::end() {
@@ -257,16 +290,25 @@ void MovieWriter::end() {
 
 	// Print a report with various statistics.
 	print_line("--------------------------------------------------------------------------------");
-	String movie_path = Engine::get_singleton()->get_write_movie_path();
+	String movie_path = output_location;
 	if (movie_path.is_relative_path()) {
 		// Print absolute path to make finding the file easier,
 		// and to make it clickable in terminal emulators that support this.
-		movie_path = ProjectSettings::get_singleton()->globalize_path("res://").path_join(movie_path);
+		movie_path = "res://" + movie_path;
 	}
-	print_line(vformat("Done recording movie at path: %s", movie_path));
+	movie_path = ProjectSettings::get_singleton()->globalize_path(movie_path);
+	if (recording_failed) {
+		OS::get_singleton()->set_exit_code(EXIT_FAILURE);
+		print_line(vformat("Movie Maker stopped with an error; output at %s is incomplete.", movie_path));
+		if (linear_hdr_capture) {
+			print_line("The incomplete take was kept. Do not import trailing frames beyond the reported count. Use a new output name to record again.");
+		}
+	} else {
+		print_line(vformat("Done recording movie at path: %s", movie_path));
+	}
 
-	const int movie_time_seconds = Engine::get_singleton()->get_frames_drawn() / fps;
-	const int frame_remainder = Engine::get_singleton()->get_frames_drawn() % fps;
+	const uint64_t movie_time_seconds = recorded_frames / fps;
+	const uint64_t frame_remainder = recorded_frames % fps;
 	const String movie_time = vformat("%s:%s:%s:%s",
 			String::num(movie_time_seconds / 3600, 0).pad_zeros(2),
 			String::num((movie_time_seconds % 3600) / 60, 0).pad_zeros(2),
@@ -279,9 +321,10 @@ void MovieWriter::end() {
 			String::num((real_time_seconds % 3600) / 60, 0).pad_zeros(2),
 			String::num(real_time_seconds % 60, 0).pad_zeros(2));
 
-	print_line(vformat("%d frames at %d FPS (movie length: %s), recorded in %s (%d%% of real-time speed).", Engine::get_singleton()->get_frames_drawn(), fps, movie_time, real_time, (float(MAX(1, movie_time_seconds)) / MAX(1, real_time_seconds)) * 100));
-	print_line(vformat("CPU render time: %.2f seconds (average: %.2f ms/frame)", cpu_time / 1000, cpu_time / Engine::get_singleton()->get_frames_drawn()));
-	print_line(vformat("GPU render time: %.2f seconds (average: %.2f ms/frame)", gpu_time / 1000, gpu_time / Engine::get_singleton()->get_frames_drawn()));
-	print_line(vformat("Encoding time: %.2f seconds (average: %.2f ms/frame)", encoding_time_usec / 1000000.f, encoding_time_usec / 1000.f / Engine::get_singleton()->get_frames_drawn()));
+	print_line(vformat("%d frames at %d FPS (movie length: %s), recorded in %s (%d%% of real-time speed).", recorded_frames, fps, movie_time, real_time, (float(MAX(uint64_t(1), movie_time_seconds)) / MAX(1, real_time_seconds)) * 100));
+	const uint64_t attempted_frames = MAX(uint64_t(1), Engine::get_singleton()->get_frames_drawn());
+	print_line(vformat("CPU render time: %.2f seconds (average: %.2f ms/frame)", cpu_time / 1000, cpu_time / attempted_frames));
+	print_line(vformat("GPU render time: %.2f seconds (average: %.2f ms/frame)", gpu_time / 1000, gpu_time / attempted_frames));
+	print_line(vformat("Encoding time: %.2f seconds (average: %.2f ms/frame)", encoding_time_usec / 1000000.f, encoding_time_usec / 1000.f / attempted_frames));
 	print_line("--------------------------------------------------------------------------------");
 }

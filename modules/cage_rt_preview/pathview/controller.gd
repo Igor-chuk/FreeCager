@@ -12,6 +12,7 @@ var _lights:Dictionary={}
 var _tracking:=false
 var _seen:=0
 var _water_count:=0
+var _material_water_count:=0
 var _special_geometry:=0
 var _mirrors:=0
 var _fallback:Dictionary={}
@@ -52,7 +53,7 @@ func get_status()->Dictionary:
 		r["backend"]=prefix+("cage_compute_scene_rt" if "compute" in raw_backend else "vulkan_scene_rt")
 		r["max_bounces"]=1;r["diffuse_bounces"]=0
 		if str(r.get("reason","")).is_empty():r["reason"]="scene_shadow_and_specular_rays"
-	r["skipped_surfaces"]=_skipped;r["skipped_instances"]=_skipped_instances;r["scene_meshes"]=_seen;r["mirrors"]=_mirrors;r["scope"]=global_scope;r["scene_rt_shadows"]=global_scope==3 and r.get("camera_color_composed",false);r["scene_rt_reflections"]=global_scope==3 and r.get("camera_color_composed",false);r["local_lights_budget"]=8;r["water_surfaces"]=_water_count;r["surface_reflections"]="traced" if surface_reflections and not auto_use_probes else ("raster_probe" if not _fallback.is_empty() else "raster")
+	r["skipped_surfaces"]=_skipped;r["skipped_instances"]=_skipped_instances;r["scene_meshes"]=_seen;r["mirrors"]=_mirrors;r["scope"]=global_scope;r["scene_rt_shadows"]=global_scope==3 and r.get("camera_color_composed",false);r["scene_rt_reflections"]=global_scope==3 and r.get("camera_color_composed",false);r["local_lights_budget"]=8;r["water_surfaces"]=_water_count;r["material_water_surfaces"]=_material_water_count;r["surface_reflections"]="traced" if surface_reflections and not auto_use_probes else ("raster_probe" if not _fallback.is_empty() else "raster")
 	return r
 func _detach()->void:
 	if is_instance_valid(_pending_camera) and _pending_camera.get_meta("_cage_requested_path",0)==get_instance_id():
@@ -266,13 +267,17 @@ func _process(_delta:float)->void:
 		_camera.set_meta("_cage_path_controller",get_instance_id())
 	var selected:Array[MeshInstance3D]=[]
 	var sig:Array=[_change_epoch,global_scope,false]
-	_seen=0;_mirrors=0;_skipped_instances=0;_water_count=0
+	_seen=0;_mirrors=0;_skipped_instances=0;_water_count=0;_material_water_count=0
 	var water:=PackedFloat32Array()
 	var scene_meshes:Array=_objects(_meshes) if global_scope else get_tree().get_nodes_in_group("cage_path_geometry")
 	for n in scene_meshes:
 		if not n is MeshInstance3D or not n.is_visible_in_tree() or n.get_world_3d()!=camera.get_world_3d() or not (n.layers&camera.cull_mask) or not n.mesh:continue
 		if global_scope==3 and get_tree().current_scene and n!=get_tree().current_scene and not get_tree().current_scene.is_ancestor_of(n):continue
 		_seen+=1
+		if n.is_class("CageWaterSurface3D") and not n.supports_analytic_trace():
+			_material_water_count+=1
+			_skipped_instances+=1
+			continue
 		if _is_mirror(n):_mirrors+=1
 		if n.is_class("CageWaterSurface3D"):
 			if _water_count>=4 or absf(n.global_transform.basis.determinant())<.0000001:_skipped_instances+=1;continue
@@ -280,7 +285,7 @@ func _process(_delta:float)->void:
 			var bs:Basis=wtx.basis
 			for r in 3:
 				water.append_array(PackedFloat32Array([bs.x[r],bs.y[r],bs.z[r],wtx.origin[r]]))
-			var sz:Vector2=n.get_surface_size();var tint:Color=n.get_water_color().srgb_to_linear()
+			var sz:Vector2=n.get_active_surface_size();var tint:Color=n.get_water_color().srgb_to_linear()
 			water.append_array(PackedFloat32Array([sz.x*.5,sz.y*.5,n.get_wave_amplitude(),n.get_wave_length(),tint.r,tint.g,tint.b,n.get_wave_time(),n.get_reflection_strength(),0,0,0]))
 			_water_count+=1;continue
 		if selected.size()>=256:
@@ -294,7 +299,7 @@ func _process(_delta:float)->void:
 			_observe(m)
 			if m is BaseMaterial3D:_observe(m.albedo_texture)
 			sig.append(m.get_instance_id() if m else 0)
-			if m is BaseMaterial3D:sig.append_array([m.albedo_color,m.transparency,m.albedo_texture,m.next_pass,m.metallic,m.roughness,m.metallic_specular,m.diffuse_mode,m.specular_mode,m.uv1_scale,m.uv1_offset,m.texture_repeat,m.emission_enabled,m.emission,m.emission_energy_multiplier,m.emission_intensity,m.emission_texture,m.normal_enabled])
+			if m is BaseMaterial3D:sig.append_array([m.albedo_color,m.vertex_color_use_as_albedo,m.vertex_color_is_srgb,m.transparency,m.albedo_texture,m.next_pass,m.metallic,m.roughness,m.metallic_specular,m.diffuse_mode,m.specular_mode,m.uv1_scale,m.uv1_offset,m.texture_repeat,m.emission_enabled,m.emission_operator,m.emission,m.emission_energy_multiplier,m.emission_intensity,m.emission_texture,m.normal_enabled])
 	_reason=""
 	# The placeholder acceleration geometry belongs only to a scene with visible water.
 	sig[2]=_water_count>0
@@ -431,7 +436,10 @@ func _snapshot(selected:Array[MeshInstance3D])->void:
 			var uv_scale:=Vector2(mat.uv1_scale.x,mat.uv1_scale.y) if mat else Vector2.ONE
 			var uv_off:=Vector2(mat.uv1_offset.x,mat.uv1_offset.y) if mat else Vector2.ZERO
 			var emit:Color=Color.BLACK
-			if mat and mat.emission_enabled:
+			# BaseMaterial3D multiplies its emission by texture_emission,
+			# NOT by ALBEDO. Unbound texture_emission defaults to black.
+			# Textured emitters are still raster-only (see filter above).
+			if mat and mat.emission_enabled and mat.emission_operator==BaseMaterial3D.EMISSION_OP_ADD:
 				emit=mat.emission.srgb_to_linear()*mat.emission_energy_multiplier*(mat.emission_intensity if physical else 1.0)
 			var alb:Color=mat.albedo_color.srgb_to_linear() if mat else Color(.36,.36,.36)
 			var mir:bool=_is_mirror(n) or (not global_scope and mat is BaseMaterial3D and mat.metallic>=.90 and mat.roughness<=.15)
@@ -443,6 +451,13 @@ func _snapshot(selected:Array[MeshInstance3D])->void:
 			if shadow_mode==0 or layers!=1:_special_geometry|=1
 			if shadow_mode==3:_special_geometry|=2
 			var style:float=(int(mat.diffuse_mode)&3)|((int(mat.specular_mode)&3)<<2) if mat else 0.
+			var paint:=PackedColorArray()
+			if mat and mat.vertex_color_use_as_albedo and a[Mesh.ARRAY_COLOR]!=null:
+				paint=a[Mesh.ARRAY_COLOR]
+			var painted:=not paint.is_empty() and paint.size()==vv.size()
+			if painted:
+				style+=16.0
+				if mat.vertex_color_is_srgb:style+=32.0
 			var spec:float=mat.metallic_specular if mat else .5
 			var normal_xform:=n.global_transform.basis.inverse().transposed()
 			for face in range(0,count,3):
@@ -464,7 +479,18 @@ func _snapshot(selected:Array[MeshInstance3D])->void:
 				var u0:Vector2=uv[i0]*uv_scale+uv_off if idx>=0 else Vector2.ZERO
 				var u1:Vector2=uv[i1]*uv_scale+uv_off if idx>=0 else Vector2.ZERO
 				var u2:Vector2=uv[i2]*uv_scale+uv_off if idx>=0 else Vector2.ZERO
-				_normals.append_array(PackedFloat32Array([u0.x,u0.y,u1.x,u1.y,u2.x,u2.y,idx,1 if not mat or mat.texture_repeat else 0,emit.r,emit.g,emit.b,0,mat.roughness if mat else 1.,mat.metallic if mat else 0.,surface_tag,0]))
+				# Keep the existing 8 vec4 layout. Opaque COLOR is RGB8, so
+				# each corner is exactly representable in 24 float mantissa bits.
+				# Frame[5].w retains the repeat bit as its sign; offset the
+				# first color by 1 so black/repeat and black/clamp differ.
+				var repeat_code:=1 if not mat or mat.texture_repeat else 0
+				var tint1:=0
+				var tint2:=0
+				if painted:
+					repeat_code=(1+((paint[i0].to_rgba32()>>8)&0xffffff))*(1 if repeat_code else -1)
+					tint1=(paint[i1].to_rgba32()>>8)&0xffffff
+					tint2=(paint[i2].to_rgba32()>>8)&0xffffff
+				_normals.append_array(PackedFloat32Array([u0.x,u0.y,u1.x,u1.y,u2.x,u2.y,idx,repeat_code,emit.r,emit.g,emit.b,tint1,mat.roughness if mat else 1.,mat.metallic if mat else 0.,surface_tag,tint2]))
 		if _vertices.size()>before_vertex_count and int(n.cast_shadow)!=3:
 			var bounds:=n.global_transform*n.get_aabb()
 			_lighting_all_bounds=bounds if _lighting_bounds.is_empty() else _lighting_all_bounds.merge(bounds)

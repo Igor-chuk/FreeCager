@@ -5705,6 +5705,34 @@ SubViewport::ClearMode SubViewport::get_clear_mode() const {
 	return clear_mode;
 }
 
+void SubViewport::set_render_target_color_mipmaps(bool p_enable) {
+	ERR_MAIN_THREAD_GUARD;
+	if (p_enable == render_target_color_mipmaps) {
+		return;
+	}
+	render_target_color_mipmaps = p_enable;
+	RS::get_singleton()->viewport_set_render_target_color_mipmaps(get_viewport_rid(), p_enable);
+}
+
+bool SubViewport::is_render_target_color_mipmaps_enabled() const {
+	ERR_READ_THREAD_GUARD_V(false);
+	return render_target_color_mipmaps;
+}
+
+void SubViewport::set_render_target_color_mipmap_filter(ColorMipmapFilter p_filter) {
+	ERR_MAIN_THREAD_GUARD;
+	ERR_FAIL_INDEX(p_filter, RSE::VIEWPORT_COLOR_MIPMAP_FILTER_MAX);
+	if (color_mipmap_filter != p_filter) {
+		color_mipmap_filter = p_filter;
+		RS::get_singleton()->viewport_set_render_target_color_mipmap_filter(get_viewport_rid(), RSE::ViewportColorMipmapFilter(p_filter));
+	}
+}
+
+SubViewport::ColorMipmapFilter SubViewport::get_render_target_color_mipmap_filter() const {
+	ERR_READ_THREAD_GUARD_V(COLOR_MIPMAP_FILTER_LEGACY);
+	return color_mipmap_filter;
+}
+
 DisplayServerEnums::WindowID SubViewport::get_window_id() const {
 	ERR_READ_THREAD_GUARD_V(DisplayServerEnums::INVALID_WINDOW_ID);
 	return DisplayServerEnums::INVALID_WINDOW_ID;
@@ -5790,17 +5818,28 @@ void SubViewport::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_clear_mode", "mode"), &SubViewport::set_clear_mode);
 	ClassDB::bind_method(D_METHOD("get_clear_mode"), &SubViewport::get_clear_mode);
 
+	ClassDB::bind_method(D_METHOD("set_render_target_color_mipmaps", "enable"), &SubViewport::set_render_target_color_mipmaps);
+	ClassDB::bind_method(D_METHOD("is_render_target_color_mipmaps_enabled"), &SubViewport::is_render_target_color_mipmaps_enabled);
+	ClassDB::bind_method(D_METHOD("set_render_target_color_mipmap_filter", "filter"), &SubViewport::set_render_target_color_mipmap_filter);
+	ClassDB::bind_method(D_METHOD("get_render_target_color_mipmap_filter"), &SubViewport::get_render_target_color_mipmap_filter);
+
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2I, "size", PROPERTY_HINT_NONE, "suffix:px"), "set_size", "get_size");
 	ADD_PROPERTY(PropertyInfo(Variant::VECTOR2I, "size_2d_override", PROPERTY_HINT_NONE, "suffix:px"), "set_size_2d_override", "get_size_2d_override");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "size_2d_override_stretch"), "set_size_2d_override_stretch", "is_size_2d_override_stretch_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "view_count"), "set_view_count", "get_view_count");
 	ADD_GROUP("Render Target", "render_target_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "render_target_color_mipmaps"), "set_render_target_color_mipmaps", "is_render_target_color_mipmaps_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "render_target_color_mipmap_filter", PROPERTY_HINT_ENUM, "Legacy,Area (Data),Area (Linear Color)"), "set_render_target_color_mipmap_filter", "get_render_target_color_mipmap_filter");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "render_target_clear_mode", PROPERTY_HINT_ENUM, "Always,Never,Next Frame"), "set_clear_mode", "get_clear_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "render_target_update_mode", PROPERTY_HINT_ENUM, "Disabled,Once,When Visible,When Parent Visible,Always"), "set_update_mode", "get_update_mode");
 
 	BIND_ENUM_CONSTANT(CLEAR_MODE_ALWAYS);
 	BIND_ENUM_CONSTANT(CLEAR_MODE_NEVER);
 	BIND_ENUM_CONSTANT(CLEAR_MODE_ONCE);
+
+	BIND_ENUM_CONSTANT(COLOR_MIPMAP_FILTER_LEGACY);
+	BIND_ENUM_CONSTANT(COLOR_MIPMAP_FILTER_AREA_DATA);
+	BIND_ENUM_CONSTANT(COLOR_MIPMAP_FILTER_AREA_LINEAR_COLOR);
 
 	BIND_ENUM_CONSTANT(UPDATE_DISABLED);
 	BIND_ENUM_CONSTANT(UPDATE_ONCE);

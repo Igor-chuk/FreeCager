@@ -3799,7 +3799,10 @@ Error Main::setup2(bool p_show_boot_logo) {
 		if (Engine::get_singleton()->get_write_movie_path() != String()) {
 			movie_writer = MovieWriter::find_writer_for_file(Engine::get_singleton()->get_write_movie_path());
 			if (movie_writer == nullptr) {
-				ERR_PRINT("Can't find movie writer for file type, aborting: " + Engine::get_singleton()->get_write_movie_path());
+				const String movie_path = Engine::get_singleton()->get_write_movie_path();
+				ERR_FAIL_COND_V_MSG(movie_path.has_extension("exr"), ERR_UNAVAILABLE,
+						"OpenEXR Movie Maker is unavailable; this build needs the TinyEXR module.");
+				ERR_PRINT("Can't find movie writer for file type, aborting: " + movie_path);
 				Engine::get_singleton()->set_write_movie_path(String());
 			}
 		}
@@ -4852,7 +4855,11 @@ int Main::start() {
 				movie_size.height = window_height_override;
 			}
 		}
-		movie_writer->begin(movie_size, fixed_fps, Engine::get_singleton()->get_write_movie_path());
+		const Error err = movie_writer->begin(movie_size, fixed_fps, Engine::get_singleton()->get_write_movie_path());
+		if (err != OK) {
+			movie_writer = nullptr;
+			ERR_FAIL_V_MSG(EXIT_FAILURE, vformat("Could not start Movie Maker recording (error %d).", err));
+		}
 	}
 
 	GDExtensionManager::get_singleton()->startup();
@@ -5148,7 +5155,12 @@ bool Main::iteration() {
 
 	if (movie_writer) {
 		GodotProfileZoneGrouped(_profile_zone, "movie_writer->add_frame");
-		movie_writer->add_frame();
+		const Error err = movie_writer->add_frame();
+		if (err != OK) {
+			ERR_PRINT(vformat("Movie Maker failed to record a frame (error %d).", err));
+			OS::get_singleton()->set_exit_code(EXIT_FAILURE);
+			exit = true;
+		}
 	}
 
 #ifdef TOOLS_ENABLED

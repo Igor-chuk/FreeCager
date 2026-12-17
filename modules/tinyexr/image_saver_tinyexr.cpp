@@ -31,6 +31,7 @@
 #include "image_saver_tinyexr.h"
 
 #include "core/io/file_access.h"
+#include "core/io/marshalls.h"
 #include "core/math/math_funcs.h"
 
 #include <zlib.h>
@@ -145,7 +146,7 @@ static int get_channel_count(Image::Format p_format) {
 	}
 }
 
-Vector<uint8_t> save_exr_buffer(const Ref<Image> &p_img, bool p_grayscale, bool p_color_image, float p_max_value) {
+static Vector<uint8_t> save_exr_internal(const Ref<Image> &p_img, bool p_grayscale, bool p_color_image, float p_max_value, uint32_t p_movie_fps) {
 	Image::Format format = p_img->get_format();
 
 	if (!is_supported_format(format)) {
@@ -167,7 +168,7 @@ Vector<uint8_t> save_exr_buffer(const Ref<Image> &p_img, bool p_grayscale, bool 
 	// so we can preallocate header infos on the stack and use only the subset we need
 	PackedByteArray channels[max_channels];
 	unsigned char *channels_ptrs[max_channels];
-	EXRChannelInfo channel_infos[max_channels];
+	EXRChannelInfo channel_infos[max_channels] = {};
 	int pixel_types[max_channels];
 	int requested_pixel_types[max_channels] = { -1 };
 
@@ -294,11 +295,39 @@ Vector<uint8_t> save_exr_buffer(const Ref<Image> &p_img, bool p_grayscale, bool 
 	header.requested_pixel_types = requested_pixel_types;
 	header.compression_type = TINYEXR_COMPRESSIONTYPE_PIZ;
 
+	// Movie frames are the main HDR viewport RGB (linear sRGB / Rec.709
+	// primaries), not monitor-encoded pixels or arbitrary Image data.
+	EXRAttribute movie_attrs[2] = {};
+	uint8_t primaries[32];
+	uint8_t rate[8];
+	if (p_movie_fps > 0) {
+		constexpr float srgb_d65[8] = { 0.640f, 0.330f, 0.300f, 0.600f, 0.150f, 0.060f, 0.3127f, 0.3290f };
+		for (int i = 0; i < 8; ++i) {
+			encode_float(srgb_d65[i], primaries + i * sizeof(float));
+		}
+		encode_uint32(p_movie_fps, rate);
+		encode_uint32(1, rate + sizeof(uint32_t));
+		memcpy(movie_attrs[0].name, "chromaticities", sizeof("chromaticities"));
+		memcpy(movie_attrs[0].type, "chromaticities", sizeof("chromaticities"));
+		movie_attrs[0].value = primaries;
+		movie_attrs[0].size = sizeof(primaries);
+		memcpy(movie_attrs[1].name, "framesPerSecond", sizeof("framesPerSecond"));
+		memcpy(movie_attrs[1].type, "rational", sizeof("rational"));
+		movie_attrs[1].value = rate;
+		movie_attrs[1].size = sizeof(rate);
+		header.num_custom_attributes = 2;
+		header.custom_attributes = movie_attrs;
+	}
+
 	unsigned char *mem = nullptr;
 	const char *err = nullptr;
 
 	size_t bytes = SaveEXRImageToMemory(&image, &header, &mem, &err);
-	if (err && *err != OK) {
+	if (!mem || bytes == 0) {
+		if (err) {
+			FreeEXRErrorMessage(err);
+		}
+		free(mem);
 		return Vector<uint8_t>();
 	}
 	Vector<uint8_t> buffer;
@@ -306,6 +335,15 @@ Vector<uint8_t> save_exr_buffer(const Ref<Image> &p_img, bool p_grayscale, bool 
 	memcpy(buffer.ptrw(), mem, bytes);
 	free(mem);
 	return buffer;
+}
+
+Vector<uint8_t> save_exr_buffer(const Ref<Image> &p_img, bool p_grayscale, bool p_color_image, float p_max_value) {
+	return save_exr_internal(p_img, p_grayscale, p_color_image, p_max_value, 0);
+}
+
+Vector<uint8_t> save_linear_exr_movie_frame(const Ref<Image> &p_img, uint32_t p_fps) {
+	ERR_FAIL_COND_V(p_fps == 0, Vector<uint8_t>());
+	return save_exr_internal(p_img, false, false, -1.0f, p_fps);
 }
 
 Error save_exr(const String &p_path, const Ref<Image> &p_img, bool p_grayscale, bool p_color_image, float p_max_value) {

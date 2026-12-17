@@ -34,6 +34,10 @@ parser.add_argument(
 )
 parser.add_argument("--fillet-x11", action="store_true", help="Isolated 1280x720 XTest: chain and preview fillets")
 parser.add_argument("--recipe", type=Path)
+parser.add_argument(
+    "--studio-regressions", type=Path,
+    help="Run an isolated copy of the Studio example with snapshots produced by verify.gd -- --save-examples",
+)
 opts = parser.parse_args()
 out = opts.output.resolve()
 out.mkdir(parents=True, exist_ok=True)
@@ -87,6 +91,97 @@ def stamp(state, mesh=False):
     return {key: state[key] for key in keys}
 
 
+async def studio_regressions(invoke, project):
+    async def open_scene(name):
+        path = f"res://{name}.tscn"
+        await invoke("scene", action="open", path=path, confirm=True)
+        for _ in range(120):
+            state = await invoke("status")
+            if state.get("scene") == path:
+                await asyncio.sleep(.2)
+                return
+            await asyncio.sleep(.1)
+        raise AssertionError(f"Scene did not open: {path}")
+
+    await open_scene("Linnet")
+    hull = await invoke("forge_inspect", model="PaintedHull", part="Linnet")
+    rails = hull["geometry"]["rails"]["sections"]
+    assert len(rails) == 18
+    assert hull["geometry"]["faces"][0]["finish"] == "LinnetLacquer"
+    edit = dict(operations=[dict(op="shade", part="Linnet", angle=42, weighted=True)])
+    await invoke("forge_edit", **hull["guard"], **edit)
+    await invoke("forge_edit", **hull["guard"], **edit, dry_run=False, confirm=True)
+    after = await invoke("forge_inspect", model="PaintedHull", part="Linnet")
+    assert after["geometry"]["rails"]["sections"] == rails
+    assert after["geometry"]["shading"]["weighted"]
+    await invoke("history", action="undo")
+    before = await invoke("forge_inspect", model="PaintedHull", part="Linnet")
+    assert not before["geometry"]["shading"]["weighted"]
+    await invoke("history", action="redo")
+    after = await invoke("forge_inspect", model="PaintedHull", part="Linnet")
+    assert after["geometry"]["shading"]["weighted"]
+    await invoke("forge_take", **after["guard"], take="Wave", recipe={"keys":[{"bone":"Linnet","xyz":[0,5,0],"frame":0}]})
+    await invoke("scene", action="save", confirm=True)
+    raw = (project / "Linnet.tscn").read_text()
+    assert "LinnetLacquer" in raw and "shader_parameter/base_tint" in raw
+    assert "material_override =" not in raw
+    await open_scene("Walker")
+    readback = await invoke("forge_inspect", model="Source", take="Walker", at_frame=11)
+    assert readback["motion"]["recipe"]["overlay"] == ""
+    assert readback["motion"]["recipe"]["bones"][0]["parent"] == ""
+    recipe = readback["motion"]["recipe"]
+    args = dict(**readback["guard"], take="WalkerClone", recipe=recipe)
+    await invoke("forge_take", **args)
+    await invoke("forge_take", **args, dry_run=False, confirm=True)
+    copy = await invoke("forge_inspect", model="Source", take="WalkerClone", at_frame=11)
+    assert copy["motion"]["joints"] == readback["motion"]["joints"]
+    await invoke("history", action="undo")
+    state = await invoke("forge_inspect", model="Source")
+    assert state["takes"] == [dict(name="Walker",visible=True)]
+    await invoke("history", action="redo")
+    state = await invoke("forge_inspect", model="Source")
+    assert state["takes"] == [dict(name="Walker",visible=False),dict(name="WalkerClone",visible=True)]
+    await invoke("scene", action="save", confirm=True)
+    assert '[node name="WalkerClone"' in (project / "Walker.tscn").read_text()
+    await open_scene("Linnet")
+    reopened = await invoke("forge_inspect", model="PaintedHull", part="Linnet")
+    assert reopened["geometry"]["shading"]["weighted"]
+    assert reopened["geometry"]["faces"][0]["finish"] == "LinnetLacquer"
+    await invoke("forge_edit", **reopened["guard"], **edit)
+    report = await invoke("forge_export",**reopened["guard"],path="res://test_lacquer.glb",confirm=True)
+    assert report["round_trip"]
+    await open_scene("Walker")
+    copy = await invoke("forge_inspect", model="Source", take="WalkerClone", at_frame=11)
+    assert copy["motion"]["joints"] == readback["motion"]["joints"]
+    assert all("pole" in g for g in copy["motion"]["recipe"]["ik"])
+    recipe = dict(copy["motion"]["recipe"], keys=[], active="Idle", frames=96,
+                  retarget={"take":"Walker","name":"Transferred"})
+    args = dict(**copy["guard"],take="Adapted",recipe=recipe)
+    await invoke("forge_take", **args)
+    await invoke("forge_take", **args, dry_run=False, confirm=True)
+    baked = await invoke("forge_inspect", model="Source", take="Adapted", at_frame=22)
+    saved = baked["motion"]["recipe"]
+    assert saved["active"] == "Transferred" and "retarget" not in saved
+    assert len(saved["keys"])==len(copy["motion"]["recipe"]["keys"])
+    for a,b in zip(baked["motion"]["joints"],copy["motion"]["joints"],strict=True):
+        assert a["bone"]==b["bone"] and max(abs(x-y) for x,y in zip(a["position"],b["position"])) < 2e-5
+    await invoke("history",action="undo")
+    print("PASS real Walker → Adapted: twice the frame count, same pose, IK and Undo",flush=True)
+    await open_scene("Kiln")
+    readback = await invoke("forge_inspect", model="Source", take="Kiln", at_frame=85)
+    response = readback["motion"]["response"]
+    assert response["cut"] == "volume" and response["collision"] == "debris"
+    assert response["fragment_contacts"] > 0 and response["generated"] == 31
+    args = dict(**readback["guard"], take="KilnClone", recipe=readback["motion"]["recipe"])
+    await invoke("forge_take", **args)
+    await invoke("forge_take", **args, dry_run=False, confirm=True)
+    copy = await invoke("forge_inspect", model="Source", take="KilnClone", at_frame=85)
+    assert copy["motion"]["response"] == response
+    await invoke("history", action="undo")
+    print("PASS Kiln volumetric response and collision readback; clone and undo", flush=True)
+    print("PASS Linnet shade/save/reopen/export; Walker inspect→clone/Undo/Redo/save/reopen",flush=True)
+
+
 async def exercise(session, project, phase):
     await session.initialize()
 
@@ -116,6 +211,20 @@ async def exercise(session, project, phase):
     await invoke("forge_capabilities", operation="missing", fail="FORGE_INVALID")
     state = await invoke("forge_inspect")
     assert state["scene_id"] and isinstance(state["version"], int), state
+    if phase == "studio":
+        arch = dict(model="Arch",scene_id=state["scene_id"],version=state["version"],create=True,
+                    operations=[dict(op="box",part="Left",at=[-1,0,0]),dict(op="box",part="Right",at=[1,0,0]),
+                                dict(op="bridge",part="Arch",first=dict(part="Left",face=1),second=dict(part="Right",face=0),
+                                     rise=.32,drift=-.16,waist=.85,segments=8,weld=True)])
+        await invoke("forge_edit",**arch)
+        await invoke("forge_edit",**arch,dry_run=False,confirm=True)
+        arc = await invoke("forge_inspect",model="Arch",part="Arch")
+        assert arc["triangles"] > 24
+        await invoke("history",action="undo")
+        # Save only the dedicated, temporary lab after undo; do not bypass other dirty scene checks.
+        await invoke("scene",action="save",confirm=True)
+        await studio_regressions(invoke, project)
+        return
     if phase == "readonly":
         assert (await invoke("status"))["permissions"]["edit"] is False
         for tool, extras in [
@@ -124,6 +233,8 @@ async def exercise(session, project, phase):
             ("forge_export", {"path": "res://denied.glb", "confirm": True}),
         ]:
             await invoke(tool, **stamp(state), **extras, fail="PERMISSION_REQUIRED")
+        await invoke("forge_take", model="Probe", take="Cut", recipe={}, scene_id=state["scene_id"],
+                     version=state["version"], source_id="0", fail="PERMISSION_REQUIRED")
         await invoke("forge_render")
         await invoke("forge_render", settings={"mode": "Render"}, fail="PERMISSION_REQUIRED")
         assert not (project / "denied.glb").exists()
@@ -227,6 +338,40 @@ async def exercise(session, project, phase):
     assert human["selection"]["face"] == 4 and human["polygons"] == 6, human
     assert human["geometry"]["faces"][4]["normal"] == [0, 0, 1]
     src = stamp(human, True)
+    source = dict(src, take="Sway", recipe={"keys": [
+        {"bone": "Box1", "frame": 0, "xyz": [0, 0, 0]},
+        {"bone": "Box1", "frame": 12, "xyz": [0, 33, 5]},
+    ]})
+    assert (await invoke("forge_take", **source))["hidden"] == ["Model1"]
+    await invoke("forge_take", **source, dry_run=False, fail="CONFIRM_REQUIRED")
+    await invoke("forge_take", **dict(source, recipe={"keys": [
+        {"bone": "Missing", "frame": 0, "xyz": [0, 0, 0]}]}), fail="FORGE_INVALID")
+    await invoke("forge_take", **source, dry_run=False, confirm=True)
+    await invoke("forge_take", **source, fail="STALE_VERSION")
+    assert (await invoke("forge_inspect"))["takes"] == [{"name": "Sway", "visible": True}]
+    pose = (await invoke("forge_inspect", model="Model1", take="Sway", at_frame=12))["motion"]
+    assert abs(pose["joints"][0]["orientation_deg"][1] - 33.0) < .02, pose
+    assert len(pose["recipe"]["keys"]) == 2
+    await invoke("forge_inspect", take="Sway", at_frame=1000, fail="FORGE_INVALID")
+    await invoke("history", action="undo")
+    assert not (await invoke("forge_inspect"))["takes"]
+    await invoke("history", action="redo")
+    assert (await invoke("forge_inspect"))["takes"][0]["visible"]
+    await invoke("history", action="undo")
+    human = await invoke("forge_inspect", part="Box1")
+    await invoke("forge_view", **stamp(human), part="Box1", face=4, view="Studio")
+    src = stamp(human, True)
+    foil = dict(src, take="Foil", recipe={
+        "flows": [{"kind": "leaves", "count": 16}],
+        "panel": {"part": "Box1", "material": "clay", "contact_fx": "dust",
+                  "hits": [{"frame": 8, "u": .36, "v": .55, "force": 1.65}]}
+    })
+    await invoke("forge_take", **foil, dry_run=False, confirm=True)
+    split = (await invoke("forge_inspect", take="Foil", at_frame=12))["motion"]
+    assert 0 < split["response"]["detached"] < split["response"]["generated"], split
+    assert split["recipe"]["flows"][0]["count"] == 16
+    await invoke("history", action="undo")
+    src = stamp(await invoke("forge_inspect", part="Box1"), True)
     ops = [
         {"op": "extrude", "part": "Box1", "face": 4, "distance": 0.2, "inset": 0.38},
         {"op": "finish", "part": "Box1", "face": 4, "finish": "oxide"},
@@ -954,12 +1099,18 @@ enabled=PackedStringArray("res://addons/cage_forge/plugin.cfg","res://addons/fre
 renderer/rendering_method="gl_compatibility"
 """)
         (project / "lab.tscn").write_text('[gd_scene format=3]\n\n[node name="ModelLab" type="Node3D"]\n')
+        if opts.studio_regressions:
+            for name in ("Walker.tscn", "Linnet.tscn", "Kiln.tscn"):
+                shutil.copyfile(opts.studio_regressions / name, project / name)
         for extra in [[], ["--forge"]]:
             subprocess.run([sys.executable, HERE / "install.py", "--project", project, *extra], check=True)
         params = StdioServerParameters(
             command=sys.executable, args=[str(HERE / "server.py"), "--project", str(project)]
         )
-        for phase in ["compact"] if opts.compact_x11 or opts.fillet_x11 else ["fresh", "reopen", "readonly"]:
+        phases = ["studio"] if opts.studio_regressions else (
+            ["compact"] if opts.compact_x11 or opts.fillet_x11 else ["fresh", "reopen", "readonly"]
+        )
+        for phase in phases:
             env = dict(
                 os.environ,
                 HOME=temp,

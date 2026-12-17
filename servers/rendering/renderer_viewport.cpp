@@ -900,6 +900,11 @@ void RendererViewport::draw_viewports(bool p_swap_buffers) {
 
 				// and draw viewport
 				_draw_viewport(vp);
+				// A mono interface can return no borrowed attachments on
+				// this frame. Finish the owned chain for parent samplers.
+				if (vp->render_target_color_mipmaps) {
+					RSG::texture_storage->render_target_generate_color_mipmaps(vp->render_target);
+				}
 
 				// commit our eyes
 				Vector<RenderingServerTypes::BlitToScreen> blits = xr_interface->post_draw_viewport(vp->render_target, vp->viewport_to_screen_rect);
@@ -925,8 +930,11 @@ void RendererViewport::draw_viewports(bool p_swap_buffers) {
 		{
 			RSG::scene->set_debug_draw_mode(vp->debug_draw);
 
-			// render standard mono camera
+			// Render the standard mono camera before generating any levels its parent can sample.
 			_draw_viewport(vp);
+			if (vp->render_target_color_mipmaps) {
+				RSG::texture_storage->render_target_generate_color_mipmaps(vp->render_target);
+			}
 
 			if (vp->viewport_to_screen != DisplayServerEnums::INVALID_WINDOW_ID && (!vp->viewport_render_direct_to_screen || !RSG::rasterizer->is_low_end())) {
 				//copy to screen if set as such
@@ -1014,6 +1022,9 @@ void RendererViewport::viewport_set_use_xr(RID p_viewport, bool p_use_xr) {
 	// re-configured when enabling XR in draw_viewports().
 	if (!p_use_xr) {
 		viewport->view_count = 1;
+		// If rendering is paused or the XR interface still owns its images,
+		// there may not be a final XR frame to return the borrowed attachments.
+		RSG::texture_storage->render_target_set_override(viewport->render_target, RID(), RID(), RID(), RID());
 		_configure_3d_render_buffers(viewport);
 	}
 }
@@ -1395,7 +1406,17 @@ void RendererViewport::viewport_set_msaa_2d(RID p_viewport, RSE::ViewportMSAA p_
 		return;
 	}
 	viewport->msaa_2d = p_msaa;
-	RSG::texture_storage->render_target_set_msaa(viewport->render_target, p_msaa);
+	RSE::ViewportMSAA effective_msaa = p_msaa;
+	if (RD::get_singleton() && p_msaa != RSE::VIEWPORT_MSAA_DISABLED) {
+		const uint32_t mask = RD::get_singleton()->get_device_capabilities().framebuffer_sample_counts;
+		while (effective_msaa > RSE::VIEWPORT_MSAA_DISABLED && (mask & (1u << effective_msaa)) == 0) {
+			effective_msaa = RSE::ViewportMSAA(int(effective_msaa) - 1);
+		}
+		if (effective_msaa != p_msaa) {
+			WARN_PRINT_ONCE(vformat("Unsupported 2D framebuffer sample count %d; using %d instead.", 1u << p_msaa, 1u << effective_msaa));
+		}
+	}
+	RSG::texture_storage->render_target_set_msaa(viewport->render_target, effective_msaa);
 }
 
 void RendererViewport::viewport_set_msaa_3d(RID p_viewport, RSE::ViewportMSAA p_msaa) {
@@ -1419,6 +1440,28 @@ void RendererViewport::viewport_set_use_hdr_2d(RID p_viewport, bool p_use_hdr_2d
 	viewport->use_hdr_2d = p_use_hdr_2d;
 	RSG::texture_storage->render_target_set_use_hdr(viewport->render_target, p_use_hdr_2d);
 	_configure_3d_render_buffers(viewport);
+}
+
+void RendererViewport::viewport_set_render_target_color_mipmaps(RID p_viewport, bool p_enabled) {
+	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+	ERR_FAIL_NULL(viewport);
+	if (viewport->render_target_color_mipmaps == p_enabled) {
+		return;
+	}
+	viewport->render_target_color_mipmaps = p_enabled;
+	if (RSG::texture_storage->render_target_set_color_mipmaps(viewport->render_target, p_enabled)) {
+		_configure_3d_render_buffers(viewport);
+	}
+}
+
+void RendererViewport::viewport_set_render_target_color_mipmap_filter(RID p_viewport, RSE::ViewportColorMipmapFilter p_filter) {
+	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+	ERR_FAIL_NULL(viewport);
+	ERR_FAIL_INDEX(p_filter, RSE::VIEWPORT_COLOR_MIPMAP_FILTER_MAX);
+	if (RSG::rasterizer->is_low_end() && p_filter != RSE::VIEWPORT_COLOR_MIPMAP_FILTER_LEGACY) {
+		WARN_PRINT_ONCE("Area viewport mipmap filters require a RenderingDevice renderer; using the Compatibility filter.");
+	}
+	RSG::texture_storage->render_target_set_color_mipmap_filter(viewport->render_target, p_filter);
 }
 
 bool RendererViewport::viewport_is_using_hdr_2d(RID p_viewport) const {

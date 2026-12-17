@@ -37,6 +37,8 @@ func reset(which, doc, part, face = -1, edge = []):
 		_rails()
 	elif which == "Fillet":
 		_fillet(edge)
+	elif which == "Bridge":
+		_bridge()
 	elif which == "Round":
 		_round()
 	else:
@@ -249,7 +251,7 @@ func _surface():
 	var n = LineEdit.new()
 	n.placeholder_text = "Name e.g. Anodized"
 	body.add_child(n)
-	var m = menu(["PBR", "Brushed"] + K.Materials.Maps.TYPES)
+	var m = menu(K.Materials.TYPES)
 	edit_fields = {"id": n, "type": m}
 	for key in ["color", "metallic", "roughness", "emission", "energy", "grain", "grain_scale"]:
 		var row = line()
@@ -281,7 +283,7 @@ func _surface_values(i):
 	var id = selector.get_item_text(i) if i else ""
 	edit_fields.id.text = id
 	var style = state.doc.get("materials", {}).get(id, K.Materials.DEFAULT)
-	edit_fields.type.select((["PBR", "Brushed"] + K.Materials.Maps.TYPES).find(style.type))
+	edit_fields.type.select(K.Materials.TYPES.find(style.type))
 	for key in ["color", "metallic", "roughness", "emission", "energy", "grain", "grain_scale"]:
 		var component = edit_fields[key]
 		if component is ColorPickerButton:
@@ -582,6 +584,66 @@ func _rail_operation():
 
 # A separate local-world preview. All work happens on copies; never bind
 # draft geometry to the saved mesh or put provisional edits on the stack.
+func _bridge():
+	var p = state.doc.parts[state.part]
+	var f = p.f[state.face]
+	var normal = K.normal(p,f)
+	var pivot = K.center(p,f)
+	state.links = []
+	var choices = []
+	for id in state.doc.parts:
+		if id == state.part:
+			continue
+		var q = state.doc.parts[id]
+		for i in q.f.size():
+			var target = q.f[i]
+			if normal.dot(K.normal(q,target)) > -0.866025:
+				continue
+			var gap = normal.dot(K.center(q,target)-pivot)
+			if gap <= 0.0001:
+				continue
+			state.links.append({"part":id,"face":i})
+			choices.append("%s   f%d    ·    %.4f gap" % [id,i,gap])
+	label("BRIDGE    /    %s    f%d" % [state.part,state.face])
+	if not choices:
+		label("No matching caps. Choose another face or part.\nUse opposing faces with a clear gap and up to 30° tilt.")
+		button("Close",hide)
+		return
+	state.target = menu(choices)
+	var bar = line()
+	label("Spans",bar)
+	state.spans = spin(1,8,1,6,bar)
+	label("Waist ×",bar)
+	state.waist = spin(0.1,3,0.01,0.85,bar)
+	bar = line()
+	label("Rise ×",bar)
+	state.rise = spin(-1,1,.01,0,bar)
+	label("Drift ×",bar)
+	state.drift = spin(-1,1,.01,0,bar)
+	label("Bend at midspan, in fractions of the gap. Use 3+ spans.")
+	var finishes = K.palette(state.doc).keys()
+	state.finish = menu(finishes,finishes.find(p.m[state.face]))
+	state.join = CheckBox.new()
+	state.join.text = "Weld into one solid (replaces both source parts)"
+	body.add_child(state.join)
+	label("Off: keep sources and add an independent collar.\nOn: remove inner caps and merge topology.\nCtrl+Z restores both sources.")
+	var k = 1
+	while state.doc.parts.has("Bridge"+str(k)):
+		k += 1
+	state.connector = "Bridge"+str(k)
+	bar = line()
+	button("Preview",_open_preview,bar)
+	state.commit = button("Create "+state.connector,func(): apply_ops.emit([_bridge_op()]),bar)
+	button("Cancel",hide,bar)
+
+
+func _bridge_op():
+	return {"op":"bridge","part":state.connector,"segments":int(read_number(state.spans)),
+		"first":{"part":state.part,"face":state.face},"second":state.links[state.target.selected],
+		"rise":read_number(state.rise),"drift":read_number(state.drift),
+		"waist":read_number(state.waist),"weld":state.join.button_pressed,"finish":state.finish.text}
+
+
 func _open_preview():
 	if state.has("preview"):
 		_preview()
@@ -632,10 +694,12 @@ func _schedule_preview(_value = null):
 func _preview():
 	if not state.has("preview") or not visible:
 		return
-	var operation = _fillet_operation() if kind == "Fillet" else _rail_operation()
+	var operation = _bridge_op() if kind == "Bridge" else (_fillet_operation() if kind == "Fillet" else _rail_operation())
 	var local = K.empty()
 	local.parts[state.part] = state.doc.parts[state.part]
 	local["materials"] = state.doc.get("materials", {})
+	if kind == "Bridge":
+		local.parts[operation.second.part] = state.doc.parts[operation.second.part]
 	var result = K.plan(local, [operation])
 	if result.has("error"):
 		show_issue(result.hint)
@@ -647,6 +711,9 @@ func _preview():
 		% [info.vertices, info.triangles]
 	)
 	state.report.tooltip_text = ""
+	if kind == "Bridge":
+		state.commit.disabled = false
+		state.report.text = "%d triangles · %d closed shells\nApply records one undo step." % [info.triangles,info.evaluated_shells]
 	if kind == "Fillet":
 		var info_ = result.bevels[0]
 		var width = "Width %.6f" % info_.width
@@ -665,7 +732,7 @@ func show_issue(reason):
 	state.preview.display.mesh = null
 	state.report.text = reason
 	state.report.tooltip_text = reason
-	if kind == "Fillet":
+	if kind in ["Bridge","Fillet"]:
 		state.commit.disabled = true
 
 

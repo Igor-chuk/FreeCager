@@ -119,6 +119,7 @@ CopyEffects::CopyEffects(BitField<RasterEffects> p_raster_effects) {
 		copy_modes.push_back("\n#define MODE_PANORAMA_TO_DP\n"); // COPY_TO_FB_COPY_PANORAMA_TO_DP
 		copy_modes.push_back("\n#define MODE_TWO_SOURCES\n"); // COPY_TO_FB_COPY2
 		copy_modes.push_back("\n#define MODE_SET_COLOR\n"); // COPY_TO_FB_SET_COLOR
+		copy_modes.push_back("\n#define MODE_DOWNSAMPLE_AREA\n"); // COPY_TO_FB_DOWNSAMPLE_AREA
 		copy_modes.push_back("\n#define USE_MULTIVIEW\n"); // COPY_TO_FB_MULTIVIEW
 		copy_modes.push_back("\n#define USE_MULTIVIEW\n#define MODE_TWO_SOURCES\n"); // COPY_TO_FB_MULTIVIEW_WITH_DEPTH
 
@@ -605,6 +606,30 @@ void CopyEffects::copy_to_atlas_fb(RID p_source_rd_texture, RID p_dest_framebuff
 	RD::get_singleton()->draw_list_bind_index_array(draw_list, material_storage->get_quad_index_array());
 	RD::get_singleton()->draw_list_set_push_constant(draw_list, &copy_to_fb.push_constant, sizeof(CopyToFbPushConstant));
 	RD::get_singleton()->draw_list_draw(draw_list, true);
+}
+
+void CopyEffects::downsample_area_to_fb(RID p_source, RID p_dest_framebuffer, const Size2i &p_size, bool p_linearize_srgb) {
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+	ERR_FAIL_NULL(uniform_set_cache);
+	ERR_FAIL_NULL(material_storage);
+	ERR_FAIL_COND(p_dest_framebuffer.is_null());
+
+	const RID shader = copy_to_fb.shader.version_get_shader(copy_to_fb.shader_version, COPY_TO_FB_DOWNSAMPLE_AREA);
+	ERR_FAIL_COND(shader.is_null());
+	const RID sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	const RD::Uniform source(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ sampler, p_source }));
+	CopyToFbPushConstant params = {};
+	params.flags = p_linearize_srgb ? COPY_TO_FB_FLAG_SRGB : 0;
+
+	RD *rd = RD::get_singleton();
+	const RD::DrawListID draw_list = rd->draw_list_begin(p_dest_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, Rect2i(Point2i(), p_size));
+	rd->draw_list_bind_render_pipeline(draw_list, copy_to_fb.pipelines[COPY_TO_FB_DOWNSAMPLE_AREA].get_render_pipeline(RD::INVALID_ID, rd->framebuffer_get_format(p_dest_framebuffer)));
+	rd->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, source), 0);
+	rd->draw_list_bind_index_array(draw_list, material_storage->get_quad_index_array());
+	rd->draw_list_set_push_constant(draw_list, &params, sizeof(CopyToFbPushConstant));
+	rd->draw_list_draw(draw_list, true);
+	rd->draw_list_end();
 }
 
 void CopyEffects::copy_to_fb_rect(RID p_source_rd_texture, RID p_dest_framebuffer, const Rect2i &p_rect, bool p_flip_y, bool p_force_luminance, bool p_alpha_to_zero, bool p_srgb, RID p_secondary, bool p_multiview, bool p_alpha_to_one, bool p_linear, bool p_normal, const Rect2 &p_src_rect, float p_linear_luminance_multiplier, bool p_bilinear_filtering) {

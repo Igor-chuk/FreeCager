@@ -915,10 +915,18 @@ public:
 		UPDATE_ALWAYS
 	};
 
+	enum ColorMipmapFilter {
+		COLOR_MIPMAP_FILTER_LEGACY = RSE::VIEWPORT_COLOR_MIPMAP_FILTER_LEGACY,
+		COLOR_MIPMAP_FILTER_AREA_DATA = RSE::VIEWPORT_COLOR_MIPMAP_FILTER_AREA_DATA,
+		COLOR_MIPMAP_FILTER_AREA_LINEAR_COLOR = RSE::VIEWPORT_COLOR_MIPMAP_FILTER_AREA_LINEAR_COLOR,
+	};
+
 private:
 	UpdateMode update_mode = UPDATE_WHEN_VISIBLE;
 	ClearMode clear_mode = CLEAR_MODE_ALWAYS;
 	bool size_2d_override_stretch = false;
+	bool render_target_color_mipmaps = false;
+	ColorMipmapFilter color_mipmap_filter = COLOR_MIPMAP_FILTER_LEGACY;
 
 	void _internal_set_size(const Size2i &p_size, const int p_view_count = 1, bool p_force = false);
 
@@ -947,6 +955,11 @@ public:
 	void set_clear_mode(ClearMode p_mode);
 	ClearMode get_clear_mode() const;
 
+	void set_render_target_color_mipmaps(bool p_enable);
+	bool is_render_target_color_mipmaps_enabled() const;
+	void set_render_target_color_mipmap_filter(ColorMipmapFilter p_filter);
+	ColorMipmapFilter get_render_target_color_mipmap_filter() const;
+
 	virtual Transform2D get_screen_transform_internal(bool p_absolute_position = false) const override;
 	virtual Transform2D get_popup_base_transform() const override;
 	virtual Viewport *get_section_root_viewport() const override;
@@ -968,6 +981,7 @@ VARIANT_ENUM_CAST(Viewport::SDFOversize);
 VARIANT_ENUM_CAST(Viewport::VRSMode);
 VARIANT_ENUM_CAST(Viewport::VRSUpdateMode);
 VARIANT_ENUM_CAST(SubViewport::ClearMode);
+VARIANT_ENUM_CAST(SubViewport::ColorMipmapFilter);
 VARIANT_ENUM_CAST(Viewport::RenderInfo);
 VARIANT_ENUM_CAST(Viewport::RenderInfoType);
 VARIANT_ENUM_CAST(Viewport::DefaultCanvasItemTextureFilter);

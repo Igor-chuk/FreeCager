@@ -164,6 +164,19 @@ void RenderSceneBuffersRD::configure(const RenderSceneBuffersConfiguration *p_co
 
 	scaling_3d_mode = p_config->get_scaling_3d_mode();
 	msaa_3d = p_config->get_msaa_3d();
+	if (msaa_3d != RSE::VIEWPORT_MSAA_DISABLED) {
+		// Resolve and shader sample loops must agree with the driver. Some
+		// Vulkan devices support 1x and 4x but not 2x; never resolve a 1x image.
+		// Change only the effective render buffers, not the Viewport request.
+		const uint32_t mask = RD::get_singleton()->get_device_capabilities().framebuffer_sample_counts;
+		const RSE::ViewportMSAA requested = msaa_3d;
+		while (msaa_3d > RSE::VIEWPORT_MSAA_DISABLED && (mask & (1u << msaa_to_samples(msaa_3d))) == 0) {
+			msaa_3d = RSE::ViewportMSAA(int(msaa_3d) - 1);
+		}
+		if (msaa_3d != requested) {
+			WARN_PRINT_ONCE(vformat("Unsupported 3D framebuffer sample count %d; using %d instead.", 1u << msaa_to_samples(requested), 1u << msaa_to_samples(msaa_3d)));
+		}
+	}
 	screen_space_aa = p_config->get_screen_space_aa();
 
 	fsr_sharpness = p_config->get_fsr_sharpness();

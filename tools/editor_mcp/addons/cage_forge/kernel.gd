@@ -41,6 +41,7 @@ const FINISH = {
 const CREATE = ["box", "cylinder", "loft", "profile", "lathe", "tube", "rails"]
 const BASE = ["op", "part"]
 const OPTIONS = {
+	"bridge": ["first","second","segments","waist","rise","drift","weld","finish"],
 	"box": ["size", "at", "rotate", "finish", "chamfer"],
 	"cylinder": ["length", "radius", "sides", "at", "rotate", "finish"],
 	"loft": ["rings", "sides", "chamfer", "at", "rotate", "finish"],
@@ -747,6 +748,157 @@ static func fillet(p, a, feedback):
 	return ""
 
 
+## Mouths keep their original boundary vertices. The intermediate profiles
+## sample both closed perimeters; the end seams are advanced as a zipper.
+static func rim(end):
+	end.arc = [0.0]
+	var perimeter = 0.0
+	for i in end.ids.size():
+		var a = end.shell.v[end.ids[i]]
+		var b = end.shell.v[end.ids[(i+1)%end.ids.size()]]
+		perimeter += a.distance_to(b)
+		end.arc.append(perimeter)
+	for i in end.arc.size():
+		end.arc[i] /= perimeter
+
+
+static func rim_at(end, fraction):
+	var i = clampi(end.arc.bsearch(fraction,false)-1,0,end.ids.size()-1)
+	var weight = inverse_lerp(end.arc[i],end.arc[i+1],fraction)
+	return end.shell.v[end.ids[i]].lerp(end.shell.v[end.ids[(i+1)%end.ids.size()]],weight)
+
+
+static func zipper(out, a, b, u, v, mat):
+	var i = 0
+	var j = 0
+	while i<a.size() or j<b.size():
+		var lo = a[i%a.size()]
+		var hi = b[j%b.size()]
+		var d0 = (u[i]+u[i+1])*0.5 if i<a.size() else INF
+		var d1 = (v[j]+v[j+1])*0.5 if j<b.size() else INF
+		if d0<=d1:
+			i += 1
+			add_face(out,[lo,a[i%a.size()],hi],mat)
+		else:
+			j += 1
+			add_face(out,[lo,b[j%b.size()],hi],mat)
+
+
+## Two distinct modes: a separate fitted collar or one contiguous manifold.
+## Restrict the joint to convex, opposed supporting planes. The untouched
+## endpoint solids then lie entirely outside the connector's open slab.
+static func bridge(parts, a, mat):
+	if parts.has(a.part):
+		return "Choose a new connector name."
+	var ends = []
+	for ref in [a.first,a.second]:
+		if not ref is Dictionary or ref.size()!=2 or not identifier(ref.get("part")) or not parts.has(ref.part):
+			return "Reference two existing parts and their cap face IDs."
+		var p = parts[ref.part]
+		if not index(ref.get("face"),p.f.size()):
+			return "Invalid face on "+ref.part
+		var ids = p.f[int(ref.face)]
+		var axis = normal(p,ids)
+		var c = center(p,ids)
+		for point in p.v:
+			if (point-c).dot(axis) > EPS*4:
+				return "Use an outer supporting cap, not a recessed surface."
+		ends.append({"shell":p,"face":int(ref.face),"ids":ids.duplicate(),"axis":axis,"center":c})
+	var left = ends[0]
+	var right = ends[1]
+	var n = maxi(left.ids.size(),right.ids.size())
+	var spans = a.get("segments",4)
+	var waist = a.get("waist",1.0)
+	var weld = a.get("weld",false)
+	var rise = a.get("rise",0.0)
+	var drift = a.get("drift",0.0)
+	if not index(spans,9) or spans < 1 or not number(waist,0.1,3) or not weld is bool:
+		return "Use 1–8 spans, waist 0.1–3 and a boolean weld."
+	if not number(rise,-1,1) or not number(drift,-1,1) or ((rise!=0 or drift!=0) and spans<3):
+		return "An arched collar needs 3–8 spans and a rise / drift within ±1 gap."
+	if a.first.part == a.second.part:
+		return "Use distinct parts."
+	if left.axis.dot(right.axis) > -0.866025:
+		return "Choose opposed caps within 30 degrees of parallel."
+	for end in ends:
+		var other = right if end == left else left
+		for point in other.shell.v:
+			if (point-end.center).dot(end.axis) < EPS*10:
+				return "The complete shells must be separated by both cap planes."
+		rim(end)
+	if weld and (left.shell.get("mods",[]) or right.shell.get("mods",[])):
+		return "Weld requires unmodified shells. Make a separate collar instead."
+	right.ids.reverse()
+	# Match corresponding vertices by minimum squared stretch, without twisting either ring.
+	var shortest = INF
+	var turn = 0
+	rim(right)
+	for offset in right.ids.size():
+		var distance = 0.0
+		for i in n:
+			var u = float(i)/n
+			distance += rim_at(left,u).distance_squared_to(rim_at(right,fposmod(u+right.arc[offset],1.0)))
+		if distance < shortest:
+			shortest = distance
+			turn = offset
+	right.ids = right.ids.slice(turn)+right.ids.slice(0,turn)
+	rim(right)
+	var out = {"v":[],"f":[],"m":[]}
+	var rings = []
+	for end in ends:
+		if weld:
+			var start = out.v.size()
+			out.v.append_array(end.shell.v)
+			rings.append(end.ids.map(func(i): return i+start))
+			for j in end.shell.f.size():
+				if j != end.face:
+					add_face(out,end.shell.f[j].map(func(i): return i+start),end.shell.m[j])
+		else:
+			var ids = range(out.v.size(),out.v.size()+end.ids.size())
+			rings.append(ids)
+			for i in end.ids:
+				out.v.append(end.shell.v[i])
+			var cap = ids.duplicate()
+			if end == left:
+				cap.reverse()
+			add_face(out,cap,mat)
+	# Quartic centreline leaves both supporting caps in the original
+	# direction. Project offsets perpendicular to the centre chord so
+	# ring stations never reverse, even for a vertical connection.
+	var chord = right.center-left.center
+	var axis = chord.normalized()
+	var up = (Vector3.UP if absf(axis.y)<.98 else Vector3.FORWARD).slide(axis).normalized()
+	var bend = chord.length()*(up*rise+axis.cross(up)*drift)
+	var prev = rings[0]
+	var arc = left.arc
+	var regular = range(n+1).map(func(i):return float(i)/n)
+	for k in range(1,int(spans)+1):
+		var next = rings[1]
+		if k < spans:
+			var t = float(k)/spans
+			var c = left.center.lerp(right.center,t)+bend*pow(4.*t*(1.-t),2)
+			var ease = smoothstep(0,1,t)
+			var scale = 1.0 + (waist-1.0)*pow(sin(PI*t),2)
+			next = range(out.v.size(),out.v.size()+n)
+			for i in n:
+				var p = rim_at(left,regular[i])-left.center
+				var q = rim_at(right,regular[i])-right.center
+				var vertex = c+p.lerp(q,ease)*scale
+				for end in ends:
+					if (vertex-end.center).dot(end.axis) <= EPS:
+						return "Collar would cut into a cap. Increase the gap or reduce the waist."
+				out.v.append(vertex)
+		var upper = right.arc if k == int(spans) else regular
+		zipper(out,prev,next,arc,upper,mat)
+		arc = upper
+		prev = next
+	if weld:
+		parts.erase(a.first.part)
+		parts.erase(a.second.part)
+	parts[a.part] = out
+	return ""
+
+
 static func step(doc, a, feedback = []):
 	if (
 		not a is Dictionary
@@ -778,7 +930,9 @@ static func step(doc, a, feedback = []):
 	var id = a.part
 	var parts = doc.parts
 	var err = ""
-	if a.op in CREATE:
+	if a.op == "bridge":
+		err = bridge(parts,a,mat)
+	elif a.op in CREATE:
 		var replace = a.get("replace", false)
 		if not replace is bool:
 			return "Replace must be true or false."

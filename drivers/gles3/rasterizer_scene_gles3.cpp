@@ -1643,7 +1643,7 @@ void RasterizerSceneGLES3::_setup_environment(const RenderDataGLES3 *p_render_da
 		scene_state.data.fog_depth_end = environment_get_fog_depth_end(p_render_data->environment) > 0.0 ? environment_get_fog_depth_end(p_render_data->environment) : scene_state.data.z_far;
 		scene_state.data.fog_depth_begin = MIN(environment_get_fog_depth_begin(p_render_data->environment), scene_state.data.fog_depth_end - 0.001);
 		scene_state.data.fog_height_density = environment_get_fog_height_density(p_render_data->environment);
-		scene_state.data.fog_aerial_perspective = environment_get_fog_aerial_perspective(p_render_data->environment);
+		scene_state.data.fog_aerial_perspective = env_bg == RSE::ENV_BG_SKY ? environment_get_fog_aerial_perspective(p_render_data->environment) : 0.0f;
 
 		Color fog_color = environment_get_fog_light_color(p_render_data->environment).srgb_to_linear();
 		float fog_energy = environment_get_fog_light_energy(p_render_data->environment);
@@ -2441,6 +2441,13 @@ void RasterizerSceneGLES3::render_scene(const Ref<RenderSceneBuffers> &p_render_
 		render_data.camera_visible_layers = p_camera_data->visible_layers;
 		render_data.main_cam_transform = p_camera_data->main_transform;
 
+		const Plane &clip_plane = p_camera_data->render_clip_plane;
+		if (clip_plane.normal != Vector3()) {
+			const Transform3D &camera_transform = render_data.cam_transform;
+			const Vector3 normal = camera_transform.basis.transposed().xform(clip_plane.normal);
+			render_data.camera_clip_plane = Vector4(normal.x, normal.y, normal.z, clip_plane.normal.dot(camera_transform.origin) - clip_plane.d);
+		}
+
 		render_data.view_count = p_camera_data->view_count;
 		for (uint32_t v = 0; v < p_camera_data->view_count; v++) {
 			render_data.view_eye_offset[v] = p_camera_data->view_offset[v].origin;
@@ -2633,8 +2640,10 @@ void RasterizerSceneGLES3::render_scene(const Ref<RenderSceneBuffers> &p_render_
 		bool sky_ambient = ambient_source == RSE::ENV_AMBIENT_SOURCE_SKY;
 		sky_ambient |= ambient_source == RSE::ENV_AMBIENT_SOURCE_BG && bg_mode == RSE::ENV_BG_SKY;
 
-		// setup sky if used for ambient, reflections, or background
-		if (draw_sky || draw_sky_fog_only || sky_reflections || sky_ambient) {
+		bool sky_aerial_fog = bg_mode == RSE::ENV_BG_SKY && environment_get_fog_enabled(render_data.environment) && environment_get_fog_aerial_perspective(render_data.environment) > 0.0f;
+
+		// Aerial fog still needs the sky cubemap when IBL is disabled.
+		if (draw_sky || draw_sky_fog_only || sky_reflections || sky_ambient || sky_aerial_fog) {
 			RENDER_TIMESTAMP("Setup Sky");
 			Projection projection = render_data.cam_projection;
 
@@ -2643,7 +2652,7 @@ void RasterizerSceneGLES3::render_scene(const Ref<RenderSceneBuffers> &p_render_
 			_setup_sky(&render_data, *render_data.lights, projection, render_data.cam_transform, screen_size);
 
 			if (environment_get_sky(render_data.environment).is_valid()) {
-				if (sky_reflections || sky_ambient) {
+				if (sky_reflections || sky_ambient || sky_aerial_fog) {
 					_update_sky_radiance(render_data.environment, projection, render_data.cam_transform, sky_energy_multiplier);
 				}
 			} else {
@@ -3185,6 +3194,20 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 	// Specializations constants used by all instances in the scene.
 	uint64_t base_spec_constants = p_params->spec_constant_base_flags;
 
+#ifdef GL_API_ENABLED
+	bool restore_clip_distance = false;
+	if constexpr (p_pass_mode == PASS_MODE_COLOR || p_pass_mode == PASS_MODE_COLOR_TRANSPARENT || p_pass_mode == PASS_MODE_DEPTH || p_pass_mode == PASS_MODE_MOTION_VECTORS) {
+		if (p_render_data->camera_clip_plane != Vector4() && RasterizerUtilGLES3::is_gles_over_gl()) {
+			base_spec_constants |= SceneShaderGLES3::USE_CAMERA_CLIP_PLANE;
+			// Primitive clipping occurs before rasterization and does not disable early depth tests.
+			restore_clip_distance = !glIsEnabled(GL_CLIP_DISTANCE0);
+			if (restore_clip_distance) {
+				glEnable(GL_CLIP_DISTANCE0);
+			}
+		}
+	}
+#endif
+
 	if constexpr (p_pass_mode == PASS_MODE_COLOR || p_pass_mode == PASS_MODE_COLOR_TRANSPARENT) {
 		GLES3::TextureStorage *texture_storage = GLES3::TextureStorage::get_singleton();
 		GLES3::Config *config = GLES3::Config::get_singleton();
@@ -3694,6 +3717,9 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 				}
 
 				material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::OPAQUE_PREPASS_THRESHOLD, opaque_prepass_threshold, shader->version, instance_variant, spec_constants);
+				if (spec_constants & SceneShaderGLES3::USE_CAMERA_CLIP_PLANE) {
+					material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::CAMERA_CLIP_PLANE, p_render_data->camera_clip_plane, shader->version, instance_variant, spec_constants);
+				}
 			}
 
 			// Pass in lighting uniforms.
@@ -4022,7 +4048,13 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 		}
 	}
 
-	// Make the actual redraw request
+#ifdef GL_API_ENABLED
+	if (restore_clip_distance) {
+		glDisable(GL_CLIP_DISTANCE0);
+	}
+#endif
+
+	// Make the actual redraw request.
 	if (should_request_redraw) {
 		RenderingServerDefault::redraw_request();
 	}

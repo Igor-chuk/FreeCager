@@ -117,6 +117,7 @@ public:
 
 		bool transparent_bg = false;
 		bool use_hdr_2d = false;
+		bool render_target_color_mipmaps = false;
 		float window_output_max_value = 1.0;
 
 		uint32_t canvas_cull_mask = 0xffffffff;
@@ -264,6 +265,8 @@ public:
 	void viewport_set_canvas_transform(RID p_viewport, RID p_canvas, const Transform2D &p_offset);
 	void viewport_set_transparent_background(RID p_viewport, bool p_enabled);
 	void viewport_set_use_hdr_2d(RID p_viewport, bool p_use_hdr_2d);
+	void viewport_set_render_target_color_mipmaps(RID p_viewport, bool p_enabled);
+	void viewport_set_render_target_color_mipmap_filter(RID p_viewport, RSE::ViewportColorMipmapFilter p_filter);
 
 	bool viewport_is_using_hdr_2d(RID p_viewport) const;
 

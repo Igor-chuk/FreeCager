@@ -24,7 +24,7 @@ class SourceFace(BaseModel):
 
 class FinishParameters(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    type: Literal["PBR", "Brushed", "Alloy", "Hide", "Knurl", "Enamel"] | None = None
+    type: Literal["PBR", "Brushed", "Alloy", "Hide", "Knurl", "Enamel", "Lacquer", "Pearlcoat"] | None = None
     color: str | None = Field(None, pattern=r"^#?[a-fA-F0-9]{6}$")
     metallic: float | None = Field(None, ge=0, le=1)
     roughness: float | None = Field(None, ge=0, le=1)
@@ -68,6 +68,7 @@ class Shape(BaseModel):
         "transform",
         "extrude",
         "inset",
+        "bridge",
         "bevel",
         "duplicate",
         "finish",
@@ -76,6 +77,12 @@ class Shape(BaseModel):
         "material",
     ]
     part: Name
+    first: SourceFace | None = None
+    second: SourceFace | None = None
+    waist: float | None = Field(None, ge=0.1, le=3)
+    rise: float | None = Field(None, ge=-1, le=1, description="Bridge: vertical bow at midspan as a fraction of cap distance; use ≥3 segments.")
+    drift: float | None = Field(None, ge=-1, le=1, description="Bridge: signed lateral bow, same units as rise. Uses chord × up.")
+    weld: bool | None = Field(None, description="Merge both parents and bridge into one part. Undo restores parents.")
     params: FinishParameters | None = Field(
         None,
         description="Bounded PBR or built-in procedural shader. For material, part is the new/editable material name.",
@@ -177,13 +184,126 @@ class Shape(BaseModel):
 class RenderLook(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     mode: Literal["Model", "Render"] | None = None
-    lighting: Literal["Neutral", "Warm", "Overcast", "Softbox"] | None = None
+    lighting: Literal["Neutral", "Warm", "Overcast", "Softbox", "Canopy", "Quay"] | None = None
     shadows: bool | None = None
     ground: bool | None = None
     effects: bool | None = None
     key: float | None = Field(None, ge=0.1, le=4)
     exposure: float | None = Field(None, ge=-2, le=2)
     light_yaw: float | None = Field(None, ge=-180, le=180)
+
+
+class MotionData(BaseModel):
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class Joint(MotionData):
+    name: Name
+    pivot: XYZ = Field(description="Absolute pivot in model space.")
+    parent: Name | Literal[""] | None = Field(None, description="Parent joint name; empty or omitted for a root.")
+    min_deg: XYZ | None = None
+    max_deg: XYZ | None = None
+
+
+class Binding(MotionData):
+    part: Name
+    bone: Name
+    second: Name | None = None
+    envelope: float | None = Field(None, ge=0.0001, le=1000, description="Automatic 4-slot gradient around the chain from bone to its descendant second. Radius in model units; do not combine with axis or weight.")
+    weight: float | None = Field(None, ge=0, le=1, description="Fraction for second bone; default .5.")
+    axis: Literal["x", "y", "z"] | None = None
+    start: float | None = None
+    end: float | None = None
+
+
+class Reach(MotionData):
+    tip: Name
+    target: XYZ
+    weight: float = Field(1, ge=0, le=1)
+    iterations: int = Field(10, ge=1, le=32)
+    links: int = Field(2, ge=1, le=16)
+    pole: XYZ | None = Field(None, description="Optional model-space knee/elbow guide for a two-link chain. Orient the bend without changing the end target.")
+
+
+class MotionKey(MotionData):
+    bone: Name
+    frame: int = Field(ge=0, le=36000)
+    xyz: XYZ
+    clip: Name | None = None
+    channel: Literal["translate", "rotate", "scale", "target"] = "rotate"
+    curve: Literal["step", "linear", "cubic"] = "linear"
+
+
+class Contact(MotionData):
+    frame: float = Field(ge=0, le=36000)
+    u: float = Field(ge=0, le=1, description="Fraction across the panel from the left.")
+    v: float = Field(ge=0, le=1, description="Fraction up from the base.")
+    force: float = Field(ge=0.01, le=8)
+
+
+class Panel(MotionData):
+    """Cut one static, closed Forge solid. Up to 4096 triangles, 16 finishes."""
+    cut: Literal["shell", "volume"] | None = Field(
+        None, description="shell: XY prisms; volume: oblique 3D splits with continuous flex."
+    )
+    collision: Literal["floor", "debris"] | None = Field(
+        None, description="floor: analytic bounce; debris: fixed-step fragment proxy contacts."
+    )
+    contact_fx: Literal["none", "dust", "spray"] = "none"
+    part: Name
+    seed: int = Field(137, ge=0, le=2147483647)
+    material: Literal["wood", "glass", "clay", "rubber"] = "wood"
+    support: Literal["bottom", "top", "sides"] = "bottom"
+    count: int = Field(48, ge=8, le=96)
+    floor_y: float | None = None
+    gravity: float = Field(9.81, ge=0.1, le=50)
+    rebound: float = Field(0.18, ge=0, le=1)
+    dent: float | None = Field(None, ge=0, le=1)
+    flex: float | None = Field(None, ge=0, le=1)
+    radius: float = Field(0.24, ge=0.02, le=2)
+    toughness: float = Field(1, ge=0.02, le=100)
+    hits: list[Contact] = Field(default_factory=list, max_length=16)
+
+
+class FlowLayer(MotionData):
+    kind: Literal["dust", "leaves", "spray", "foam"]
+    seed: int = Field(137, ge=0, le=2147483647)
+    count: int = Field(96, ge=1, le=2048)
+    origin: XYZ = (0, 0, 0)
+    wind: XYZ = (0.18, 0, 0)
+    radius: float = Field(0.2, ge=0, le=100)
+    start: float = Field(0, ge=0, le=36000, description="Seconds from start of take.")
+    burst: bool = False
+    floor_y: float = -100
+    life: float | None = Field(None, ge=0.05, le=120)
+    size: float | None = Field(None, ge=0.001, le=100)
+    speed: float | None = Field(None, ge=0, le=100)
+    swirl: float = Field(0.1, ge=-20, le=20)
+    color: str | None = Field(None, pattern=r"^#?[a-fA-F0-9]{6}$")
+    opacity: float | None = Field(None, ge=0, le=1)
+
+
+class ClipTransfer(MotionData):
+    take: Name = Field(description="Sibling Forge take in this scene. Copies authored keys only, never scene scripts.")
+    clip: Name | None = Field(None, description="Defaults to the source take's active clip.")
+    name: Name = Field(description="New unused clip name. Becomes active on the new take.")
+    remap: dict[Name, Name] = Field(default_factory=dict, max_length=256, description="Optional source→destination bone names. Preserve spine/limb parent relationships and IK link counts.")
+
+
+class Take(MotionData):
+    retarget: ClipTransfer | None = Field(None, description="Bake one time-normalized copy from a compatible Forge rig and retain the destination bindings.")
+    panel: Panel | None = None
+    flows: list[FlowLayer] = Field(default_factory=list, max_length=8)
+    fps: int = Field(24, ge=1, le=120)
+    frames: int = Field(48, ge=1, le=36000)
+    loop: bool = True
+    active: Name = "Main"
+    overlay: Name | Literal[""] | None = Field(None, description="Second clip name; empty or omitted to clear the overlay.")
+    mix: float = Field(0.5, ge=0, le=1)
+    keys: list[MotionKey] = Field(default_factory=list, max_length=4096)
+    bones: list[Joint] = Field(default_factory=list, max_length=256)
+    bindings: list[Binding] = Field(default_factory=list, max_length=256)
+    ik: list[Reach] = Field(default_factory=list, max_length=16)
 
 
 def register(server, call):
@@ -214,6 +334,8 @@ def register(server, call):
         offset: Annotated[int, Field(ge=0)] = 0,
         limit: Annotated[int, Field(ge=1, le=128)] = 48,
         guard_only: bool = False,
+        take: str = "",
+        at_frame: Annotated[float, Field(ge=0, le=36000)] = 0,
         measure: Annotated[
             tuple[SourceFace, SourceFace] | None,
             Field(
@@ -227,11 +349,21 @@ def register(server, call):
             ),
         ] = None,
     ) -> t.CallToolResult:
-        """Read Forge models and live human selection, scene_id/version, bounds and counts. Pass part for paged vertices, faces, normals, centers, finishes, editable tube or rail controls and shading. Coordinates are model local; faces are CCW and indices start at zero. guard_only=true returns a lightweight model revision. Reuse guard returned by successful Forge calls or Forge history for the same model: model+scene_id+version for view, include source_id for edit/export/shot. Reinspect after a stale error."""
+        """Pass take and at_frame to inspect the authored recipe on the current source, model-space joints and release counts. This does not read later manual AnimationPlayer changes. Read Forge models and live human selection, scene_id/version, bounds and counts. Pass part for paged vertices, faces, normals, centers, finishes, editable tube or rail controls and shading. Coordinates are model local; faces are CCW and indices start at zero. guard_only=true returns a lightweight model revision. Reuse guard returned by successful Forge calls or Forge history for the same model: model+scene_id+version for view, include source_id for edit/export/shot. Reinspect after a stale error."""
         args = locals().copy()
         if measure is not None:
             args["measure"] = [face.model_dump() for face in measure]
         return await call("forge_inspect", args)
+
+    @server.tool()
+    async def forge_take(
+        model: Name, take: Name, recipe: Take, scene_id: str, version: int, source_id: str,
+        dry_run: bool = True, confirm: bool = False,
+    ) -> t.CallToolResult:
+        """Create a new editable Motion take beside a Forge source. Inspect first. Dry run reports what would be hidden. Apply needs confirm=true and dry_run=false. Keeps source mesh and prior takes hidden; one undo restores visibility. Never saves. Auto rig uses one joint per part. Custom bones are sorted parent-first; bind any unmatched part. Rotate XYZ in degrees, translate by offsets, scale positive, IK target absolute model space. One curve per track."""
+        args = locals().copy()
+        args["recipe"] = recipe.model_dump(mode="json", exclude_none=True)
+        return await call("forge_take", args)
 
     @server.tool()
     async def forge_edit(
@@ -256,7 +388,7 @@ def register(server, call):
             ),
         ] = "",
     ) -> t.CallToolResult:
-        """Atomically model in the active Node3D scene, one undo step. Shape is a union of fields: call forge_capabilities(operation) for the subset allowed per op. Specify create=true for a new direct child. Start dry; apply with dry_run=false AND confirm=true. Use current scene_id/version from forge_inspect; pass source_id for mesh identity. Operations: box/cylinder/loft/profile/lathe/tube/rails, shade, round, material, modifiers, transform (optionally one face/edge/vertex), extrude/inset (cap keeps face ID), bevel (reinspect indices), finish, duplicate, delete. Example: [{"op":"box","part":"Core","size":[2,1,1],"chamfer":0.2},{"op":"extrude","part":"Core","face":1,"distance":0.2,"inset":0.3}]. Never saves the scene."""
+        """Atomically model in the active Node3D scene, one undo step. Shape is a union of fields: call forge_capabilities(operation) for the subset allowed per op. Specify create=true for a new direct child. Start dry; apply with dry_run=false AND confirm=true. Use current scene_id/version from forge_inspect; pass source_id for mesh identity. Operations: box/cylinder/loft/profile/lathe/tube/rails, bridge, shade, round, material, modifiers, transform (optionally one face/edge/vertex), extrude/inset (cap keeps face ID), bevel (reinspect indices), finish, duplicate, delete. Example: [{"op":"box","part":"Core","size":[2,1,1],"chamfer":0.2},{"op":"extrude","part":"Core","face":1,"distance":0.2,"inset":0.3}]. Never saves the scene."""
         args = locals().copy()
         args["operations"] = [op.model_dump(mode="json", by_alias=True, exclude_none=True) for op in operations]
         return await rendered(await call("forge_edit", args))

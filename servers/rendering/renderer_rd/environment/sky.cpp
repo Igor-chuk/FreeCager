@@ -787,6 +787,7 @@ void SkyRD::init() {
 		actions.usage_defines["HALF_RES_COLOR"] = "\n#define USES_HALF_RES_COLOR\n";
 		actions.usage_defines["QUARTER_RES_COLOR"] = "\n#define USES_QUARTER_RES_COLOR\n";
 		actions.render_mode_defines["disable_fog"] = "#define DISABLE_FOG\n";
+		actions.render_mode_defines["authored_srgb"] = "#define CAGE_AUTHORED_SRGB\n";
 		actions.render_mode_defines["use_debanding"] = "#define USE_DEBANDING\n";
 
 		actions.base_texture_binding_index = 1;

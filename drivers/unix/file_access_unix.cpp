@@ -32,6 +32,7 @@
 
 #if defined(UNIX_ENABLED)
 
+#include "core/io/file_access_exclusive.h"
 #include "core/string/ustring.h"
 
 #include <fcntl.h>
@@ -62,6 +63,10 @@ void FileAccessUnix::check_errors(bool p_write) const {
 }
 
 Error FileAccessUnix::open_internal(const String &p_path, int p_mode_flags) {
+	const bool exclusive = (p_mode_flags & FileAccessInternal::CREATE_EXCLUSIVE) != 0;
+	p_mode_flags &= ~FileAccessInternal::CREATE_EXCLUSIVE;
+	ERR_FAIL_COND_V(exclusive && p_mode_flags != WRITE && p_mode_flags != WRITE_READ, ERR_INVALID_PARAMETER);
+
 	_close();
 
 	path_src = p_path;
@@ -115,7 +120,20 @@ Error FileAccessUnix::open_internal(const String &p_path, int p_mode_flags) {
 	}
 #endif
 
-	if (is_backup_save_enabled() && (p_mode_flags == WRITE)) {
+	if (exclusive) {
+		const CharString name = path.utf8();
+		const int fd = ::open(name.get_data(), O_CREAT | O_EXCL | (p_mode_flags == WRITE ? O_WRONLY : O_RDWR), 0666);
+		if (fd == -1) {
+			last_error = errno == EEXIST ? ERR_ALREADY_EXISTS : ERR_FILE_CANT_OPEN;
+			return last_error;
+		}
+		f = fdopen(fd, mode_string);
+		if (f == nullptr) {
+			::close(fd);
+			last_error = ERR_FILE_CANT_OPEN;
+			return last_error;
+		}
+	} else if (is_backup_save_enabled() && (p_mode_flags == WRITE)) {
 		// Set save path to the symlink target, not the link itself.
 		String link;
 		bool is_link = false;

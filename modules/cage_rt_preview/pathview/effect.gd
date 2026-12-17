@@ -57,7 +57,10 @@ func _profile_collect()->void:
 		var marker:=_rd.get_captured_timestamp_name(i)
 		if marker.begins_with(_profile_tag):
 			time[marker.trim_prefix(_profile_tag)]=_rd.get_captured_timestamp_gpu_time(i)
-	var names:=["before_trace","after_trace","after_mask","after_edges","after_filter","after_compose"]
+	var names:=["before_trace","after_trace","after_mask","after_edges","after_filter"]
+	if time.has("after_msaa_capture") and time.has("after_hybrid"):
+		names.append_array(["after_msaa_capture","after_hybrid"])
+	names.append("after_compose")
 	if not time.has_all(names):return
 	var parts:Dictionary={}
 	for i in range(1,names.size()):
@@ -84,6 +87,7 @@ func status()->Dictionary:
 	return v
 
 func _note(v:Dictionary)->void:
+	if not v.get("msaa_correction",false) and _msaa_before.is_valid():_drop_msaa()
 	_lock.lock()
 	_status=v
 	_lock.unlock()
@@ -107,6 +111,7 @@ func dispose()->void:
 func _dispose_gpu()->void:
 	_dead=true
 	if _rd:
+		_drop_msaa()
 		_free(_scene)
 		_release_history()
 		_release_edge()
@@ -309,12 +314,97 @@ func _same_lens(a:Projection,b:Projection,size:Vector2i)->bool:
 			if absf(a[col][row]-b[col][row])>tolerance:return false
 	return true
 
+# The Forward+ transparent pass targets the multisample framebuffer, then
+# resolves it again over the color image. Carry just the signed CAGE change
+# back to those samples, without rewriting raster edge values, depth or alpha.
+# Per-camera scratch only for active single-view MSAA; the existing size
+# gate caps it at 8,388,608 RGBA16F texels (64 MiB).
+var _msaa_before:=RID()
+var _msaa_size:=Vector2i.ZERO
+
+func _drop_msaa()->void:
+	if _msaa_before.is_valid():_rd.free_rid(_msaa_before)
+	_msaa_before=RID()
+	_msaa_size=Vector2i.ZERO
+
+func _prepare_msaa(b:RenderSceneBuffersRD,size:Vector2i,color:RID)->Array[RID]:
+	var surface:=b.get_color_layer(0,true)
+	if not surface.is_valid():return []
+	var surface_format:=_rd.texture_get_format(surface)
+	if surface_format.format!=RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT or surface_format.samples==RenderingDevice.TEXTURE_SAMPLES_1:return []
+	var pass_desc:=RDFramebufferPass.new()
+	pass_desc.color_attachments=PackedInt32Array([0])
+	var fb:=FramebufferCacheRD.get_cache_multipass([surface],[pass_desc],1)
+	if not fb.is_valid():return []
+	var format:=_rd.framebuffer_get_format(fb)
+	var pipeline_key:="msaa_pipe_"+str(format)
+	if not _global.has("msaa_shader"):
+		var src:=RDShaderSource.new()
+		src.source_vertex="""#version 450
+void main(){
+ vec2 uv=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);
+ gl_Position=vec4(uv*2.-1.,0.,1.);
+}"""
+		src.source_fragment="""#version 450
+layout(set=0,binding=0) uniform sampler2D before_hdr;
+layout(set=0,binding=1) uniform sampler2D after_hdr;
+layout(location=0) out vec4 change;
+void main(){
+ ivec2 px=ivec2(gl_FragCoord.xy);
+ change=vec4(texelFetch(after_hdr,px,0).rgb-texelFetch(before_hdr,px,0).rgb,0.);
+}"""
+		var spv:=_rd.shader_compile_spirv_from_source(src)
+		for stage in [RenderingDevice.SHADER_STAGE_VERTEX,RenderingDevice.SHADER_STAGE_FRAGMENT]:
+			var err:=spv.get_stage_compile_error(stage)
+			if not err.is_empty():push_error("CAGE multisample correction: "+err);return []
+		if not _keep(_global,"msaa_shader",_rd.shader_create_from_spirv(spv)).is_valid():return []
+	if not _global.has(pipeline_key):
+		var blend:=RDPipelineColorBlendStateAttachment.new()
+		blend.enable_blend=true
+		blend.src_color_blend_factor=RenderingDevice.BLEND_FACTOR_ONE
+		blend.dst_color_blend_factor=RenderingDevice.BLEND_FACTOR_ONE
+		blend.write_a=false
+		var colors:=RDPipelineColorBlendState.new()
+		colors.attachments=[blend]
+		var samples:=RDPipelineMultisampleState.new()
+		samples.sample_count=surface_format.samples
+		var pipe:=_rd.render_pipeline_create(_global.msaa_shader,format,RenderingDevice.INVALID_ID,RenderingDevice.RENDER_PRIMITIVE_TRIANGLES,RDPipelineRasterizationState.new(),samples,RDPipelineDepthStencilState.new(),colors)
+		if not _keep(_global,pipeline_key,pipe).is_valid():return []
+	if _msaa_size!=size:
+		_drop_msaa()
+		var fmt:=RDTextureFormat.new()
+		fmt.format=surface_format.format
+		fmt.width=size.x;fmt.height=size.y
+		fmt.usage_bits=RenderingDevice.TEXTURE_USAGE_SAMPLING_BIT|RenderingDevice.TEXTURE_USAGE_CAN_COPY_TO_BIT
+		_msaa_before=_rd.texture_create(fmt,RDTextureView.new())
+		if not _msaa_before.is_valid():return []
+		_msaa_size=size
+	var bindings:Array[RDUniform]=[
+		_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE,0,[_global.sampler,_msaa_before]),
+		_uniform(RenderingDevice.UNIFORM_TYPE_SAMPLER_WITH_TEXTURE,1,[_global.sampler,color])]
+	var group:=UniformSetCacheRD.get_cache(_global.msaa_shader,0,bindings)
+	if not group.is_valid():return []
+	# A POST_SKY flag alone doesn't guarantee a fresh resolve in Forward+.
+	if _rd.texture_resolve_multisample(surface,color)!=OK:return []
+	if _rd.texture_copy(color,_msaa_before,Vector3.ZERO,Vector3.ZERO,Vector3(size.x,size.y,1),0,0,0,0)!=OK:return []
+	return [fb,_global[pipeline_key],group]
+
+func _apply_msaa(resources:Array[RID])->bool:
+	var dl:=_rd.draw_list_begin(resources[0])
+	if dl==RenderingDevice.INVALID_ID:return false
+	_rd.draw_list_bind_render_pipeline(dl,resources[1])
+	_rd.draw_list_bind_uniform_set(dl,resources[2],0)
+	_rd.draw_list_draw(dl,false,1,3)
+	_rd.draw_list_end()
+	return true
+
 func _render_callback(_kind:int,data:RenderData)->void:
 	if _dead:return
 	_lock.lock()
 	var state:=_state
 	_lock.unlock()
 	if state.is_empty() or not state.get("on",false):
+		if _msaa_before.is_valid():_drop_msaa()
 		_last_key=[]
 		return
 	_rd=RenderingServer.get_rendering_device()
@@ -325,7 +415,8 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	if size.x<2 or size.y<2 or size.x*size.y>8388608:
 		_note({"backend":"raster","reason":"size_out_of_bounds"});return
 	var color:=b.get_color_layer(0);var depth:=b.get_depth_layer(0)
-	if not color.is_valid() or not depth.is_valid():return
+	if not color.is_valid() or not depth.is_valid():
+		_note({"backend":"raster","reason":"camera_buffers_unavailable"});return
 	var fmt:=_rd.texture_get_format(color)
 	if fmt.format!=RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT or not (fmt.usage_bits&RenderingDevice.TEXTURE_USAGE_STORAGE_BIT):
 		_note({"backend":"raster","reason":"unsupported_color_format_or_storage"});return
@@ -466,10 +557,22 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	_profile_mark("after_edges")
 	if filter_on:filter_on=_filter_diffuse(small,current)
 	_profile_mark("after_filter")
+	var msaa:Array[RID]=[]
+	if b.get_msaa_3d()!=RenderingServer.VIEWPORT_MSAA_DISABLED:
+		msaa=_prepare_msaa(b,size,color)
+		if msaa.is_empty():
+			_last_key=[]
+			_note({"backend":"raster","reason":"msaa_correction_unavailable"});return
+		_profile_mark("after_msaa_capture")
 	var cl:=_rd.compute_list_begin();_rd.compute_list_bind_compute_pipeline(cl,_global.compose_pipe);_rd.compute_list_bind_uniform_set(cl,c,0)
 	push=PackedInt32Array([small.x,small.y,size.x,size.y,int(has_normal),int(edge_on),edge_samples,int(filter_on)]).to_byte_array()
 	_rd.compute_list_set_push_constant(cl,push,32)
 	_rd.compute_list_dispatch(cl,ceili(size.x/8.0),ceili(size.y/8.0),1);_rd.compute_list_end()
+	if not msaa.is_empty():
+		_profile_mark("after_hybrid")
+		if not _apply_msaa(msaa):
+			_last_key=[]
+			_note({"backend":"raster","reason":"msaa_correction_draw_failed"});return
 	_profile_mark("after_compose")
 	_ping=1-_ping
 	_seed=(_seed+1)%65536
@@ -489,4 +592,6 @@ func _render_callback(_kind:int,data:RenderData)->void:
 		"samples_weight":mini(_sequence,cap),"history_cap":cap,"history_bytes":small.x*small.y*HISTORY_BYTES_PER_SAMPLE*2,
 		"edge_aa":edge_reason,"edge_subsamples":edge_samples,"edge_buffer_bytes":_edge_size.x*_edge_size.y*(EDGE_BYTES_PER_PIXEL+MASK_BYTES_PER_PIXEL),
 		"max_bounces":3,"trace_size":small,"compose_size":size,"output_size":b.get_target_size(),
+		"msaa_correction":not msaa.is_empty(),"msaa_correction_bytes":size.x*size.y*8 if not msaa.is_empty() else 0,
+		"msaa_buffer_samples":1<<int(b.get_msaa_3d()),
 		"triangles":int(state.vertices.size()/9.0),"camera_color_composed":true,"raster_normal_guide":has_normal})

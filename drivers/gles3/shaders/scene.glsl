@@ -40,6 +40,7 @@ RENDER_MATERIAL = false
 SECOND_REFLECTION_PROBE = false
 LIGHTMAP_BICUBIC_FILTER = false
 RENDER_MOTION_VECTORS = false
+USE_CAMERA_CLIP_PLANE = false
 
 
 #[vertex]
@@ -516,6 +517,10 @@ uniform mediump vec2 uv_offset;
 /* Varyings */
 
 out highp vec3 vertex_interp;
+
+#if defined(USE_CAMERA_CLIP_PLANE) && defined(USE_GLES_OVER_GL)
+uniform highp vec4 camera_clip_plane;
+#endif
 #ifdef NORMAL_USED
 out vec3 normal_interp;
 #endif
@@ -756,6 +761,14 @@ void vertex_shader(vec4 vertex_angle_attrib_input,
 #endif
 
 	vertex_interp = vertex;
+#if defined(USE_CAMERA_CLIP_PLANE) && defined(USE_GLES_OVER_GL)
+#if defined(OVERRIDE_POSITION)
+	// Screen-space shaders explicitly bypass the world-space camera projection.
+	gl_ClipDistance[0] = 1.0;
+#else
+	gl_ClipDistance[0] = dot(vec4(vertex, 1.0), camera_clip_plane);
+#endif
+#endif
 
 	// Normalize TBN vectors before interpolation, per MikkTSpace.
 	// See: http://www.mikktspace.com/
@@ -1979,18 +1992,16 @@ vec4 fog_process(vec3 vertex) {
 	vec3 fog_color = scene_data_block.data.fog_light_color;
 
 #ifdef USE_RADIANCE_MAP
-/*
-		if (scene_data_block.data.fog_aerial_perspective > 0.0) {
-		vec3 sky_fog_color = vec3(0.0);
-		vec3 cube_view = scene_data_block.data.radiance_inverse_xform * vertex;
-		// mip_level always reads from the second mipmap and higher so the fog is always slightly blurred
-		float mip_level = mix(1.0 / MAX_ROUGHNESS_LOD, 1.0, 1.0 - (abs(vertex.z) - scene_data_block.data.z_near) / (scene_data_block.data.z_far - scene_data_block.data.z_near));
-
-		sky_fog_color = textureLod(radiance_map, cube_view, mip_level * RADIANCE_MAX_LOD).rgb;
-
+	if (scene_data_block.data.fog_aerial_perspective > 0.0) {
+		// Compatibility sky cubemaps are stored in the display encoding,
+		// while the geometry fog blend is evaluated in linear light.
+		vec3 cube_view = mat3(scene_data_block.data.radiance_inverse_xform) * vertex;
+		float depth = clamp((abs(vertex.z) - scene_data_block.data.z_near) / max(scene_data_block.data.z_far - scene_data_block.data.z_near, 0.001), 0.0, 1.0);
+		float sky_lod = mix(RADIANCE_MAX_LOD, 1.0, depth);
+		vec3 sky_fog_color = srgb_to_linear(textureLod(radiance_map, cube_view, sky_lod).rgb);
+		// The cubemap capture already includes the sky's intensity.
 		fog_color = mix(fog_color, sky_fog_color, scene_data_block.data.fog_aerial_perspective);
 	}
-	*/
 #endif
 
 #ifdef USE_SUN_SCATTER

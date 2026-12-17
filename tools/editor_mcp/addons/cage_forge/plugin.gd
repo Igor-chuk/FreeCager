@@ -252,6 +252,7 @@ func build():
 	model_menu.tooltip_text = "Native mesh in this scene"
 	mode_buttons.append(segment(bar, "Model", change_mode.bind("Model")))
 	mode_buttons.append(segment(bar, "Render", change_mode.bind("Render")))
+	button(bar, "Motion", "Animate a Forge model and create a native take.", open_motion, true)
 	button(bar, "Docks", "Toggle FreeCager’s distraction-free mode.", toggle_focus)
 	button(bar, "Sidebar", "Show or hide part library and tool settings.", toggle_rail)
 	var main = row(panel)
@@ -404,7 +405,7 @@ func build():
 	button(
 		bar,
 		"Materials…",
-		"Author PBR, Alloy, Hide, Knurl, Enamel and Brushed finishes.",
+		"Author PBR, Alloy, Hide, Knurl, Enamel, Lacquer, Pearlcoat and Brushed finishes.",
 		open_author.bind("Materials")
 	)
 	art_panels = AuthorPanels.new()
@@ -526,6 +527,12 @@ func build():
 	reflect_look()
 
 
+func open_motion():
+	var desk = preload("motion_desk.gd").new()
+	panel.add_child(desk)
+	desk.opening(self)
+
+
 func refresh_finish_palette(doc):
 	var palette = K.palette(doc)
 	if finish_keys == palette.keys():
@@ -559,8 +566,8 @@ func open_author(which):
 		notify_user("Choose a part first.", true)
 		return
 	art_stamp = {"root": last_root, "model": active, "mesh": mesh, "part": part}
-	if which == "Round" and (mode != "Face" or face < 0):
-		notify_user("Choose a face to roll its edge.", true)
+	if which in ["Round","Bridge"] and (mode != "Face" or face < 0):
+		notify_user("Select the source face in the viewport.", true)
 		return
 	if which == "Path" and stage.doc.parts[part].has("rails"):
 		which = "Rails"
@@ -589,7 +596,7 @@ func apply_author(ops):
 	# Check the actual recipe against the document, not the widgets. Unchanged
 	# Apply closes the popup without replacing the mesh or recording Undo.
 	var plan = K.plan(stage.doc, ops)
-	if plan.has("error") and art_panels.title in ["Rails", "Fillet"]:
+	if plan.has("error") and art_panels.title in ["Rails", "Fillet", "Bridge"]:
 		art_panels.show_issue(plan.hint)
 		return
 	if plan.has("error") or plan.doc == stage.doc:
@@ -604,6 +611,9 @@ func apply_author(ops):
 		notify_user(result.hint, true)
 		return
 	tx.commit("Forge: " + art_panels.title, true, true)
+	if art_panels.title == "Bridge":
+		part = result.part
+		select_mode("Part")
 	art_panels.hide()
 	refresh()
 	stage.grab_focus()
@@ -973,6 +983,7 @@ func select_mode(value):
 				"Roll this cap edge with a true multi-segment profile.",
 				open_author.bind("Round")
 			)
+			button(feature,"Bridge…","Connect two facing caps.",open_author.bind("Bridge"))
 		"Edge":
 			button(
 				feature,

@@ -351,6 +351,8 @@ struct RenderTarget {
 	Size2i size = Size2i(0, 0);
 	uint32_t view_count = 1;
 	int mipmap_count = 1;
+	int color_mipmap_count = 1;
+	bool color_mipmaps = false;
 	RID self;
 	GLuint fbo = 0;
 	GLuint color = 0;
@@ -472,6 +474,7 @@ private:
 
 	void _clear_render_target(RenderTarget *rt);
 	void _update_render_target_color(RenderTarget *rt);
+	void _generate_render_target_color_mipmaps(RenderTarget *rt);
 	void _update_render_target_velocity(RenderTarget *rt);
 	void _create_render_target_backbuffer(RenderTarget *rt);
 	void _render_target_allocate_sdf(RenderTarget *rt);
@@ -689,6 +692,8 @@ public:
 	virtual bool render_target_get_msaa_needs_resolve(RID p_render_target) const override { return false; }
 	virtual void render_target_do_msaa_resolve(RID p_render_target) override {}
 	virtual void render_target_set_use_hdr(RID p_render_target, bool p_use_hdr_2d) override;
+	virtual bool render_target_set_color_mipmaps(RID p_render_target, bool p_enabled) override;
+	virtual void render_target_generate_color_mipmaps(RID p_render_target) override;
 	virtual bool render_target_is_using_hdr(RID p_render_target) const override;
 	virtual void render_target_set_use_debanding(RID p_render_target, bool p_use_debanding) override {}
 	virtual bool render_target_is_using_debanding(RID p_render_target) const override { return false; }

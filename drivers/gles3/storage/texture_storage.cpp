@@ -1522,6 +1522,8 @@ Ref<Image> TextureStorage::texture_2d_get(RID p_texture) const {
 	}
 #endif
 
+	// Viewport screenshots read level zero. The generated pyramid is for sampling.
+	const int mipmaps = texture->is_render_target ? 1 : texture->mipmaps;
 	Ref<Image> image;
 #ifdef GL_API_ENABLED
 	if (RasterizerUtilGLES3::is_gles_over_gl()) {
@@ -1529,7 +1531,7 @@ Ref<Image> TextureStorage::texture_2d_get(RID p_texture) const {
 		// It also allows for reading compressed textures, mipmaps, and more formats.
 		Vector<uint8_t> data;
 
-		int64_t data_size = Image::get_image_data_size(texture->alloc_width, texture->alloc_height, texture->real_format, texture->mipmaps > 1);
+		int64_t data_size = Image::get_image_data_size(texture->alloc_width, texture->alloc_height, texture->real_format, mipmaps > 1);
 
 		data.resize(data_size * 2); // Add some memory at the end, just in case for buggy drivers.
 		uint8_t *w = data.ptrw();
@@ -1540,7 +1542,7 @@ Ref<Image> TextureStorage::texture_2d_get(RID p_texture) const {
 
 		glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
 
-		for (int i = 0; i < texture->mipmaps; i++) {
+		for (int i = 0; i < mipmaps; i++) {
 			int64_t ofs = Image::get_image_mipmap_offset(texture->alloc_width, texture->alloc_height, texture->real_format, i);
 
 			if (texture->compressed) {
@@ -1555,7 +1557,7 @@ Ref<Image> TextureStorage::texture_2d_get(RID p_texture) const {
 		data.resize(data_size);
 
 		ERR_FAIL_COND_V(data.is_empty(), Ref<Image>());
-		image = Image::create_from_data(texture->alloc_width, texture->alloc_height, texture->mipmaps > 1, texture->real_format, data);
+		image = Image::create_from_data(texture->alloc_width, texture->alloc_height, mipmaps > 1, texture->real_format, data);
 		if (image->is_empty()) {
 			const String &path_str = texture->path.is_empty() ? "with no path" : vformat("with path '%s'", texture->path);
 			ERR_FAIL_V_MSG(Ref<Image>(), vformat("Texture %s has no data.", path_str));
@@ -1625,7 +1627,7 @@ Ref<Image> TextureStorage::texture_2d_get(RID p_texture) const {
 			image->convert(texture->format);
 		}
 
-		if (texture->mipmaps > 1) {
+		if (mipmaps > 1) {
 			image->generate_mipmaps();
 		}
 	}
@@ -2538,6 +2540,7 @@ AABB TextureStorage::decal_get_aabb(RID p_decal) const {
 GLuint TextureStorage::system_fbo = 0;
 
 void TextureStorage::_update_render_target_color(RenderTarget *rt) {
+	rt->color_mipmap_count = 1;
 	// do not allocate a render target with no size
 	if (rt->size.x <= 0 || rt->size.y <= 0) {
 		return;
@@ -2598,6 +2601,7 @@ void TextureStorage::_update_render_target_color(RenderTarget *rt) {
 
 			glGenTextures(1, &rt->color);
 			glBindTexture(texture_target, rt->color);
+			uint32_t texture_size_bytes = rt->size.x * rt->size.y * rt->view_count * rt->color_format_size;
 
 			if (use_multiview) {
 				glTexImage3D(texture_target, 0, rt->color_internal_format, rt->size.x, rt->size.y, rt->view_count, 0, rt->color_format, rt->color_type, nullptr);
@@ -2605,10 +2609,20 @@ void TextureStorage::_update_render_target_color(RenderTarget *rt) {
 				glTexImage2D(texture_target, 0, rt->color_internal_format, rt->size.x, rt->size.y, 0, rt->color_format, rt->color_type, nullptr);
 			}
 
+			if (rt->color_mipmaps && !rt->hdr && rt->view_count == 1 && rt->overridden.depth.is_null()) {
+				Size2i mip_size = rt->size;
+				while (mip_size.x > 1 || mip_size.y > 1) {
+					mip_size.x = MAX(1, mip_size.x / 2);
+					mip_size.y = MAX(1, mip_size.y / 2);
+					glTexImage2D(GL_TEXTURE_2D, rt->color_mipmap_count++, rt->color_internal_format, mip_size.x, mip_size.y, 0, rt->color_format, rt->color_type, nullptr);
+					texture_size_bytes += mip_size.x * mip_size.y * rt->color_format_size;
+				}
+			}
+			texture->mipmaps = rt->color_mipmap_count;
 			texture->gl_set_filter(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST);
 			texture->gl_set_repeat(RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 
-			GLES3::Utilities::get_singleton()->texture_allocated_data(rt->color, rt->size.x * rt->size.y * rt->view_count * rt->color_format_size, "Render target color texture");
+			GLES3::Utilities::get_singleton()->texture_allocated_data(rt->color, texture_size_bytes, "Render target color texture");
 		}
 #ifndef IOS_ENABLED
 		if (use_multiview) {
@@ -2707,6 +2721,11 @@ void TextureStorage::_update_render_target_color(RenderTarget *rt) {
 	glClearColor(0, 0, 0, 0);
 	glClear(GL_COLOR_BUFFER_BIT);
 	glBindFramebuffer(GL_FRAMEBUFFER, system_fbo);
+
+	// Higher levels must be initialized even before an UPDATE_ONCE target draws.
+	if (rt->color_mipmap_count > 1) {
+		_generate_render_target_color_mipmaps(rt);
+	}
 }
 
 void TextureStorage::_update_render_target_velocity(RenderTarget *rt) {
@@ -2848,6 +2867,7 @@ void TextureStorage::_clear_render_target(RenderTarget *rt) {
 	if (rt->overridden.color.is_null()) {
 		if (rt->texture.is_valid()) {
 			Texture *tex = get_texture(rt->texture);
+			tex->mipmaps = 1;
 			tex->alloc_height = 0;
 			tex->alloc_width = 0;
 			tex->width = 0;
@@ -2874,6 +2894,7 @@ void TextureStorage::_clear_render_target(RenderTarget *rt) {
 		}
 	}
 	rt->color = 0;
+	rt->color_mipmap_count = 1;
 
 	if (rt->overridden.depth.is_valid()) {
 		rt->overridden.depth = RID();
@@ -3236,6 +3257,49 @@ void TextureStorage::render_target_set_use_hdr(RID p_render_target, bool p_use_h
 		rt->hdr = p_use_hdr_2d;
 		_update_render_target_color(rt);
 	}
+}
+
+bool TextureStorage::render_target_set_color_mipmaps(RID p_render_target, bool p_enabled) {
+	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
+	ERR_FAIL_NULL_V(rt, false);
+	if (rt->color_mipmaps == p_enabled) {
+		return false;
+	}
+	rt->color_mipmaps = p_enabled;
+	if (rt->direct_to_screen || rt->overridden.color.is_valid() || rt->overridden.depth.is_valid() || rt->hdr || rt->view_count != 1 || rt->fbo == 0) {
+		return false;
+	}
+	_clear_render_target(rt);
+	_update_render_target_color(rt);
+	return true;
+}
+
+void TextureStorage::render_target_generate_color_mipmaps(RID p_render_target) {
+	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
+	ERR_FAIL_NULL(rt);
+	_generate_render_target_color_mipmaps(rt);
+}
+
+void TextureStorage::_generate_render_target_color_mipmaps(RenderTarget *rt) {
+	if (rt->color_mipmap_count <= 1 || rt->color == 0) {
+		return;
+	}
+
+	// Non-mipmap sampler hints temporarily clamp MAX_LEVEL to zero.
+	// Restore both the texture's sampling state and the active unit binding.
+	GLint previous_texture = 0;
+	GLint previous_max_level = 0;
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous_texture);
+	glBindTexture(GL_TEXTURE_2D, rt->color);
+	glGetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, &previous_max_level);
+	if (previous_max_level != rt->color_mipmap_count - 1) {
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, rt->color_mipmap_count - 1);
+	}
+	glGenerateMipmap(GL_TEXTURE_2D);
+	if (previous_max_level != rt->color_mipmap_count - 1) {
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, previous_max_level);
+	}
+	glBindTexture(GL_TEXTURE_2D, GLuint(previous_texture));
 }
 
 bool TextureStorage::render_target_is_using_hdr(RID p_render_target) const {

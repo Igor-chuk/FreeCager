@@ -197,7 +197,7 @@ func forge(op, root, a):
 		if (
 			(
 				op in ["forge_export", "forge_shot"]
-				or (op == "forge_edit" and not a.get("dry_run", true))
+				or (op in ["forge_edit","forge_take"] and not a.get("dry_run", true))
 			)
 			and (not a.get("confirm") is bool or not a.confirm)
 		):
