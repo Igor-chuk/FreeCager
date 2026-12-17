@@ -266,6 +266,7 @@ public:
 	void viewport_set_transparent_background(RID p_viewport, bool p_enabled);
 	void viewport_set_use_hdr_2d(RID p_viewport, bool p_use_hdr_2d);
 	void viewport_set_render_target_color_mipmaps(RID p_viewport, bool p_enabled);
+	void viewport_set_render_target_color_mipmap_filter(RID p_viewport, RSE::ViewportColorMipmapFilter p_filter);
 
 	bool viewport_is_using_hdr_2d(RID p_viewport) const;
 

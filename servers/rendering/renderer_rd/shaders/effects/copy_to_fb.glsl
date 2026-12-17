@@ -117,6 +117,36 @@ vec3 srgb_to_linear(vec3 color) {
 void main() {
 #ifdef MODE_SET_COLOR
 	frag_color = params.color;
+#elif defined(MODE_DOWNSAMPLE_AREA)
+	// Work in integer source-pixel overlap units. Each dimension of one
+	// consecutive mip is <=3 texels wide, including 3 -> 1 and 1 -> 1.
+	// Using the full footprint instead of a bilinear point preserves the
+	// energy of edge texels on odd extents without reading outside them.
+	ivec2 src_extent = textureSize(source_color, 0);
+	ivec2 dst_extent = max(src_extent / 2, ivec2(1));
+	ivec2 lo = ivec2(gl_FragCoord.xy) * src_extent;
+	ivec2 hi = lo + src_extent;
+	ivec2 origin = lo / dst_extent;
+	bool linear_color = bool(params.flags & FLAG_SRGB);
+	vec4 result = vec4(0.0);
+	for (int y = 0; y < 3; y++) {
+		for (int x = 0; x < 3; x++) {
+			ivec2 tap = origin + ivec2(x, y);
+			ivec2 width = min(hi, (tap + ivec2(1)) * dst_extent) - max(lo, tap * dst_extent);
+			if (all(greaterThan(width, ivec2(0)))) {
+				vec4 value = texelFetch(source_color, tap, 0);
+				if (linear_color) {
+					value.rgb = srgb_to_linear(value.rgb);
+				}
+				// Alpha stores coverage; it is not gamma encoded. RGB is
+				// filtered in its existing associated form, not divided
+				// by (or multiplied again by) alpha at any point.
+				vec2 weight = vec2(width) / vec2(src_extent);
+				result += value * (weight.x * weight.y);
+			}
+		}
+	}
+	frag_color = vec4(linear_color ? linear_to_srgb(result.rgb) : result.rgb, result.a);
 #else
 
 #ifdef USE_MULTIVIEW

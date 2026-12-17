@@ -4752,6 +4752,12 @@ bool TextureStorage::render_target_set_color_mipmaps(RID p_render_target, bool p
 	return true;
 }
 
+void TextureStorage::render_target_set_color_mipmap_filter(RID p_render_target, RSE::ViewportColorMipmapFilter p_filter) {
+	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
+	ERR_FAIL_NULL(rt);
+	rt->color_mipmap_filter = p_filter;
+}
+
 void TextureStorage::render_target_generate_color_mipmaps(RID p_render_target) {
 	RenderTarget *rt = render_target_owner.get_or_null(p_render_target);
 	ERR_FAIL_NULL(rt);
@@ -4775,7 +4781,12 @@ void TextureStorage::render_target_generate_color_mipmaps(RID p_render_target) {
 		RD::FramebufferPass pass;
 		pass.color_attachments.push_back(0);
 		const RID fb = FramebufferCacheRD::get_singleton()->get_cache_multipass({ rt->color_mip_slices[mip] }, { pass });
-		effects->copy_to_fb_rect(rt->color_mip_slices[mip - 1], fb, Rect2i(Point2i(), mip_size));
+		const RID source = rt->color_mip_slices[mip - 1];
+		if (rt->color_mipmap_filter == RSE::VIEWPORT_COLOR_MIPMAP_FILTER_LEGACY) {
+			effects->copy_to_fb_rect(source, fb, Rect2i(Point2i(), mip_size));
+		} else {
+			effects->downsample_area_to_fb(source, fb, mip_size, rt->color_mipmap_filter == RSE::VIEWPORT_COLOR_MIPMAP_FILTER_AREA_LINEAR_COLOR);
+		}
 	}
 	rd->draw_command_end_label();
 }

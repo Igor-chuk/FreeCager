@@ -170,6 +170,7 @@ public:
 	virtual void render_target_set_use_hdr(RID p_render_target, bool p_use_hdr) = 0;
 
 	virtual bool render_target_set_color_mipmaps(RID p_render_target, bool p_enabled) { return false; }
+	virtual void render_target_set_color_mipmap_filter(RID p_render_target, RSE::ViewportColorMipmapFilter p_filter) {}
 	virtual void render_target_generate_color_mipmaps(RID p_render_target) {}
 	virtual bool render_target_is_using_hdr(RID p_render_target) const = 0;
 	virtual void render_target_set_use_debanding(RID p_render_target, bool p_use_debanding) = 0;

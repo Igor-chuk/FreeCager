@@ -1454,6 +1454,16 @@ void RendererViewport::viewport_set_render_target_color_mipmaps(RID p_viewport, 
 	}
 }
 
+void RendererViewport::viewport_set_render_target_color_mipmap_filter(RID p_viewport, RSE::ViewportColorMipmapFilter p_filter) {
+	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+	ERR_FAIL_NULL(viewport);
+	ERR_FAIL_INDEX(p_filter, RSE::VIEWPORT_COLOR_MIPMAP_FILTER_MAX);
+	if (RSG::rasterizer->is_low_end() && p_filter != RSE::VIEWPORT_COLOR_MIPMAP_FILTER_LEGACY) {
+		WARN_PRINT_ONCE("Area viewport mipmap filters require a RenderingDevice renderer; using the Compatibility filter.");
+	}
+	RSG::texture_storage->render_target_set_color_mipmap_filter(viewport->render_target, p_filter);
+}
+
 bool RendererViewport::viewport_is_using_hdr_2d(RID p_viewport) const {
 	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
 	ERR_FAIL_NULL_V(viewport, false);

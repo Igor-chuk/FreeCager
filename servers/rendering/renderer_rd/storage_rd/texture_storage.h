@@ -408,6 +408,7 @@ private:
 		RID color_mip_chain;
 		Vector<RID> color_mip_slices;
 		bool color_mipmaps = false;
+		RSE::ViewportColorMipmapFilter color_mipmap_filter = RSE::VIEWPORT_COLOR_MIPMAP_FILTER_LEGACY;
 		RID color_multisample; // Needed when 2D MSAA is enabled.
 
 		RSE::ViewportMSAA msaa = RSE::VIEWPORT_MSAA_DISABLED; // 2D MSAA mode
@@ -873,6 +874,7 @@ public:
 	virtual void render_target_set_use_hdr(RID p_render_target, bool p_use_hdr) override;
 	virtual bool render_target_is_using_hdr(RID p_render_target) const override;
 	virtual bool render_target_set_color_mipmaps(RID p_render_target, bool p_enabled) override;
+	virtual void render_target_set_color_mipmap_filter(RID p_render_target, RSE::ViewportColorMipmapFilter p_filter) override;
 	virtual void render_target_generate_color_mipmaps(RID p_render_target) override;
 	virtual void render_target_set_use_debanding(RID p_render_target, bool p_use_debanding) override;
 	virtual bool render_target_is_using_debanding(RID p_render_target) const override;

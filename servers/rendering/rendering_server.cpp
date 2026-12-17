@@ -2897,6 +2897,7 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("viewport_set_msaa_2d", "viewport", "msaa"), &RenderingServer::viewport_set_msaa_2d);
 	ClassDB::bind_method(D_METHOD("viewport_set_use_hdr_2d", "viewport", "enabled"), &RenderingServer::viewport_set_use_hdr_2d);
 	ClassDB::bind_method(D_METHOD("viewport_set_render_target_color_mipmaps", "viewport", "enabled"), &RenderingServer::viewport_set_render_target_color_mipmaps);
+	ClassDB::bind_method(D_METHOD("viewport_set_render_target_color_mipmap_filter", "viewport", "filter"), &RenderingServer::viewport_set_render_target_color_mipmap_filter);
 	ClassDB::bind_method(D_METHOD("viewport_set_screen_space_aa", "viewport", "mode"), &RenderingServer::viewport_set_screen_space_aa);
 	ClassDB::bind_method(D_METHOD("viewport_set_use_taa", "viewport", "enable"), &RenderingServer::viewport_set_use_taa);
 	ClassDB::bind_method(D_METHOD("viewport_set_use_debanding", "viewport", "enable"), &RenderingServer::viewport_set_use_debanding);
@@ -2929,6 +2930,10 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_UPDATE_WHEN_VISIBLE); // Default
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_UPDATE_WHEN_PARENT_VISIBLE);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_UPDATE_ALWAYS);
+
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_COLOR_MIPMAP_FILTER_LEGACY);
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_COLOR_MIPMAP_FILTER_AREA_DATA);
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_COLOR_MIPMAP_FILTER_AREA_LINEAR_COLOR);
 
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_CLEAR_ALWAYS);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_CLEAR_NEVER);
