@@ -294,7 +294,7 @@ func _process(_delta:float)->void:
 			_observe(m)
 			if m is BaseMaterial3D:_observe(m.albedo_texture)
 			sig.append(m.get_instance_id() if m else 0)
-			if m is BaseMaterial3D:sig.append_array([m.albedo_color,m.transparency,m.albedo_texture,m.next_pass,m.metallic,m.roughness,m.metallic_specular,m.diffuse_mode,m.specular_mode,m.uv1_scale,m.uv1_offset,m.texture_repeat,m.emission_enabled,m.emission,m.emission_energy_multiplier,m.emission_intensity,m.emission_texture,m.normal_enabled])
+			if m is BaseMaterial3D:sig.append_array([m.albedo_color,m.vertex_color_use_as_albedo,m.vertex_color_is_srgb,m.transparency,m.albedo_texture,m.next_pass,m.metallic,m.roughness,m.metallic_specular,m.diffuse_mode,m.specular_mode,m.uv1_scale,m.uv1_offset,m.texture_repeat,m.emission_enabled,m.emission_operator,m.emission,m.emission_energy_multiplier,m.emission_intensity,m.emission_texture,m.normal_enabled])
 	_reason=""
 	# The placeholder acceleration geometry belongs only to a scene with visible water.
 	sig[2]=_water_count>0
@@ -431,7 +431,10 @@ func _snapshot(selected:Array[MeshInstance3D])->void:
 			var uv_scale:=Vector2(mat.uv1_scale.x,mat.uv1_scale.y) if mat else Vector2.ONE
 			var uv_off:=Vector2(mat.uv1_offset.x,mat.uv1_offset.y) if mat else Vector2.ZERO
 			var emit:Color=Color.BLACK
-			if mat and mat.emission_enabled:
+			# BaseMaterial3D multiplies its emission by texture_emission,
+			# NOT by ALBEDO. Unbound texture_emission defaults to black.
+			# Textured emitters are still raster-only (see filter above).
+			if mat and mat.emission_enabled and mat.emission_operator==BaseMaterial3D.EMISSION_OP_ADD:
 				emit=mat.emission.srgb_to_linear()*mat.emission_energy_multiplier*(mat.emission_intensity if physical else 1.0)
 			var alb:Color=mat.albedo_color.srgb_to_linear() if mat else Color(.36,.36,.36)
 			var mir:bool=_is_mirror(n) or (not global_scope and mat is BaseMaterial3D and mat.metallic>=.90 and mat.roughness<=.15)
@@ -443,6 +446,13 @@ func _snapshot(selected:Array[MeshInstance3D])->void:
 			if shadow_mode==0 or layers!=1:_special_geometry|=1
 			if shadow_mode==3:_special_geometry|=2
 			var style:float=(int(mat.diffuse_mode)&3)|((int(mat.specular_mode)&3)<<2) if mat else 0.
+			var paint:=PackedColorArray()
+			if mat and mat.vertex_color_use_as_albedo and a[Mesh.ARRAY_COLOR]!=null:
+				paint=a[Mesh.ARRAY_COLOR]
+			var painted:=not paint.is_empty() and paint.size()==vv.size()
+			if painted:
+				style+=16.0
+				if mat.vertex_color_is_srgb:style+=32.0
 			var spec:float=mat.metallic_specular if mat else .5
 			var normal_xform:=n.global_transform.basis.inverse().transposed()
 			for face in range(0,count,3):
@@ -464,7 +474,18 @@ func _snapshot(selected:Array[MeshInstance3D])->void:
 				var u0:Vector2=uv[i0]*uv_scale+uv_off if idx>=0 else Vector2.ZERO
 				var u1:Vector2=uv[i1]*uv_scale+uv_off if idx>=0 else Vector2.ZERO
 				var u2:Vector2=uv[i2]*uv_scale+uv_off if idx>=0 else Vector2.ZERO
-				_normals.append_array(PackedFloat32Array([u0.x,u0.y,u1.x,u1.y,u2.x,u2.y,idx,1 if not mat or mat.texture_repeat else 0,emit.r,emit.g,emit.b,0,mat.roughness if mat else 1.,mat.metallic if mat else 0.,surface_tag,0]))
+				# Keep the existing 8 vec4 layout. Opaque COLOR is RGB8, so
+				# each corner is exactly representable in 24 float mantissa bits.
+				# Frame[5].w retains the repeat bit as its sign; offset the
+				# first color by 1 so black/repeat and black/clamp differ.
+				var repeat_code:=1 if not mat or mat.texture_repeat else 0
+				var tint1:=0
+				var tint2:=0
+				if painted:
+					repeat_code=(1+((paint[i0].to_rgba32()>>8)&0xffffff))*(1 if repeat_code else -1)
+					tint1=(paint[i1].to_rgba32()>>8)&0xffffff
+					tint2=(paint[i2].to_rgba32()>>8)&0xffffff
+				_normals.append_array(PackedFloat32Array([u0.x,u0.y,u1.x,u1.y,u2.x,u2.y,idx,repeat_code,emit.r,emit.g,emit.b,tint1,mat.roughness if mat else 1.,mat.metallic if mat else 0.,surface_tag,tint2]))
 		if _vertices.size()>before_vertex_count and int(n.cast_shadow)!=3:
 			var bounds:=n.global_transform*n.get_aabb()
 			_lighting_all_bounds=bounds if _lighting_bounds.is_empty() else _lighting_all_bounds.merge(bounds)

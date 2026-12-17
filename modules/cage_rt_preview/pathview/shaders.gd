@@ -178,7 +178,33 @@ void scene_query(vec3 o,vec3 d,float tmin,float tmax,bool is_shadow,bool filtere
 }
 #endif
 vec3 swatch(int layer,ivec2 p,bool repeat_uv){p=repeat_uv?ivec2((p.x%128+128)%128,(p.y%128+128)%128):clamp(p,ivec2(0),ivec2(127));vec3 c=unpackUnorm4x8(tex.rgba[layer*16384+p.y*128+p.x]).rgb;return mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),greaterThan(c,vec3(.04045)));}
-vec3 pigment(int id,vec2 bary){vec3 rgb=face.albedo[id].rgb;vec4 a=geom.normal[id*8+4],b=geom.normal[id*8+5];int layer=int(b.z);if(layer<0)return rgb;vec2 uv=a.xy*(1.-bary.x-bary.y)+a.zw*bary.x+b.xy*bary.y;vec2 pos=(b.w>.5?fract(uv):clamp(uv,vec2(0),vec2(1)))*128.-.5;ivec2 p=ivec2(floor(pos));vec2 f=fract(pos);bool rep=b.w>.5;return rgb*mix(mix(swatch(layer,p,rep),swatch(layer,p+ivec2(1,0),rep),f.x),mix(swatch(layer,p+ivec2(0,1),rep),swatch(layer,p+ivec2(1),rep),f.x),f.y);}
+// Mesh colors are stored in the same RGB8 space as the original vertex
+// stream. Decode sRGB per vertex before interpolation, as BaseMaterial3D does.
+// No alpha masking: only opaque materials enter this scene snapshot.
+vec3 corner_rgb(float code,bool srgb) {
+ vec3 c=unpackUnorm4x8(uint(code)).bgr;
+ return srgb?mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),greaterThan(c,vec3(.04045))):c;
+}
+vec3 pigment(int id,vec2 bary) {
+ vec3 rgb=face.albedo[id].rgb;
+ vec4 a=geom.normal[id*8+4],b=geom.normal[id*8+5];
+ int flags=int(geom.normal[id*8+3].w);
+ if((flags&16)!=0){
+  bool srgb=(flags&32)!=0;
+  rgb*=corner_rgb(abs(b.w)-1.,srgb)*(1.-bary.x-bary.y)
+      +corner_rgb(geom.normal[id*8+6].w,srgb)*bary.x
+      +corner_rgb(geom.normal[id*8+7].w,srgb)*bary.y;
+ }
+ int layer=int(b.z);
+ if(layer<0)return rgb;
+ vec2 uv=a.xy*(1.-bary.x-bary.y)+a.zw*bary.x+b.xy*bary.y;
+ bool rep=b.w>.5;
+ vec2 pos=(rep?fract(uv):clamp(uv,vec2(0),vec2(1)))*128.-.5;
+ ivec2 p=ivec2(floor(pos));
+ vec2 f=fract(pos);
+ return rgb*mix(mix(swatch(layer,p,rep),swatch(layer,p+ivec2(1,0),rep),f.x),
+                mix(swatch(layer,p+ivec2(0,1),rep),swatch(layer,p+ivec2(1),rep),f.x),f.y);
+}
 
 uint uhash(uint v){v^=v>>16;v*=0x7feb352du;v^=v>>15;v*=0x846ca68bu;return v^(v>>16);}
 float draw(inout uint state){state=uhash(state+0x9e3779b9u);return float(state>>8)*(1./16777216.);}
