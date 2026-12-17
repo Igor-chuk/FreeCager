@@ -1,0 +1,10 @@
+config_version=5
+[application]
+config/name="Native Specular Area Lab"
+run/main_scene="res://lab.tscn"
+[display]
+window/size/viewport_width=480
+window/size/viewport_height=270
+[rendering]
+renderer/rendering_method="forward_plus"
+environment/defaults/default_clear_color=Color(0.004, 0.006, 0.011, 1)
