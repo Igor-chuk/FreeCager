@@ -38,3 +38,23 @@ Substitute `light_contract.gd` for `compare_room.gd`, use a fresh output directo
 Run the existing [RT runtime fixture](../rt_runtime/README.md) separately, with the editor **and a game exported with its corresponding release template**. Removing a fully offscreen post must remove its reflected pixels; disabling the casters beyond the directional shadow range must change the shadow pixels. Turning off RT at the root and in the player settings must return to the raster image. These tests are complementary: calm images alone are not proof that the rays do anything.
 
 **Indirect denoising.** In global path mode four à-trous passes use receiver identity, projected depth planes, normals, reflected-hit identity and radiance variance. Diffuse radiance is divided by albedo before filtering and remodulated after it. Rough conductors have a shorter filter radius and sharp conductors keep the conservative resolver. The raw reprojected history is never replaced with the spatially filtered result. No such buffers/passes are added to ordinary Scene RT or raster; primary lighting, albedo edges and sky are not filtered. At Balanced 1440p the two 8-byte/sample scratch buffers use 26,219,520 bytes (~25.0 MiB). Status reports the actual bytes and whether the reconstruction was available.
+
+## Multisampled Full Path and transmission
+
+```sh
+ENGINE=/path/to/FreeCager
+QA="$PWD/tests/freecager_render/quality"
+PROOF=$(mktemp -d)
+CAGE_PROOF="$PROOF" "$ENGINE" --path "$QA/msaa_project" \
+  --script "$QA/msaa_contract.gd" --rendering-method forward_plus \
+  --rendering-driver vulkan --audio-driver Dummy --fixed-fps 24
+```
+
+This checks linear-light readback, not visual preference. An off-camera light
+must illuminate a wall both with no MSAA and real 4× MSAA. The transparent pane
+must transmit half the underlying light, the coverage at slanted edges must
+survive, and halving exposure must apply once. The test covers water reflection,
+resize and switching off. Optionally add `--write-movie "$PROOF/output.png"`
+before any user arguments to exercise Movie Maker. For CPU Vulkan diagnostics
+only, add `-- --allow-software-lab`; another run with `--cage-force-compute-rt`
+tests FreeCager's portable path separately.
