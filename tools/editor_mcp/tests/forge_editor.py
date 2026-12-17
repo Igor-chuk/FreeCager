@@ -34,6 +34,10 @@ parser.add_argument(
 )
 parser.add_argument("--fillet-x11", action="store_true", help="Isolated 1280x720 XTest: chain and preview fillets")
 parser.add_argument("--recipe", type=Path)
+parser.add_argument(
+    "--studio-regressions", type=Path,
+    help="Run an isolated copy of the Studio example with snapshots produced by verify.gd -- --save-examples",
+)
 opts = parser.parse_args()
 out = opts.output.resolve()
 out.mkdir(parents=True, exist_ok=True)
@@ -87,6 +91,71 @@ def stamp(state, mesh=False):
     return {key: state[key] for key in keys}
 
 
+async def studio_regressions(invoke, project):
+    async def open_scene(name):
+        path = f"res://{name}.tscn"
+        await invoke("scene", action="open", path=path, confirm=True)
+        for _ in range(120):
+            state = await invoke("status")
+            if state.get("scene") == path:
+                await asyncio.sleep(.2)
+                return
+            await asyncio.sleep(.1)
+        raise AssertionError(f"Scene did not open: {path}")
+
+    await open_scene("Linnet")
+    hull = await invoke("forge_inspect", model="PaintedHull", part="Linnet")
+    rails = hull["geometry"]["rails"]["sections"]
+    assert len(rails) == 18
+    assert hull["geometry"]["faces"][0]["finish"] == "LinnetLacquer"
+    edit = dict(operations=[dict(op="shade", part="Linnet", angle=42, weighted=True)])
+    await invoke("forge_edit", **hull["guard"], **edit)
+    await invoke("forge_edit", **hull["guard"], **edit, dry_run=False, confirm=True)
+    after = await invoke("forge_inspect", model="PaintedHull", part="Linnet")
+    assert after["geometry"]["rails"]["sections"] == rails
+    assert after["geometry"]["shading"]["weighted"]
+    await invoke("history", action="undo")
+    before = await invoke("forge_inspect", model="PaintedHull", part="Linnet")
+    assert not before["geometry"]["shading"]["weighted"]
+    await invoke("history", action="redo")
+    after = await invoke("forge_inspect", model="PaintedHull", part="Linnet")
+    assert after["geometry"]["shading"]["weighted"]
+    await invoke("forge_take", **after["guard"], take="Wave", recipe={"keys":[{"bone":"Linnet","xyz":[0,5,0],"frame":0}]})
+    await invoke("scene", action="save", confirm=True)
+    raw = (project / "Linnet.tscn").read_text()
+    assert "LinnetLacquer" in raw and "shader_parameter/base_tint" in raw
+    assert "material_override =" not in raw
+    await open_scene("Walker")
+    readback = await invoke("forge_inspect", model="Source", take="Walker", at_frame=11)
+    assert readback["motion"]["recipe"]["overlay"] == ""
+    assert readback["motion"]["recipe"]["bones"][0]["parent"] == ""
+    recipe = readback["motion"]["recipe"]
+    args = dict(**readback["guard"], take="WalkerClone", recipe=recipe)
+    await invoke("forge_take", **args)
+    await invoke("forge_take", **args, dry_run=False, confirm=True)
+    copy = await invoke("forge_inspect", model="Source", take="WalkerClone", at_frame=11)
+    assert copy["motion"]["joints"] == readback["motion"]["joints"]
+    await invoke("history", action="undo")
+    state = await invoke("forge_inspect", model="Source")
+    assert state["takes"] == [dict(name="Walker",visible=True)]
+    await invoke("history", action="redo")
+    state = await invoke("forge_inspect", model="Source")
+    assert state["takes"] == [dict(name="Walker",visible=False),dict(name="WalkerClone",visible=True)]
+    await invoke("scene", action="save", confirm=True)
+    assert '[node name="WalkerClone"' in (project / "Walker.tscn").read_text()
+    await open_scene("Linnet")
+    reopened = await invoke("forge_inspect", model="PaintedHull", part="Linnet")
+    assert reopened["geometry"]["shading"]["weighted"]
+    assert reopened["geometry"]["faces"][0]["finish"] == "LinnetLacquer"
+    await invoke("forge_edit", **reopened["guard"], **edit)
+    report = await invoke("forge_export",**reopened["guard"],path="res://test_lacquer.glb",confirm=True)
+    assert report["round_trip"]
+    await open_scene("Walker")
+    copy = await invoke("forge_inspect", model="Source", take="WalkerClone", at_frame=11)
+    assert copy["motion"]["joints"] == readback["motion"]["joints"]
+    print("PASS Linnet shade/save/reopen/export; Walker inspect→clone/Undo/Redo/save/reopen",flush=True)
+
+
 async def exercise(session, project, phase):
     await session.initialize()
 
@@ -116,6 +185,9 @@ async def exercise(session, project, phase):
     await invoke("forge_capabilities", operation="missing", fail="FORGE_INVALID")
     state = await invoke("forge_inspect")
     assert state["scene_id"] and isinstance(state["version"], int), state
+    if phase == "studio":
+        await studio_regressions(invoke, project)
+        return
     if phase == "readonly":
         assert (await invoke("status"))["permissions"]["edit"] is False
         for tool, extras in [
@@ -990,12 +1062,18 @@ enabled=PackedStringArray("res://addons/cage_forge/plugin.cfg","res://addons/fre
 renderer/rendering_method="gl_compatibility"
 """)
         (project / "lab.tscn").write_text('[gd_scene format=3]\n\n[node name="ModelLab" type="Node3D"]\n')
+        if opts.studio_regressions:
+            for name in ("Walker.tscn", "Linnet.tscn"):
+                shutil.copyfile(opts.studio_regressions / name, project / name)
         for extra in [[], ["--forge"]]:
             subprocess.run([sys.executable, HERE / "install.py", "--project", project, *extra], check=True)
         params = StdioServerParameters(
             command=sys.executable, args=[str(HERE / "server.py"), "--project", str(project)]
         )
-        for phase in ["compact"] if opts.compact_x11 or opts.fillet_x11 else ["fresh", "reopen", "readonly"]:
+        phases = ["studio"] if opts.studio_regressions else (
+            ["compact"] if opts.compact_x11 or opts.fillet_x11 else ["fresh", "reopen", "readonly"]
+        )
+        for phase in phases:
             env = dict(
                 os.environ,
                 HOME=temp,

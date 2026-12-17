@@ -4,6 +4,7 @@ extends RefCounted
 ## supplies only bounded values. No paths, downloaded images or source code.
 const Maps = preload("maps.gd")
 const LIMIT = 32
+const TYPES = ["PBR", "Brushed", "Lacquer"] + Maps.TYPES
 const KEYS = [
 	"type", "color", "metallic", "roughness", "emission", "energy", "grain", "grain_scale"
 ]
@@ -42,6 +43,46 @@ void fragment() {
 }
 """
 
+# Opaque longitudinal lacquer. Authored code only; no custom shader injection.
+const LACQUER = """
+shader_type spatial;
+uniform vec4 base_tint : source_color;
+uniform float metal : hint_range(0, 1);
+uniform float rough : hint_range(0, 1);
+uniform vec4 glow_tint : source_color;
+uniform float glow_power : hint_range(0, 6);
+uniform float grain : hint_range(0, 1);
+uniform float density : hint_range(4, 240);
+varying vec3 local;
+void vertex(){ local=VERTEX; }
+void fragment(){
+	float x=local.x, y=local.y;
+
+	vec3 stern=vec3(.48,.608,.785);
+	vec3 coat=mix(vec3(.049,.379,.556),vec3(.114,.242,.415),smoothstep(.2,2.4,x));
+	coat=mix(coat,vec3(.72,.249,.36),smoothstep(1.7,3.8,x));
+	vec2 p=local.xy*vec2(2.07,2.1)*density/92.;
+	p.x-=p.y*.4;
+	p.y+=sin(p.x*.62)*.42;
+	vec2 q=fract(p)-.5;
+	float ring=length(q);
+	float leaf=sin(atan(q.y,q.x)*6.+ring*17.);
+	float stars=(1.-smoothstep(.027,.058,abs(ring-.27-leaf*.096)))*smoothstep(.006,.053,.5-ring);
+	float script=smoothstep(-2.87,-.25,x+(y-.45)*4.);
+	vec3 col=mix(stern,coat+vec3(.211,.16,.212)*stars*grain,script);
+	float seam=abs(y-.24-.095*x-.032*max(0.,x-1.)*max(0.,x-1.));
+	col=mix(col,vec3(.014,.023,.079),1.-smoothstep(.012,.024,seam));
+	col+=vec3(.34,.38,.53)*(1.-smoothstep(.004,.012,abs(seam-.034)));
+	col=mix(vec3(.006,.032,.066),col,smoothstep(-.17,-.135,y));
+	col*=base_tint.rgb;
+	ALBEDO=col;
+	float rim=pow(1.-clamp(dot(NORMAL,VIEW),0.,1.),3.);
+	EMISSION=col*vec3(.16,.24,.34)+vec3(.22,.38,.53)*rim+glow_tint.rgb*glow_power;
+	METALLIC=metal;
+	ROUGHNESS=clamp(rough,.035,1.);
+}
+"""
+
 
 static func scalar(n, lo, hi):
 	return (n is float or n is int) and is_finite(n) and n >= lo and n <= hi
@@ -59,7 +100,7 @@ static func canonical(input):
 		if k not in KEYS:
 			return {}
 		m[k] = input[k]
-	if m.type not in ["PBR", "Brushed"] + Maps.TYPES or not color(m.color) or not color(m.emission):
+	if m.type not in TYPES or not color(m.color) or not color(m.emission):
 		return {}
 	for k in ["metallic", "roughness", "grain"]:
 		if not scalar(m[k], 0, 1):
@@ -85,9 +126,9 @@ static func built_in(data):
 
 
 static func make(name_, d, use_shader):
-	if d.type == "Brushed" and use_shader:
+	if d.type in ["Brushed", "Lacquer"] and use_shader:
 		var s = Shader.new()
-		s.code = ANISO
+		s.code = LACQUER if d.type == "Lacquer" else ANISO
 		var m = ShaderMaterial.new()
 		m.resource_name = name_
 		m.shader = s
@@ -141,7 +182,7 @@ static func matches(actual, expected):
 	):
 		return false
 	if actual is ShaderMaterial:
-		if not actual.shader or actual.shader.code != expected.shader.code:
+		if not actual.shader or actual.shader.get_script() or actual.shader.code != expected.shader.code:
 			return false
 		for k in UNIFORMS:
 			if not same(actual.get_shader_parameter(k), expected.get_shader_parameter(k)):

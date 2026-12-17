@@ -52,7 +52,7 @@ static func inspect_take(scene,source,doc,name,frame):
 		Builder.Motion.pose(sample,recipe,frame)
 		var details = {"name":name,"recipe":recipe,"frame":frame,"joints":[]}
 		for i in rig.get_bone_count():
-			var joint = rig.get_bone_global_pose(i)
+			var joint = Builder.Motion.model_pose(rig, i)
 			details.joints.append({"bone":str(rig.get_bone_name(i)),"position":K.xyz(joint.origin),
 				"orientation_deg":K.xyz(joint.basis.orthonormalized().get_euler()*(180/PI))})
 		if recipe.has("panel"):

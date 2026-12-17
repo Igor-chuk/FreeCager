@@ -3,36 +3,6 @@ extends Node3D
 ## radar arch. Local +X is the bow. Waterline y=0. One model for both cameras.
 const G = preload("geometry.gd")
 const K = preload("res://addons/cage_forge/kernel.gd")
-const paint = """
-shader_type spatial;
-varying vec3 local;
-void vertex(){ local=VERTEX; }
-void fragment(){
-	float x=local.x, y=local.y;
-
-	vec3 stern=vec3(.48,.608,.785);
-	vec3 coat=mix(vec3(.049,.379,.556),vec3(.114,.242,.415),smoothstep(.2,2.4,x));
-	coat=mix(coat,vec3(.72,.249,.36),smoothstep(1.7,3.8,x));
-	vec2 p=local.xy*vec2(2.07,2.1);
-	p.x-=p.y*.4;
-	p.y+=sin(p.x*.62)*.42;
-	vec2 q=fract(p)-.5;
-	float ring=length(q);
-	float leaf=sin(atan(q.y,q.x)*6.+ring*17.);
-	float stars=(1.-smoothstep(.027,.058,abs(ring-.27-leaf*.096)))*smoothstep(.006,.053,.5-ring);
-	float script=smoothstep(-2.87,-.25,x+(y-.45)*4.);
-	vec3 col=mix(stern,coat+vec3(.211,.16,.212)*stars,script);
-	float seam=abs(y-.24-.095*x-.032*max(0.,x-1.)*max(0.,x-1.));
-	col=mix(col,vec3(.014,.023,.079),1.-smoothstep(.012,.024,seam));
-	col+=vec3(.34,.38,.53)*(1.-smoothstep(.004,.012,abs(seam-.034)));
-	col=mix(vec3(.006,.032,.066),col,smoothstep(-.17,-.135,y));
-	ALBEDO=col;
-	float rim=pow(1.-clamp(dot(NORMAL,VIEW),0.,1.),3.);
-	EMISSION=col*vec3(.16,.24,.34)+vec3(.22,.38,.53)*rim;
-	METALLIC=.41;
-	ROUGHNESS=.21;
-}
-"""
 const glazing = """
 shader_type spatial;
 render_mode cull_disabled, blend_mix, depth_draw_never;
@@ -108,7 +78,10 @@ func hull():
 		for q in [[0.,0.],[.16,-.67],[.29,-.89],[.49,-.957],[.85,-1.],[.93,-.992],[.975,-.951],[1.,0.],[.975,.951],[.93,.992],[.85,1.],[.49,.957],[.29,.89],[.16,.67]]:
 			yz.append([lerpf(p.z,p.y,q[0]),q[1]*p.x])
 		stations.append({"x":-3.23+7.13*u,"yz":yz})
-	var plan=K.plan(K.empty(),[{"op":"rails","part":"Linnet","finish":"ceramic","sections":stations,"steps":3},
+	var plan=K.plan(K.empty(),[
+		{"op":"material","part":"LinnetLacquer","params":{
+			"type":"Lacquer","color":"ffffff","metallic":.41,"roughness":.21,"grain":1.0,"grain_scale":92.0}},
+		{"op":"rails","part":"Linnet","finish":"LinnetLacquer","sections":stations,"steps":3},
 		{"op":"shade","part":"Linnet","angle":42.,"weighted":false}])
 	if plan.has("error"):
 		push_error(str(plan))
@@ -117,7 +90,6 @@ func hull():
 	var core=MeshInstance3D.new()
 	core.name="PaintedHull"
 	core.mesh=K.bake(source)
-	core.material_override=G.shader(paint)
 	add_child(core)
 	for s in [-1,1]:
 		var edge=[]

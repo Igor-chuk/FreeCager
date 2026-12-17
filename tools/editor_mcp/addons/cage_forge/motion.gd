@@ -75,6 +75,20 @@ static func constrain(rig, index, config):
 	rig.set_bone_pose_rotation(index, Quaternion.from_euler(e.clamp(v(config.min_deg), v(config.max_deg)) * (PI / 180.0)))
 
 
+## Skeleton3D does not update its global pose cache outside the SceneTree.
+## The inspector owns a detached, script-free take: compose native local
+## poses directly so IK and readback use the same parent-relative transforms.
+static func model_pose(rig, index):
+	if rig.is_inside_tree():
+		return rig.get_bone_global_pose(index)
+	var pose = rig.get_bone_pose(index)
+	var parent = rig.get_bone_parent(index)
+	while parent >= 0:
+		pose = rig.get_bone_pose(parent) * pose
+		parent = rig.get_bone_parent(parent)
+	return pose
+
+
 static func reach(rig, tip, target, settings, specs):
 	# CCD. Always restart from the frame's FK pose, including when seeking backward.
 	var saved = {}
@@ -86,17 +100,17 @@ static func reach(rig, tip, target, settings, specs):
 			if not saved.has(joint):
 				saved[joint] = rig.get_bone_pose_rotation(joint)
 			var parent = rig.get_bone_parent(joint)
-			var xform = rig.get_bone_global_pose(parent) if parent >= 0 else Transform3D.IDENTITY
+			var xform = model_pose(rig, parent) if parent >= 0 else Transform3D.IDENTITY
 			var inv = xform.affine_inverse()
 			var origin = rig.get_bone_pose_position(joint)
-			var line = inv * rig.get_bone_global_pose(tip).origin - origin
+			var line = inv * model_pose(rig, tip).origin - origin
 			var aim = inv * target - origin
 			if line.length_squared() > 0.0000001 and aim.length_squared() > 0.0000001:
 				var delta = Quaternion(line.normalized(), aim.normalized())
 				rig.set_bone_pose_rotation(joint, (delta * rig.get_bone_pose_rotation(joint)).normalized())
 				constrain(rig, joint, specs[joint])
 			joint = parent
-		if rig.get_bone_global_pose(tip).origin.distance_squared_to(target) < 0.000001:
+		if model_pose(rig, tip).origin.distance_squared_to(target) < 0.000001:
 			break
 	for joint in saved:
 		rig.set_bone_pose_rotation(joint, saved[joint].slerp(rig.get_bone_pose_rotation(joint), settings.weight))

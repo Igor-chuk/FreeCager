@@ -251,7 +251,7 @@ func _surface():
 	var n = LineEdit.new()
 	n.placeholder_text = "Name e.g. Anodized"
 	body.add_child(n)
-	var m = menu(["PBR", "Brushed"] + K.Materials.Maps.TYPES)
+	var m = menu(K.Materials.TYPES)
 	edit_fields = {"id": n, "type": m}
 	for key in ["color", "metallic", "roughness", "emission", "energy", "grain", "grain_scale"]:
 		var row = line()
@@ -283,7 +283,7 @@ func _surface_values(i):
 	var id = selector.get_item_text(i) if i else ""
 	edit_fields.id.text = id
 	var style = state.doc.get("materials", {}).get(id, K.Materials.DEFAULT)
-	edit_fields.type.select((["PBR", "Brushed"] + K.Materials.Maps.TYPES).find(style.type))
+	edit_fields.type.select(K.Materials.TYPES.find(style.type))
 	for key in ["color", "metallic", "roughness", "emission", "energy", "grain", "grain_scale"]:
 		var component = edit_fields[key]
 		if component is ColorPickerButton:

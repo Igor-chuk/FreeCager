@@ -5,6 +5,7 @@ const Gait = preload("gait.gd")
 const Workshop = preload("bench.gd")
 const K = preload("res://addons/cage_forge/kernel.gd")
 const Builder = preload("res://addons/cage_forge/take_builder.gd")
+const Transaction = preload("res://addons/cage_forge/take_transaction.gd")
 var failures = 0
 
 
@@ -48,7 +49,7 @@ func restore(name,source,recipe):
 	check(pack.pack(model)==OK,name+" pack")
 	model.free()
 	var path = "user://"+name+".tscn"
-	if "--save-examples" in OS.get_cmdline_user_args():
+	if "--save-examples" in OS.get_cmdline_user_args() and name != "OverlayWalker":
 		path = "res://"+name+".tscn"
 		if FileAccess.file_exists(path):
 			print("Not replacing existing "+path)
@@ -113,6 +114,54 @@ func gait_case(human):
 	check(peak<.015 and changes>.07,name+" goal tracking and joint movement")
 	actor.seek_frame(0)
 	check(origin.is_equal_approx(rig.get_bone_global_pose(rig.find_bone("LeftKnee" if human else "NearFrontKnee"))),name+" seek identity")
+	study.free()
+
+
+func inspect_parity():
+	var maker = Gait.Figure.new()
+	maker.hiker()
+	var made = maker.build("Walker")
+	if not made:
+		check(false, "sample rig builds")
+		return
+	var spec = made.take.get_meta(Builder.META).duplicate(true)
+	made.take.free()
+	spec.overlay = "Glimpse"
+	spec.mix = .4
+	for entry in [[0, 0], [24, 40], [48, 0]]:
+		spec.keys.append({"clip":spec.overlay,"bone":"Gaze","frame":entry[0],
+			"channel":"rotate","curve":"cubic","xyz":[0,entry[1],0]})
+	check(Builder.normalize(spec, Builder.split(made.doc)).is_empty(), "overlay and IK combined")
+	var study = restore("OverlayWalker",made.doc,spec)
+	var actor = study.get_node("OverlayWalker")
+	var rig = actor.get_node("Rig")
+	var gaze_sweep = []
+	var ankles = []
+	var peak_position = 0.0
+	var peak_angle = 0.0
+	for frame in [0.0,24.0,16.0,24.0,7.5]:
+		actor.seek_frame(frame)
+		var data = Transaction.inspect_take(study,"Source",made.doc,"OverlayWalker",frame)
+		if data.has("error"):
+			check(false, "detached inspect at "+str(frame)+": "+data.error)
+			study.free()
+			return
+		for i in rig.get_bone_count():
+			var live = rig.get_bone_global_pose(i)
+			var shot = data.joints[i]
+			var from_report = Basis.from_euler(K.vec(shot.orientation_deg) * (PI / 180.0))
+			var native = live.basis.orthonormalized()
+			peak_position = maxf(peak_position, live.origin.distance_to(K.vec(shot.position)))
+			for axis in 3:
+				peak_angle = maxf(peak_angle, native[axis].distance_to(from_report[axis]))
+		gaze_sweep.append(K.vec(data.joints[rig.find_bone("Gaze")].orientation_deg))
+		ankles.append(K.vec(data.joints[rig.find_bone("LeftAnkle")].position))
+	print("detached inspect max position error [m]=", peak_position,
+		"; basis-vector error=", peak_angle)
+	check(peak_position<.00002 and peak_angle<.00002, "detached inspect matches all live joints, IK and cubic overlay")
+	check(absf(gaze_sweep[1].y)>10.0 and ankles[1].distance_to(ankles[2])>.03
+		and ankles[1].distance_to(ankles[3])<.00002,
+		"inspect catches actual gaze swing and moving IK goal across out-of-order seeks")
 	study.free()
 
 
@@ -213,7 +262,9 @@ func launch_case():
 	var reopen=ResourceLoader.load(path,"",ResourceLoader.CACHE_MODE_IGNORE).instantiate()
 	var hull=reopen.get_node("PaintedHull")
 	var doc=hull.mesh.get_meta(K.KEY)
-	check(K.valid(doc) and doc.parts.Linnet.rails.sections.size()==18 and hull.material_override is ShaderMaterial,"Linnet editable hull and finish survive reopen")
+	check(K.valid(doc) and doc.parts.Linnet.rails.sections.size()==18 and hull.material_override == null
+		and hull.mesh.surface_get_material(0) is ShaderMaterial
+		and preload("res://addons/cage_forge/document.gd").consistent(hull,doc),"Linnet editable hull and finish survive reopen")
 	check(reopen.has_node("Upholstery") and reopen.has_node("Windscreen"),"Linnet fittings preserved")
 	reopen.free()
 
@@ -263,6 +314,7 @@ func run():
 	gait_case(true)
 	gait_case(false)
 	workshop_case()
+	inspect_parity()
 	launch_case()
 	if "--environments" in OS.get_cmdline_user_args():
 		art_case(false)

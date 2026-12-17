@@ -24,7 +24,7 @@ class SourceFace(BaseModel):
 
 class FinishParameters(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    type: Literal["PBR", "Brushed", "Alloy", "Hide", "Knurl", "Enamel"] | None = None
+    type: Literal["PBR", "Brushed", "Alloy", "Hide", "Knurl", "Enamel", "Lacquer"] | None = None
     color: str | None = Field(None, pattern=r"^#?[a-fA-F0-9]{6}$")
     metallic: float | None = Field(None, ge=0, le=1)
     roughness: float | None = Field(None, ge=0, le=1)
@@ -198,7 +198,7 @@ class MotionData(BaseModel):
 class Joint(MotionData):
     name: Name
     pivot: XYZ = Field(description="Absolute pivot in model space.")
-    parent: Name | None = None
+    parent: Name | Literal[""] | None = Field(None, description="Parent joint name; empty or omitted for a root.")
     min_deg: XYZ | None = None
     max_deg: XYZ | None = None
 
@@ -281,7 +281,7 @@ class Take(MotionData):
     frames: int = Field(48, ge=1, le=36000)
     loop: bool = True
     active: Name = "Main"
-    overlay: Name | None = None
+    overlay: Name | Literal[""] | None = Field(None, description="Second clip name; empty or omitted to clear the overlay.")
     mix: float = Field(0.5, ge=0, le=1)
     keys: list[MotionKey] = Field(default_factory=list, max_length=4096)
     bones: list[Joint] = Field(default_factory=list, max_length=256)
