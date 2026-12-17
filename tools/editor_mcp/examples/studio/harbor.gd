@@ -16,24 +16,29 @@ void vertex(){world=VERTEX;axis=NORMAL;}
 void fragment(){
 	float id=UV.x*0.+floor(COLOR.r*189.);
 	float local=abs(axis.x)>.65?world.z:world.x;
-	float step_x=mix(1.04,2.35,rnd(vec2(id,3.8)));
-	vec2 p=vec2(local/step_x,world.y/2.54);
+	float step_x=mix(.92,1.81,rnd(vec2(id,3.8)));
+	vec2 p=vec2(local/step_x,world.y/2.61);
 	vec2 storey=floor(p);
 	vec2 cell=fract(p);
 	float wide=step(.51,rnd(vec2(id,2.1)));
-	float span=mix(.26,.061,wide);
+	float span=mix(.235,.154,wide);
 	vec2 mask=smoothstep(vec2(span,.23),vec2(span+.023,.31),cell)*(1.-smoothstep(vec2(.95-span,.81),vec2(1.-span,.87),cell));
 	float pane=mask.x*mask.y*(1.-step(.25,abs(axis.y)));
 	float row=rnd(vec2(storey.y,id));
 	float occ=rnd(floor(storey*vec2(.5,1.))+id);
-	float light=step(.72,occ*.49+row*.36+.4*rnd(storey+id));
+	float light=step(.691,occ*.49+row*.31+.41*rnd(storey+id));
+	float reflection=pow(.5+.5*sin(local*1.1+world.y*.08+id),4.);
+	float hotel=step(.81,rnd(vec2(id,3.8)));
+	float zone=step(.85,rnd(vec2(floor(storey.y*.33),id)));
+	light=max(light,hotel*zone*.62);
+	pane*=.65+.35*smoothstep(.06,.172,abs(cell.x-.5));
 	float blind=.41+.59*step(.14+.54*rnd(storey-1.6),cell.y);
-	vec3 lamp=mix(vec3(1.,.52,.23),vec3(.55,.78,.97),smoothstep(.42,.82,rnd(vec2(id,4.7))));
+	vec3 lamp=mix(vec3(1.,.52,.23),vec3(.65,.82,.86),smoothstep(.65,.96,rnd(vec2(id,4.7))));
 	lamp=mix(lamp,vec3(1.,.88,.61),.38*rnd(storey-12.));
-	ALBEDO=COLOR.rgb*(.17+.28*pane+.11*row);
+	ALBEDO=COLOR.rgb*(.165+.28*pane+.117*row+.161*reflection);
 	METALLIC=pane*.56;
 	ROUGHNESS=mix(.87,.31,pane);
-	EMISSION=lamp*light*pane*(.24+2.42*rnd(storey-5.8))*blind;
+	EMISSION=lamp*light*pane*(.21+2.25*rnd(storey-5.8))*blind+vec3(.084,.062,.105)*reflection*pane;
 }
 """
 const Halo="""
@@ -100,6 +105,36 @@ func tower(x,z,w,d,h,style):
 		stone.tube(top,top+Vector3.UP*2.7,w*.48,w*.405,INDIGO,24)
 		halo(top+Vector3.BACK*w*.54,w*.79,lamp)
 		return
+	if style==5:
+		# Vertical glazed hotel with a stepped lantern and narrow pilasters.
+		glass.box(c+Vector3.UP*h*.5,Vector3(w,h,d),tint)
+		var top=c+Vector3.UP*h
+		var frost=Color("82ffca")
+		for i in range(-4,5):
+			var rib=Vector3(i*w*.113,0,d*.505)
+			var upsweep=h*(.12+.163*absf(i)/4.)
+			stone.box(c+rib+Vector3.UP*h*.5,Vector3(.28,h,.47),SILVER)
+			crowns.box(top+rib+Vector3(0,-upsweep*.5,.34),Vector3(.487,upsweep,.22),frost if i%2==0 else HONEY)
+		for i in 3:
+			var size=1.-i*.12
+			stone.box(top+Vector3.UP*(i*.95+.51),Vector3(w*size,.96,d*size),SILVER)
+			crowns.box(top+Vector3.UP*(i*.95+.9),Vector3(w*size+.2,.27,d*size+.2),frost)
+		for i in 5:
+			var pt=top+Vector3(i*w*.22-w*.46,-.26,d*.54)
+			halo(pt,7.52,frost)
+		return
+	if style==6:
+		# Distinctive offset pair with a sky lobby and set-back plant.
+		for i in [-1,1]:
+			var r=h*(.93+.07*i)
+			var node=c+Vector3(i*w*.279,0,i*d*.09)
+			glass.box(node+Vector3.UP*r*.5,Vector3(w*.531,r,d*.82),tint)
+			crowns.box(node+Vector3.UP*r,Vector3(w*.547,.29,d*.844),lamp)
+			stone.box(node+Vector3.UP*(r+1.23),Vector3(w*.433,2.18,d*.73),INDIGO)
+			halo(node+Vector3(0,r,d*.42),w*.42,lamp)
+		for y in [.48,.63,.79]:
+			stone.box(c+Vector3.UP*(h*y),Vector3(w*1.08,.56,d*.61),CEMENT)
+		return
 	var rise=h
 	for j in (3 if style==1 else 1):
 		var mid=c+Vector3.UP*rise*.5
@@ -133,17 +168,26 @@ func tower(x,z,w,d,h,style):
 
 
 func avenue():
+	# Three irregular depth bands plus a readable skyline at working scale;
+	# the channel and bank can still be inspected from either end of the run.
 	for row in 3:
-		var x=-170.
-		while x<280:
-			var width=rand(11,24)
-			var depth=rand(9.,19.)
-			var z=-113.-row*58.+rand(-9.,9.)
-			var h=rand(5.+row*13,14.+row*23)
-			if row==1 and absf(x-34)<10 or row==2 and absf(x-97)<12:
-				h*=1.33
+		var x=-130.
+		while x<418:
+			var width=rand(8.,23.)
+			var depth=rand(8.,19.)
+			var z=-111.-row*127.+rand(-14.,14.)
+			var h=rand(5.+row*11,9.+row*16)
 			tower(x,z,width,depth,h,rng.randi()%5)
-			x+=width+rand(4.,14.)
+			x+=width+rand(4.,15.)
+	# [east, north, width, depth, roof height, facade family]
+	for lot in [[14,265,14,13,35,3],[35,321,17,15,51,6],[59,282,13,14,49,4],
+			[49,192,11,11,26,2],[77,234,16,15,39,0],[77,204,9,10,32,2],
+			[98,236,13,12,59,4],[114,240,10,12,43,3],[124,205,13,11,47,2],
+			[170,270,14,15,37,4],[113,161,19,12,23,3],[151,190,12,12,36,0],
+			[192,218,14,12,34,2],[161,182,13,12,44,6],[178,188,11,12,39,4],
+			[201,150,13,12,59,5],[278,176,15,16,39,3],[273,154,12,13,48,4],
+			[297,132,15,14,82,0],[341,109,14,17,52,1],[362,110,15,12,41,5]]:
+		tower(lot[0],-lot[1],lot[2],lot[3],lot[4],lot[5])
 	stone.box(Vector3(0,.01,-73),Vector3(310,2.54,28),INDIGO)
 	for j in range(-10,22):
 		var h=rand(1.9,4.3)
@@ -173,11 +217,11 @@ func avenue():
 		var p=Vector3(rand(-28.,67.),1.,rand(-58.,-53.))
 		if p.x<11. or (p.x>31. and p.x<46.):
 			palm(p,rand(1.63,3.54))
-	for i in 67:
+	for i in 55:
 		var b=Vector3(rand(-56.,110.),1.13,rand(-60.,-47.))
 		if b.x>10 and rng.randf()<.54:
 			continue
-		palm(b,rand(6.1,10.8))
+		palm(b,rand(2.95,6.42))
 	for i in range(-12,1):
 		var p=Vector3(i*2.9,.61,-30.8)
 		if p.x<-14.4:
@@ -188,29 +232,34 @@ func avenue():
 
 
 func palm(base,h):
-	var top=base+Vector3(rand(-1.11,1.11),h,0)
-	stone.tube(base,top,.157,.082,Color("372b32"),7)
-	for j in 17:
+	var top=base+Vector3(rand(-.93,.93),h,0)
+	var bend=base.lerp(top,.56)+Vector3(rand(-.27,.27),0,rand(-.16,.16))
+	var scale_factor=clampf(h/4.,.42,1.22)
+	stone.tube(base,bend,.129*scale_factor,.089*scale_factor,Color("372b32"),6)
+	stone.tube(bend,top,.09*scale_factor,.068*scale_factor,Color("372b32"),6)
+	for j in 12:
 		var angle=j*2.399
 		var radial=Vector3(cos(angle),0,sin(angle))
-		var span=rand(1.98,3.37)
-		var arc=rand(.31,1.48)
-		var droop=rand(.81,1.82)
+		var span=rand(1.37,2.38)*scale_factor
+		var pitch=rand(-.41,1.01)*scale_factor
+		var arc=rand(.43,1.23)*scale_factor
 		var prev=top
 		var side=radial.cross(Vector3.UP)
-		for k in 6:
-			var t=(k+1)/6.
-			var tip=top+radial*t*span+Vector3.UP*(sin(t*PI*.81)*arc-t*t*droop)
-			var leaf=side*(.136*sin(PI*t)+.07)
-			var color=Color("162632").lightened(.061*rng.randf())
+		var color=Color("14251e").lerp(Color("264136"),rand(.0,.83))
+		for k in 8:
+			var u=(k+1)/8.
+			var tip=top+radial*u*span+Vector3.UP*(u*pitch+sin(u*PI*.92)*arc)
+			var leaf=side*(.033*sin(PI*u)+.014)*scale_factor
 			foliage.quad(prev-leaf,tip-leaf*.82,tip+leaf*.82,prev+leaf,color)
 			for s in [-1,1]:
-				foliage.sprig(prev+leaf*s*.89,tip+leaf*s*1.7-Vector3.UP*.19,radial*.112,color,IRON)
+				var vane=(.141+.266*sin(u*PI))*scale_factor
+				var end=tip+(side*s-Vector3.UP*.481+radial*.39)*vane
+				foliage.sprig(prev.lerp(tip,.64),end,(tip-prev)*.42,color,IRON)
 			prev=tip
 
 
 func path(i):
-	return Vector3(i*8.6+7.5,3.21+smoothstep(-2.,8.,i)*3.97,-42.+i*2.345)
+	return Vector3(i*8.6+7.5,1.96+smoothstep(-.3,7.,i)*2.87,-42.+i*2.345)
 
 
 func viaduct():
@@ -224,7 +273,7 @@ func viaduct():
 		stone.quad(a+rise,b+rise,b+n+rise,a+n+rise,CEMENT)
 		var al=a+Vector3(0,.585,.035)
 		var bl=b+Vector3(0,.585,.035)
-		var color=Color("f57eb9") if i<=3 else Color("ffc47a")
+		var color=Color("ff41bc") if i<=3 else Color("ffac67")
 		if i in [-2,1,2,7]:color=color.darkened(.54)
 		crowns.tube(al,bl,.058,.058,color)
 		for j in 9:
@@ -241,13 +290,21 @@ func viaduct():
 			stone.tube(anchor,flare,.54,.32,CEMENT)
 			stone.tube(flare,beam,.32,.128,CEMENT)
 		var strip=a+Vector3(.0,-.17,.094)
+		for k in 6:
+			var dock=a.lerp(b,k/6.)
+			dock.y=.32+.23*sin(i*7.+k*3.2)
+			dock.z-=.63
+			if i in [-2,1,7] or k in [0,1] or rand(0.,1.)<.47:
+				continue
+			bulbs.box(dock,Vector3(.128,.452,.128),color)
+			halo(dock,1.97,color)
 		bulbs.box(strip,Vector3(.941,.196,.181),color)
-		halo(strip,2.67,color)
+		halo(strip,4.15,color)
 		if i>=-2 and i<=8:
-			gild(strip,color,.6)
+			gild(strip,color,.19)
 			var light=OmniLight3D.new()
 			light.light_color=color
-			light.light_energy=1.1+1.86*pow(absf(sin(i*1.43+.64)),2.)
+			light.light_energy=2.86+3.49*pow(absf(sin(i*1.43+.64)),2.)
 			light.omni_range=4.8
 			light.position=a+Vector3(0,-.9,.85)
 			add_child(light)
@@ -261,7 +318,7 @@ func viaduct():
 
 
 func beacon(p,tint):
-	var collar=p+Vector3.UP*1.97
+	var collar=p+Vector3.UP*3.22
 	stone.tube(p+Vector3.DOWN*.41,collar,.092,.067,IRON)
 	for i in 4:
 		stone.tube(p+Vector3.UP*(.2+i*.43),p+Vector3.UP*(.239+i*.43),.089,.091,SILVER)
@@ -270,24 +327,35 @@ func beacon(p,tint):
 	bulbs.tube(collar,collar+Vector3.UP*.151,.122,.114,tint)
 	stone.tube(collar+Vector3.UP*.151,collar+Vector3.UP*.193,.163,.16,IRON)
 	halo(collar+Vector3(0,.072,.149),1.037,tint)
-	gild(collar,tint,.58)
+	gild(collar,tint,.36)
 
 
 func build(sea):
 	rng.seed=19223
 	avenue()
-	tower(139.,-112.,14.81,15.2,48.5,1)
-	tower(152.,-83.,15.,12.,32.6,0)
-	tower(53.,-131.,11.7,13.,33.65,2)
-	tower(71.,-152.,13.1,14.4,49.,1)
-	tower(123.,-128.,11.4,15.,37.,3)
 	viaduct()
+	# A spit with a retaining edge overlaps only the western causeway.
+	for i in range(-10,6):
+		var place=Vector3(-3.+i*2.9,.126,-29.4+sin(i*.79))
+		stone.box(place,Vector3(3.1,1.23,6.),IRON)
+		for k in range(6):
+			var block=place+Vector3(-1.3+.53*k,.44,3.015)
+			stone.box(block,Vector3(.51,rand(.19,.62),.16),Color("181524"))
+			stone.tube(block-Vector3.UP*.62,block+Vector3.UP*.38,.053,.058,IRON,5)
+		var foot=place+Vector3(0,.67,0)
+		palm(foot,rand(2.5,4.7))
+		for j in 3:
+			palm(foot+Vector3(rand(-1.6,1.6),.0,rand(-1.,1.)),rand(.74,1.63))
+		if i%2:
+			var dot_light=place+Vector3(-.92,1.18,3.2)
+			bulbs.box(dot_light,Vector3(.128,.212,.12),HONEY)
+			halo(dot_light,1.76,HONEY)
 	motion()
-	beacon(Vector3(15.68,0,-6.34),Color("adf363"))
+	beacon(Vector3(12.1,0,-2.8),Color("adf363"))
 	beacon(Vector3(-12.4,0,-11.),HONEY)
 	beacon(Vector3(32.4,0,-4),Color("47e7fa"))
-	gild(Vector3(0,2.,-30.),MOON,.28)
-	gild(Vector3(28.,3.,-59.),REED,.46)
+	gild(Vector3(0,2.,-30.),MOON,.091)
+	gild(Vector3(28.,3.,-59.),REED,.129)
 	sea.set_shader_parameter("glint",points)
 	sea.set_shader_parameter("dye",colors)
 	glass.mount(self,G.shader(Facade),"Waterfront",false)
@@ -306,12 +374,12 @@ func motion():
 	for s in [-1,1]:
 		var inner=Vector3(s*.23,.094,0)
 		var tip=Vector3(s*.59,.19,-.126)
-		var edge=Vector3(0,0,-.139)
+		var edge=Vector3(0,.083,-.361)
 		gull.quad(Vector3.ZERO,inner,inner+edge,edge,IRON)
 		gull.tri(inner,tip,inner+edge,IRON)
 		gull.tri(Vector3(0,0,.097),inner*.42,inner*.42*Vector3(-1,1,1),IRON)
 	var mesh=gull.bake(G.standard())
-	for p in [Vector3(5.,11.4,-20.),Vector3(9.3,12.74,-20.),Vector3(13.2,12.32,-19.),Vector3(25.3,10.92,-16.)]:
+	for p in [Vector3(5.5,12.8,-20.),Vector3(17.3,13.47,-20.),Vector3(22.7,12.92,-19.),Vector3(24.1,12.32,-19.)]:
 		var bird=MeshInstance3D.new()
 		bird.mesh=mesh
 		bird.cast_shadow=GeometryInstance3D.SHADOW_CASTING_SETTING_OFF

@@ -11,7 +11,7 @@ void fragment(){
 	ALBEDO=vec3(.026,.085,.18);
 	ROUGHNESS=.18;
 	METALLIC=.42;
-	EMISSION=vec3(.048,.102,.18)+vec3(.19,.28,.45)*r;
+	EMISSION=vec3(.057,.092,.139)+vec3(.24,.27,.39)*r;
 	ALPHA=.49+r*.31;
 }
 """
@@ -24,8 +24,8 @@ var fabric=G.new()
 var deck=G.new()
 var source
 const INK=Color("141c2c")
-const LINEN=Color("8e877d")
-const PEARL=Color("889ebb")
+const LINEN=Color("615c59")
+const PEARL=Color("8493a1")
 const CHROME=Color("a4bfd4")
 const NIGHT=Color("172334")
 const TEAK=Color("9d6747")
@@ -80,7 +80,7 @@ func hull():
 		stations.append({"x":-3.23+7.13*u,"yz":yz})
 	var plan=K.plan(K.empty(),[
 		{"op":"material","part":"LinnetLacquer","params":{
-			"type":"Lacquer","color":"ffffff","metallic":.41,"roughness":.21,"grain":1.0,"grain_scale":92.0}},
+			"type":"Lacquer","color":"ffffff","metallic":.41,"roughness":.21,"grain":.42,"grain_scale":148.0}},
 		{"op":"rails","part":"Linnet","finish":"LinnetLacquer","sections":stations,"steps":3},
 		{"op":"shade","part":"Linnet","angle":42.,"weighted":false}])
 	if plan.has("error"):
@@ -208,6 +208,11 @@ func bridge():
 			var start=base+Vector3(0,-.17*(1+j),0)
 			steel.tube(start,start+Vector3(0,0,.188*s),.024,.024,CHROME)
 		steel.tube(base+Vector3(0,-.612,.188*s),base+Vector3(0,.013,.188*s),.021,.021,CHROME)
+	# Slender fin aerial and the starboard navigation fixture.
+	for i in [-1,1]:
+		var root=line(.844,i)
+		ell(steel,root+Vector3(0,.065,.016*i),Vector3(.12,.044,.032),CHROME,0,.76,12)
+		ell(lamps,root+Vector3(.015,.068,.035*i),Vector3(.077,.021,.022),Color("a7ffcf") if i>0 else Color("ff5348"),0,.76,12)
 	var lower=[]
 	var upper=[]
 	for i in 41:
@@ -246,7 +251,7 @@ func bridge():
 
 func rider(s):
 	var skin=Color("935940") if s>0 else Color("99644e")
-	var shirt=Color("536576") if s>0 else Color("372344")
+	var shirt=Color("698394") if s>0 else Color("372344")
 	var origin=Vector3(-.52,1.022,.49*s)
 	if s<0:origin.x-=.139
 	ell(fabric,origin+Vector3(.19,-.021,0),Vector3(.36,.108,.178),NIGHT,-.19,.76)
@@ -257,7 +262,21 @@ func rider(s):
 	ell(fabric,head+Vector3(-.027,.073,0),Vector3(.117,.092,.102),Color("302126"),.12,.8)
 	if s<0:
 		ell(fabric,head+Vector3(-.097,-.02,0),Vector3(.09,.186,.113),Color("2a1b22"),.14)
-	ell(fabric,head+Vector3(.118,-.004,0),Vector3(.031,.029,.026),skin,-.17)
+	ell(fabric,head+Vector3(.11,-.004,0),Vector3(.022,.031,.019),skin,-.17)
+	ell(fabric,head+Vector3(.085,-.073,0),Vector3(.027,.043,.058),skin,-.27)
+	if s>0:
+		ell(fabric,head+Vector3(-.052,.038,0),Vector3(.076,.097,.097),Color("241a1c"),.22)
+		for j in 5:
+			ell(fabric,head+Vector3(.09-j*.042,.122-.023*absf(j-2),-.013),Vector3(.052,.031,.092),Color("282021"),.23,.84,10)
+		for j in 5:
+			ell(fabric,origin+Vector3(.137,.24+j*.044,0),Vector3(.01,.01,.012),Color("bbd9e2"),0.,.9,8)
+		for j in [-1,1]:
+			var clavicle=origin+Vector3(.082,.55,.084*j)
+			fabric.tri(clavicle,clavicle+Vector3(.057,-.09,.056*j),clavicle+Vector3(.071,-.056,-.03*j),Color("a7c7da"))
+	else:
+		for j in [-1,1]:
+			ell(fabric,head+Vector3(-.071,-.109,.079*j),Vector3(.068,.175,.055),Color("3c2829"),.35)
+	ell(fabric,head+Vector3(.104,-.041,0),Vector3(.008,.003,.035),Color("632c28"))
 	for m in [-1,1]:
 		ell(fabric,head+Vector3(0.,-.017,.103*m),Vector3(.026,.038,.019),skin)
 		ell(rubber,head+Vector3(.086,.016,.063*m),Vector3(.041,.025,.037),INK,-.1)
@@ -266,8 +285,14 @@ func rider(s):
 		var hand=origin+Vector3(.73,.206,.143*m) if s>0 else origin+Vector3(.39,.014,.131*m)
 		ell(fabric,shoulder,Vector3(.097,.084,.093),shirt)
 		fabric.tube(shoulder,elbow,.089,.059,shirt,14)
+		if s>0:
+			var sleeve=shoulder.lerp(elbow,.69)
+			fabric.tube(sleeve,elbow,.067,.059,skin,14)
+			fabric.tube(shoulder.lerp(elbow,.64),sleeve,.073,.072,Color("98bace"),14)
 		ell(fabric,elbow,Vector3.ONE*.064,skin)
 		fabric.tube(elbow,hand,.062,.032,skin,14)
+		if s>0 and m==1:
+			steel.tube(elbow.lerp(hand,.807),elbow.lerp(hand,.847),.043,.044,CHROME)
 		ell(fabric,hand,Vector3(.063,.047,.039),skin)
 		if s>0:
 			fabric.tube(shoulder+Vector3(.046,.027,.1*m),origin+Vector3(.133,.025,.146*m),.022,.016,NIGHT)
@@ -276,14 +301,14 @@ func rider(s):
 func _init():
 	hull()
 	bridge()
-	rubber.mount(self,G.standard(.28,.34),"Graphite")
-	steel.mount(self,G.standard(.19,.59),"Brightwork")
-	gelcoat.mount(self,G.standard(.385,.135),"Pearl")
+	rubber.mount(self,G.standard(.23,.39),"Graphite")
+	steel.mount(self,G.standard(.136,.71),"Brightwork")
+	gelcoat.mount(self,G.standard(.226,.364),"Pearl")
 	lamps.mount(self,G.standard(.27,.12,3.8),"RunningLights",false)
 	glass.mount(self,G.shader(glazing),"Windscreen",false)
 	fabric.mount(self,G.standard(.74),"Upholstery")
 	deck.mount(self,G.standard(.74),"Teak")
-	for spec in [[Vector3(.45,.99,2.58),Color("86c7ff"),.56,4.4],[Vector3(-2.91,1.1,1.91),Color("ab91fc"),.631,3.7],[Vector3(2.93,1.66,1.81),Color("ff89d8"),1.31,4.5]]:
+	for spec in [[Vector3(.45,.99,2.58),Color("86c7ff"),.34,4.4],[Vector3(-2.91,1.1,1.91),Color("ab91fc"),.631,3.7],[Vector3(2.93,1.66,1.81),Color("ff82ce"),.94,4.5]]:
 		var light=OmniLight3D.new()
 		light.position=spec[0]
 		light.light_color=spec[1]

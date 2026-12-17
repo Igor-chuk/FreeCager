@@ -20,12 +20,21 @@ void sky(){
 	sky=mix(sky,dusk?mix(vec3(.557,.44,.68),vec3(.274,.19,.498),clouds):vec3(1.04,1.08,1.2),clouds);
 	if(dusk){
 		vec2 col=vec2(atan(ray.x,-ray.z),elevation);
-		float veil=.52*n(4.2*col+1.3)+.29*n(9.*col)+.11*n(22.*col)+.05*n(45.*col);
-		float haze=smoothstep(.07,.24,elevation)-smoothstep(.35,.47,elevation);
-		float cumulus=smoothstep(.38,.57,veil+.26-1.6*elevation);
-		sky=mix(sky,vec3(.867,.558,.683),.41*haze);
-		sky=mix(sky,vec3(.426,.369,.587)+.16*veil,cumulus*.8);
-		sky=mix(sky,vec3(.689,.533,.719),.64*(1.-smoothstep(.01,.19,elevation)));
+		float gap=smoothstep(-.24,.53,col.x)*smoothstep(.0,.4,.96-col.x);
+		float bank=.54*n(6.1*col+1.3)+.27*n(15.*col)+.13*n(33.*col)+.06*n(66.*col);
+		float small=.5*n(32.*col)+.25*n(70.*col)+.125*n(140.*col)+.062*n(255.*col);
+		float ridge=exp(-pow(abs(col.x-.126)*6.,2.));
+		float humps=.06*sin(18.*col.x)+.03*sin(col.x*43.);
+		float cumulus=bank+.154*small-1.73*elevation+.48*ridge+humps;
+		cumulus-=.066*smoothstep(.22,.38,elevation)*(1.-ridge);
+		float edge=smoothstep(.262,.405,cumulus+.13*small);
+		float core=smoothstep(.376,.56,cumulus);
+		vec3 dusk_sky=mix(vec3(.995,.737,.856),vec3(.452,.35,.728),smoothstep(.08,.51,elevation));
+		dusk_sky+=vec3(.13,.049,.004)*gap*smoothstep(.15,.43,elevation);
+		vec3 storm=mix(vec3(.848,.646,.819),vec3(.459,.372,.641),core);
+		storm+=.074*(small-.45);
+		sky=mix(dusk_sky,storm,.83*edge);
+		sky=mix(sky,vec3(.796,.628,.794),.72*(1.-smoothstep(.02,.128,elevation)));
 	}
 	float peak=max(0.,dot(normalize(sun),ray));
 	if(!dusk) sky+=vec3(1.0,.78,.46)*(pow(peak,9.)*.063+pow(peak,320.)*.29+pow(peak,6800.)*1.26);

@@ -49,8 +49,8 @@ func boat():
 	add_child(launch)
 	var recipe={"flows":[]}
 	for s in [-1,1]:
-		recipe.flows.append({"kind":"spray","origin":[1.16,.038,s*1.141],"wind":[-5.5,0,s*1.38],"speed":1.46,
-			"radius":.227,"count":387,"life":.443,"floor_y":0,"size":.051,"opacity":.61,"color":"b7ceee","seed":51+s})
+		recipe.flows.append({"kind":"spray","origin":[1.16,.037,s*1.147],"wind":[-5.5,0,s*1.38],"speed":1.72,
+			"radius":.227,"count":524,"life":.443,"floor_y":0,"size":.037,"opacity":.61,"color":"b7ceee","seed":51+s})
 		recipe.flows.append({"kind":"foam","origin":[.14,.085,s*1.29],"wind":[-3.15,0,s*.7],"speed":.24,
 			"radius":.43,"count":150,"life":1.68,"floor_y":0,"size":.262,"opacity":.41,"color":"c5ddff","seed":30+s})
 		recipe.flows.append({"kind":"spray","origin":[-3.62,.028,s*.682],"wind":[-4.86,0,s*1.91],"speed":1.42,
@@ -71,8 +71,8 @@ func advance(t,camera,offset,after):
 	launch.position = Vector3(-2.0+t*2.99,.034+.043*sin(t*2.1),0)
 	launch.rotation_degrees = Vector3(-2.+sin(t*2.7)*1.34,0.,4.12+cos(t*1.61)*1.16)
 	sea.set_shader_parameter("vessel",Vector2(launch.position.x,launch.position.z))
-	camera.position = Vector3(-7.9+t*3.52,1.65+.28*sin(t*.4),12.09-.048*t)+offset
-	camera.look_at(Vector3(-.15+t*2.94,2.81,-1.3)+offset)
+	camera.position = Vector3(-7.9+t*3.27,1.91+.23*sin(t*.47),11.73+.25*sin(t*.29))+offset
+	camera.look_at(Vector3(.95+t*2.88,2.631,-1.36)+offset)
 	surf.set_shader_parameter("time",t)
 	crest.position=Vector3(launch.position.x,0,launch.position.z)
 	crest.visible=after
@@ -83,6 +83,7 @@ func advance(t,camera,offset,after):
 		f.cloud.visible = after
 	lens.environment = camera.environment
 	lens.fov = camera.fov
+	lens.far = camera.far
 	lens.position = camera.position*Vector3(1,-1,1)
 	lens.look_at(lens.position-camera.basis.z*Vector3(1,-1,1))
 
@@ -104,7 +105,7 @@ void vertex(){
 	float t=UV.x;
 	float v=UV.y;
 	float choppy=n(vec2(t*32.-time*6.,v*4.+time));
-	float curl=sin(v*3.141)*(.02+.14*choppy+.096*sin(3.14*t));
+	float curl=sin(v*3.141)*(.02+.123*choppy+.062*sin(3.14*t));
 	float fall=smoothstep(.0,.11,t)*(1.-smoothstep(.59,1.,t));
 	VERTEX.y+=curl*fall;
 }

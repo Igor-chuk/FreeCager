@@ -18,11 +18,19 @@ var sampled = []
 var prior = 0
 var long_sample = false
 var freeze = false
+var focus_lens
+var optical = true
+var sunlight = true
+var initial_time = 0.0
 
 
 func _ready():
 	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--at="):
+			initial_time = fposmod(arg.trim_prefix("--at=").to_float(),12.)
 		match arg:
+			"--bare-lens":optical = false
+			"--no-sun-shadows":sunlight = false
 			"--quay":page = 1
 			"--bench":page = 2
 			"--gait":page = 3
@@ -34,8 +42,11 @@ func _ready():
 	camera = Camera3D.new()
 	camera.current = true
 	camera.near = 0.035
-	camera.far = 310
+	camera.far = 560
 	add_child(camera)
+	focus_lens=preload("res://addons/cage_forge/cinema_lens.gd").new()
+	focus_lens.layers=2 # water camera must not look through this camera's lens
+	camera.add_child(focus_lens)
 	sun = DirectionalLight3D.new()
 	add_child(sun)
 	ui = CanvasLayer.new()
@@ -63,7 +74,7 @@ func switch(next):
 	if is_instance_valid(chapter):
 		chapter.free()
 	page = next
-	clock = 0.0
+	clock = initial_time
 	origin = Vector3.ZERO
 	chapter = Chapters[page].new()
 	chapter.name = ["Canopy","Quay","Workshop","Gait"][page]
@@ -71,7 +82,7 @@ func switch(next):
 	camera.fov = [53,37,38,33][page]
 	lighting()
 	chapter.generate(fast)
-	chapter.advance(0,camera,origin,after)
+	chapter.advance(clock,camera,origin,after)
 	prior = 0
 	sampled.clear()
 	print("FIELD ",chapter.name," | ",RenderingServer.get_current_rendering_method()," | ",RenderingServer.get_video_adapter_name()," | fast=",fast," | calibrated=",after)
@@ -111,10 +122,10 @@ func lighting():
 		sun.light_energy = 2.16
 		sun.rotation_degrees = Vector3(-19.,-165.,0)
 	if page==1 and after:
-		environment.fog_density = .00341
-		sun.light_energy=.45
-		environment.fog_light_energy = .438
-		environment.fog_light_color = Color("8f78ab")
+		environment.fog_density = .00217
+		sun.light_energy=.336
+		environment.fog_light_energy = .487
+		environment.fog_light_color = Color("aa8cbb")
 		environment.ambient_light_energy = .415
 		environment.tonemap_exposure = 1.018
 	if page>=2:
@@ -133,12 +144,24 @@ func lighting():
 		sun.directional_shadow_max_distance = 23 if page==0 else 34
 		sun.shadow_normal_bias = .8
 	camera.environment = environment
+	sun.shadow_enabled=sunlight
+	focus_lens.visible = optical and page<2 and not fast and after
+	if page==0:
+		focus_lens.expose(camera,4.35,27.,2.15,.064,.42)
+	else:
+		focus_lens.expose(camera,13.,22.,1.37,.175,.42)
 
 
 func _unhandled_input(event):
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
 			KEY_1,KEY_2,KEY_3,KEY_4:switch(event.keycode-KEY_1)
+			KEY_L:
+				optical = not optical
+				lighting()
+			KEY_J:
+				sunlight = not sunlight
+				sun.shadow_enabled=sunlight
 			KEY_H:ui.visible = not ui.visible
 			KEY_SPACE:freeze = not freeze
 			KEY_R:switch(page)
@@ -162,7 +185,7 @@ func _process(delta):
 	chapter.advance(clock,camera,origin,after)
 	legend.text = "FIELD NOTES    /    %s    ·    %s    ·    %s\n1  Canopy     2  Quay     3  Workshop     4  Gait     B  compare     Q  quality     Space  hold     H  clean\n%s" % [
 		chapter.name,"Fast" if fast else "Detail","Calibrated" if after else "Baseline",
-		"Click the panel to add a contact    ·    R  reset    ·    WASD  move" if page==2 else "WASD  move     R  reset camera"]
+		"Click the panel to add a contact    ·    R  reset    ·    WASD  move" if page==2 else "WASD  move     R  reset     L  lens: %s     J  sun shadows: %s" % ["on" if focus_lens.visible else "off","on" if sunlight else "off"]]
 	var now = Time.get_ticks_usec()
 	var limit = 100 if long_sample else 36
 	if sampled.size()>=limit:

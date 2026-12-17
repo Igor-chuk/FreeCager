@@ -91,8 +91,10 @@ func sample(t, view = null, ratio = 1.0):
 		return
 	var count = clampi(int(slots.size()*ratio),0,slots.size())
 	var sort_axis = view.global_basis.z if view else Vector3.BACK
+	var local_to_camera = view.global_basis.transposed() if view else Basis.IDENTITY
 	if view and cloud.is_inside_tree():
 		sort_axis = cloud.global_basis.transposed()*sort_axis
+		local_to_camera *= cloud.global_basis
 	var points = []
 	for i in count:
 		var s = slots[i]
@@ -122,8 +124,13 @@ func sample(t, view = null, ratio = 1.0):
 			2:
 				p += s.v*config.speed*age
 				p.y -= 4.905*age*age
-				width *= 0.48
-				angle = sin(angle)*0.4
+				# Short shutter streaks align with projected velocity. Do
+				# not leave a picket of vertical marks as the camera pans.
+				var velocity = wind*gust+s.v*config.speed-Vector3.UP*9.81*age
+				var plane = local_to_camera*velocity
+				angle = atan2(-plane.x,plane.y) if plane.length_squared()>.000001 else .0
+				width *= .57
+				height *= clampf(.6+Vector2(plane.x,plane.y).length()*.119,.65,1.65)
 				if p.y<config.floor_y:
 					continue
 			3:
