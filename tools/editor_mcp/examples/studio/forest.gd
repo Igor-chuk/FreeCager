@@ -35,15 +35,18 @@ float plate(vec2 p){
 	return smoothstep(.003,.19,b-a);
 }
 void fragment(){
-	vec3 p=pos*vec3(17.88,7.63,17.88);
+	vec3 p=pos*vec3(18.14,5.87,18.14);
 	vec3 w=pow(abs(normal_world),vec3(4.));
 	w/=max(.001,w.x+w.y+w.z);
 	vec2 ground_p=pos.xz*4.8;
 	vec2 grit=vec2(pos.x+pos.z*.47+pos.y*.257,pos.z*1.3+pos.y*.841);
-	float grain=n(grit*72.);
+	float footprint=length(fwidth(grit));
+	float detail=1.-smoothstep(.003,.023,footprint);
+	float grain=mix(.5,n(grit*72.),detail);
 	float dark=n(grit*3.1)+.46*n(grit*13.)+.23*grain;
 	float lichen=smoothstep(.70,1.25,dark+.21*normal_world.y);
-	float rough=n(grit*14.)*.36+n((pos.xy+pos.z*.49)*57.)*.36+n((pos.zy+pos.x*.46)*129.)*.28;
+	float micro=n((pos.xy+pos.z*.49)*57.)*.59+n((pos.zy+pos.x*.46)*129.)*.41;
+	float rough=n(grit*14.)*.48+mix(.5,micro,detail)*.52;
 	float plates=0.;
 	if(!ground&&!granite && polished && length(VERTEX)<9.){
 		plates=plate(p.xy)*w.z+plate(p.zy)*w.x+plate(p.xz)*w.y;
@@ -54,19 +57,24 @@ void fragment(){
 	float height=.0;
 	if(polished){
 		if(ground){
-			float litter=n(ground_p*1.8);
-			col=mix(col,vec3(.221,.244,.092),lichen*.61);
-			col*=.39+.34*litter+.56*rough+.32*grain;
-			height=.018*litter+.007*rough+.003*grain;
+			float litter=n(ground_p*.71)+.24*n(ground_p*1.6);
+			float soil=n(pos.xz*1.7);
+			float moss=smoothstep(.57,.84,soil+.15*grain);
+			col=mix(col,vec3(.221,.244,.092),moss*.42);
+			float clay=n(pos.xz*vec2(16.2,10.6)+soil);
+			col*=.49+.24*litter+.279*rough+.152*grain+.169*clay;
+			height=.0096*litter+.0028*rough+.0011*grain+.0032*clay;
 		}else if(granite){
 			col=mix(col,vec3(.23,.266,.118),lichen*.78);
 			col*=.34+.42*dark+.49*rough;
 			height=.013*rough+.008*dark;
 		}else{
-			col=mix(col,vec3(.34,.417,.218),lichen*.36);
-			col*=.21+.46*plates+.52*rough+.18*grain;
+			col=mix(col,vec3(.34,.417,.218),lichen*.42);
+			col*=.249+.407*plates+.47*rough+.193*grain;
 			col+=vec3(.143,.086,.049)*smoothstep(.59,.83,rough)*plates;
-			height=.0038*plates+.0037*rough+.0014*grain;
+			float seam=1.-smoothstep(.024,.158,abs(n(grit*vec2(16.,1.95)+.43*rough)-.53));
+			col*=1.-.145*seam;
+			height=.0021*plates+.0027*rough+.0008*grain-.0017*seam;
 		}
 		vec3 dx=dFdx(VERTEX); vec3 dy=dFdy(VERTEX);
 		vec3 r1=cross(dy,NORMAL); vec3 r2=cross(NORMAL,dx);
@@ -79,7 +87,7 @@ void fragment(){
 """
 const wind_shader = """
 shader_type spatial;
-render_mode cull_disabled;
+render_mode cull_disabled,specular_disabled;
 uniform float time = 0.;
 uniform bool polished = true;
 varying float breeze;
@@ -92,19 +100,27 @@ void vertex(){
 }
 void fragment(){
 	float edge=abs(UV.x-.5)*2.;
-	vec3 c=COLOR.rgb;
+	vec3 c=COLOR.rgb*.83;
 	float vein=1.-smoothstep(.012,.061,abs(UV.x-.5));
 	float taper=smoothstep(.1,.75,UV.y);
 	c=c*(.77+.22*taper-.16*edge+.09*vein);
-	if(!FRONT_FACING) NORMAL=-NORMAL;
+	// Both windings of a two-sided leaf share its upward canopy normal.
+	vec3 up=(VIEW_MATRIX*vec4(0.,1.,0.,0.)).xyz;
+	if(dot(NORMAL,up)<0.) NORMAL=-NORMAL;
+	float stripe=1.-smoothstep(.01,.055,abs(fract(UV.y*7.7-edge*1.7)-.5));
+	c+=vec3(.041,.045,.009)*stripe*taper;
 	ALBEDO=c;
-	ROUGHNESS=.86;
+	ROUGHNESS=.94;
+	SPECULAR=.08;
 	if(polished){
-		BACKLIGHT=c*vec3(.92,.86,.49);
-		EMISSION=c*(.048+.025*taper);
+		BACKLIGHT=c*vec3(.43,.48,.21);
+		EMISSION=c*(.111+.048*taper);
 	}
 }
 """
+var brancher=preload("boughs.gd").new()
+var twig_mat
+var boughs=G.new()
 var shafts
 var granite
 var rng = RandomNumberGenerator.new()
@@ -141,6 +157,8 @@ func generate(fast):
 	economy = fast
 	rng.seed = 7517
 	plant = G.shader(wind_shader)
+	twig_mat = G.shader(brancher.Cutout)
+	twig_mat.set_shader_parameter("spray_mask",brancher.mask())
 	bark_mat = G.shader(bark)
 	soil = G.shader(bark)
 	soil.set_shader_parameter("ground",true)
@@ -148,7 +166,7 @@ func generate(fast):
 	granite.set_shader_parameter("granite",true)
 	shafts=preload("res://addons/cage_forge/sun_scatter.gd").new()
 	add_child(shafts)
-	shafts.point_at_sun(get_parent().sun,.253,10 if fast else 24)
+	shafts.point_at_sun(get_parent().sun,.178,8 if fast else 16)
 	var wall = G.new()
 	for i in range(-48,48):
 		var x = i*2.7
@@ -165,7 +183,7 @@ func generate(fast):
 			var z = j*.5
 			var p = at(x,z)
 			var n = Vector3(land(x-.05,z)-land(x+.05,z),.1,land(x,z-.05)-land(x,z+.05)).normalized()
-			var c = Color("774425").lerp(Color("435526"),rand(.42,.91)*smoothstep(.15,.923,edge(x,z)))
+			var c = Color("684b34").lerp(Color("485434"),rand(.42,.91)*smoothstep(.15,.923,edge(x,z)))
 			var k = dirt.vertex(p,n,c)
 			if i>-48 and j>-103:
 				dirt.face(k-128,k-127,k)
@@ -174,11 +192,16 @@ func generate(fast):
 	# Each species has three differently shaped populations. Near and far
 	# silhouettes use different needle density; the hero trees keep individual roots.
 	for variant in 3:
+		rng.seed=7450+variant
 		pines(variant,false)
+		rng.seed=7457+variant
 		pines(variant,true)
+		rng.seed=648+variant
 		grasses(variant)
+	rng.seed=607
 	trees()
 	litter()
+	rng.seed=739
 	for i in 246:
 		var x = rand(-12,12)
 		var z = rand(-18,6)
@@ -192,6 +215,7 @@ func generate(fast):
 		var p = at(x,z)
 		if edge(x,z)>.91:
 			fern(p,rand(.3,.83))
+	rng.seed=121
 	for i in 21:
 		var x = rand(-5.4,6.2)
 		var z = rand(-8,3)
@@ -199,13 +223,14 @@ func generate(fast):
 			fir(at(x,z),rand(.7,2.45))
 	fir(at(1.18,1.66),2.56)
 	fir(at(-2.6,-1.2),1.2)
-	fir(at(-1.831,.475),2.193)
-	fir(at(2.125,-.372),1.743)
+	fir(at(-1.984,.194),1.862)
+	fir(at(2.392,-.853),1.478)
 	for i in (23 if economy else 38):
 		var x=rand(-15.,12.)
 		var z=rand(-27.,-5.)
 		if (z<-8 or edge(x,z)>.71) and not(absf(x+.61)<.9 and z>-19.):
 			fir(at(x,z),rand(1.26,4.36))
+	rng.seed=395
 	for i in 13:
 		var b=at(rand(-5.,4.5),rand(-24.,-13.))
 		var e=b+Vector3(rand(-.43,.57),rand(6.,11.),rand(-.48,.68))
@@ -214,10 +239,10 @@ func generate(fast):
 			var spot=b.lerp(e,rand(.28,.976))
 			var tip=spot+dir(j*2.399)*rand(1.,2.8)+Vector3.UP*rand(.12,.67)
 			wood.tube(spot,tip,.05,.009,Color("4b372a"),4)
-			for k in 9:
+			for k in 6:
 				var pos=spot.lerp(tip,rand(.37,.98))
 				var side=dir(rand(.0,TAU))
-				needles.sprig(pos,pos+side*.731+Vector3.UP*.163,side.cross(Vector3.UP)*.293,Color("314319"),Color("587623"))
+				brancher.card(boughs,pos,pos+side*rand(.52,1.13)+Vector3.UP*rand(-.19,.41),side.cross(Vector3.UP)*rand(.23,.41)+Vector3.UP*.10,Color("334621").lerp(Color("618033"),rng.randf()))
 	for i in 135:
 		var x = rand(-6,6)
 		var z = rand(-9,6)
@@ -249,7 +274,7 @@ func generate(fast):
 				var c = m+v*h*.065*sign_y-Vector3.UP*.02
 				needles.tri(a,c,m,color)
 				needles.tri(b,m,c,color.lightened(.08))
-	for pt in [Vector3(-1.39,.657,3.266),Vector3(-1.65,.523,3.15),Vector3(-1.769,.89,2.38),Vector3(.833,.659,3.11),Vector3(1.49,.861,2.846),Vector3(1.437,.553,2.831),Vector3(-1.5,.638,.28),Vector3(-1.87,.811,1.97),Vector3(.388,.417,1.39)]:
+	for pt in [Vector3(-1.39,.657,3.266),Vector3(-1.65,.523,3.15),Vector3(-1.769,.89,2.38),Vector3(.988,.659,3.11),Vector3(1.49,.861,2.846),Vector3(1.437,.553,2.831),Vector3(-1.5,.638,.28),Vector3(-1.87,.811,1.97),Vector3(.688,.543,1.39)]:
 		bramble(pt.x,pt.z,pt.y,rand(0,TAU))
 	for i in (9 if economy else 21):
 		var loc=Vector2(rand(-3.,2.),rand(-5.3,1.8))
@@ -261,7 +286,38 @@ func generate(fast):
 		wood.tube(start,top,rand(.16,.33),.079,Color("765333"),9)
 		if rand(0.,1.)<.85:
 			fir(start+Vector3.RIGHT*.612,rand(2.4,4.7))
+	# Late-summer ground cover in two height bands. Keep clumps out of
+	# the path centre, including when switching to the economy profile.
+	rng.seed=6144
+	for i in (27 if economy else 59):
+		var x=rand(-4.3,4.6)
+		var z=rand(-7.3,3.8)
+		if edge(x,z)>.94 and (absf(x)>.72 or z<.82):
+			bramble(x,z,rand(.27,.96),rand(0.,TAU))
+	# Drooping seed heads with a warm edge in the low afternoon sun.
+	rng.seed=177
+	var stems=G.new()
+	for i in (27 if economy else 59):
+		var x=rand(-1.98,-.84) if i%2 else rand(.62,2.38)
+		var z=rand(-.61,4.14)
+		if edge(x,z)<.69:continue
+		var knee=at(x,z)
+		for j in 9:
+			var start=knee+dir(j*2.39)*rand(.02,.17)
+			var tilt=dir(rand(0.,TAU))*rand(.06,.25)
+			var height=rand(.38,.85)
+			var tip=start+Vector3.UP*height+tilt
+			var across=tilt.cross(Vector3.UP).normalized()
+			var color=Color("ad8936").lerp(Color("90923f"),rand(.08,.84))
+			stems.tube(start,tip,.004,.0019,color*.74,3)
+			for k in 7:
+				var p=tip-Vector3.UP*.017*k
+				var side=dir(k*2.39)
+				var tint=color.lightened(rand(.04,.26))
+				needles.sprig(p,p+side*.014+Vector3.UP*.025,across*.0046,color,tint,.127)
+	stems.mount(self,G.standard(.92),"Seedheads",false)
 	wood.mount(self,bark_mat,"Timber")
+	boughs.mount(self,twig_mat,"Brush",not economy)
 	flowers.mount(self,G.standard(),"Bloom",false)
 	stone.mount(self,granite,"Scree")
 	needles.mount(self,plant,"GroundCover",not economy)
@@ -292,7 +348,7 @@ func pines(variant,far):
 		for j in 8:
 			var side = dir(j*.785)
 			trunk.tube(Vector3.UP*.48,side*rand(.55,1.05)+Vector3.DOWN*.16,.16,.03,regular,6)
-	var limbs = (12 if far else 21) if economy else (21 if far else 37)
+	var limbs = (13 if far else 19) if economy else (17 if far else 26)
 	for i in limbs:
 		var f = rand(.25 if not far else .37,.98)
 		var base = Vector3.UP*f*h+lean*f*f
@@ -305,18 +361,20 @@ func pines(variant,far):
 		trunk.tube(base,tip,.06,.008,regular,4)
 		if f<.34:
 			continue
-		var twigs = (3 if far else 5) if economy else (5 if far else 7)
+		var twigs=(2 if far else 4) if economy else (3 if far else 5)
 		for j in twigs:
-			var start = base.lerp(tip,rand(.3,1.0))
-			var end = start+normal*rand(-.86,.86)+axis*.44+Vector3.UP*rand(-.18,.37)
-			var color = Color("263821").lerp(Color("687934"),rand(0,.74))
-			var size = rand(.28,.65)
-			for k in ((2 if far else 4) if economy else (3 if far else 6)):
-				var s = dir(k*2.39+rand(-.4,.4))
-				canopy.sprig(start,end+s*size,s.cross(Vector3.UP)*(rand(.165,.32) if economy else rand(.085,.18)),color*.63,color,rand(.15,.45))
+			var start=base.lerp(tip,rand(.24,.96))
+			var end=start+normal*rand(-.58,.58)+axis*.62+Vector3.UP*rand(-.28,.29)
+			var color=Color("2e3920").lerp(Color("516734"),rand(.05,.81))
+			var size=rand(.44,.94)
+			for k in (2 if far else 3):
+				var s=dir(k*2.39+rand(-.4,.4))
+				var spread=s.cross(Vector3.UP)*rand(.21,.41)+Vector3.UP*rand(-.32,.37)
+				brancher.card(canopy,start,end+s*size,spread,color)
+	rng.seed=(6141 if far else 3701)+variant
 	var entries = []
-	for i in ((17 if economy else 37) if far else (7 if economy else 9)):
-		var x = rand(-24,24) if far else rand(-11,11)
+	for i in ((21 if economy else 35) if far else (7 if economy else 9)):
+		var x = rand(-28,28) if far else rand(-11,11)
 		var z = rand(-48,-14) if far else rand(-14,4)
 		if abs(x)<3.3 and z>-5.49:
 			continue
@@ -325,19 +383,19 @@ func pines(variant,far):
 		entries.append([Transform3D(basis,at(x,z)),Color.WHITE*rand(.6,1.18)])
 	var id = str(variant)+("Far" if far else "Near")
 	trunk.scatter(self,bark_mat,"Pines"+id,entries,not far)
-	canopy.scatter(self,plant,"Crown"+id,entries,not far)
+	canopy.scatter(self,twig_mat,"Crown"+id,entries,not far)
 
 
 func grasses(variant):
 	var clump = G.new()
 	var base = [Color("766b35"),Color("334927"),Color("657037")][variant]
 	var top = [Color("d9b752"),Color("73a539"),Color("739338")][variant]
-	for i in (19 if economy else 37):
+	for i in (17 if economy else 29):
 		var bearing = dir(rand(0,TAU))
 		var p = bearing*rand(.01,.27)
-		var h = rand(.14,.55)
+		var h = rand(.14,.61)
 		var t = p+Vector3.UP*h+bearing*h*rand(.12,.79)
-		var across = bearing.cross(Vector3.UP)*(rand(.011,.022) if economy else rand(.006,.014))
+		var across = bearing.cross(Vector3.UP)*(rand(.008,.015) if economy else rand(.004,.009))
 		clump.sprig(p,t,across,base*.42,top*rand(.63,1.16))
 		if i<3 and variant==0:
 			var v = p+Vector3.UP*h*1.64+bearing*.12
@@ -346,9 +404,10 @@ func grasses(variant):
 				var tip = v-Vector3.UP*(.03*j)
 				clump.sprig(tip,tip+Vector3.UP*.034+bearing*.012,across*.83,top*.87,Color("ffe8a6"))
 	var entries = []
-	for i in (485 if economy else 1288):
-		var x = rand(-7,7) if economy else rand(-10,10)
-		var z = rand(-9,6) if economy else rand(-13,6)
+	rng.seed=7265+variant
+	for i in (485 if economy else 1107):
+		var x = rand(-8.64,8.64)
+		var z = rand(-12,6)
 		var clumps=sin(x*1.47+.94*z)*sin(z*1.824-x*.27)+.35*sin(x*3.47+z*.84)
 		var h = rand(.59,1.22)*clampf(.67+clumps*.77,.27,1.368)
 		var margin=edge(x,z)
@@ -365,20 +424,31 @@ func grasses(variant):
 
 func fir(p,h):
 	wood.tube(p,p+Vector3.UP*h,.029,.005,Color("594a35"),6)
-	for i in (26 if economy else 55):
-		var y = h*(0.1+.9*rng.randf())
-		var a = p+Vector3.UP*y
-		var axis = dir(i*2.39996)
-		var b = a+axis*(h-y)*rand(.19,.42)+Vector3.UP*rand(.05,.18)
+	var lean=dir(rand(0.,TAU))
+	for i in 37:
+		var y=h*(.096+.876*rng.randf())
+		var a=p+Vector3.UP*y
+		var axis=dir(i*2.39996+rand(-.38,.38))
+		var b=a+axis*(h-y)*rand(.156,.44)+Vector3.UP*rand(-.089,.153)
+		var side=axis.cross(Vector3.UP)
 		wood.tube(a,b,.011,.002,Color("674838"),3)
-		for j in 12:
-			var root_pos = a.lerp(b,rand(.1,1.))
-			var tip = root_pos+axis.cross(Vector3.UP)*rand(-.12,.12)+Vector3.UP*rand(.02,.17)+axis*.073
-			var color = Color("243413").lerp(Color("718134"),rng.randf())
-			needles.sprig(root_pos,tip,axis*.028,color*.42,color)
-			for k in (2 if economy else 7):
-				var offset = dir(rand(0,TAU))
-				needles.sprig(root_pos.lerp(tip,rand(0,1)),tip+offset*.075,offset.cross(Vector3.UP)*.009,color*.45,color)
+		var color=Color("243520").lerp(Color("50612e"),rng.randf())
+		for j in 8:
+			var u=.12+j*.111
+			var start=a.lerp(b,u)
+			var tip=start+side*rand(-.22,.22)+Vector3.UP*rand(.031,.246)+axis*rand(.14,.297)
+			var spread=side*rand(.043,.106)+Vector3.UP*rand(-.068,.068)
+			if not economy or j%2==0:
+				brancher.card(boughs,start,tip,spread,color)
+			if not economy and absf(p.x)<3. and p.z>-.7:
+				for k in 6:
+					var delta=dir(2.4*k+i*1.35)
+					var v=start.lerp(tip,.13*k)
+					needles.sprig(v,v+delta*.069+Vector3.UP*.038,delta.cross(Vector3.UP)*.005,color,color.lightened(.139))
+	for i in 9:
+		var top=p+Vector3.UP*h
+		var axis=dir(i*2.4)
+		brancher.card(boughs,top-Vector3.UP*.234,top+axis*.129+lean*.07,axis.cross(Vector3.UP)*.104,Color("354720"))
 
 
 func fern(p,h):
@@ -444,7 +514,7 @@ func bramble(x,z,h,turn):
 		var length=h*rand(.21,.435)*(1.12-.45*u)
 		var start=root_pos+d*.039
 		var a=rand(.07,.37)
-		var leaf_color=Color("315617").lerp(Color("93ab2e"),rand(.05,.87))
+		var leaf_color=Color("2d4d18").lerp(Color("788e2f"),rand(.05,.87))
 		var prev=start
 		var ve=Vector3.ZERO
 		for k in 8:
@@ -457,10 +527,12 @@ func bramble(x,z,h,turn):
 				var edge0=prev+ve*s+sag
 				var edge1=p+margin*s+sag
 				var n=(Vector3.UP-d*.28+side*.26*s).normalized()
-				var idx=needles.vertex(prev,n,c.lightened(.031))
-				needles.vertex(p,n,c.lightened(.047))
-				needles.vertex(edge1,n,c.darkened(.16))
-				needles.vertex(edge0,n,c.darkened(.26))
+				var old_t=k/8.
+				var tip_uv=.5+.5*s
+				var idx=needles.vertex(prev,n,c.lightened(.031),Vector2(.5,old_t))
+				needles.vertex(p,n,c.lightened(.047),Vector2(.5,t))
+				needles.vertex(edge1,n,c.darkened(.16),Vector2(tip_uv,t))
+				needles.vertex(edge0,n,c.darkened(.26),Vector2(tip_uv,old_t))
 				needles.face(idx,idx+1,idx+2)
 				needles.face(idx,idx+2,idx+3)
 			wood.tube(prev,p,.0012,.001,Color("adc34c"),4)
@@ -473,9 +545,10 @@ func advance(t,camera,offset,after):
 	if bright!=after:
 		bright = after
 		shafts.visible=after
-		for surface in [soil,plant,bark_mat,granite]:
+		for surface in [soil,plant,bark_mat,granite,twig_mat]:
 			surface.set_shader_parameter("polished",after)
 	plant.set_shader_parameter("time",t)
+	twig_mat.set_shader_parameter("time",t)
 	for layer in flows:
 		layer.sample(t,camera)
 		layer.cloud.visible = after
@@ -542,7 +615,7 @@ func trees():
 						var v=b.lerp(twig,rand(.21,1.))
 						var across=d.cross(Vector3.UP)
 						var tip=v+across*rand(-.49,.49)+d*.34+Vector3.UP*rand(-.26,.41)
-						needles.sprig(v,tip,across*.139,Color("26351c"),Color("4e7528"))
+						brancher.card(boughs,v,tip,across*.18,Color("335220"))
 		for i in 12:
 			var a=i*TAU/12.+phase
 			var d=dir(a)
@@ -624,8 +697,8 @@ func litter():
 	for i in (2063 if economy else 4594):
 		var x=rand(-5.4,5.4)
 		var z=rand(-9.,5.72)
-		var width=rand(.009,.039)
-		if edge(x,z)<.52 and rng.randf()<.101:
+		var width=rand(.007,.027)
+		if edge(x,z)<.52 and rng.randf()<.66:
 			continue
 		var a=at(x,z)+Vector3.UP*rand(.014,.036)
 		var delta=dir(rand(0,TAU))
@@ -633,7 +706,7 @@ func litter():
 		var tip=a+delta*width*rand(1.64,4.613)
 		tip.y=land(tip.x,tip.z)+.02
 		var mid=a.lerp(tip,.54)+Vector3.UP*rand(.004,.024)
-		var tint=Color("8e5223").lerp(Color("d19737"),rand(.0,.84))
+		var tint=Color("704e29").lerp(Color("a2773a"),rand(.0,.84))
 		for s in [-1,1]:
 			var edge_pos=mid+s*v-Vector3.UP*.008
 			fungi.tri(a,mid,edge_pos,tint)

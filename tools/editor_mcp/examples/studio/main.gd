@@ -107,20 +107,20 @@ func lighting():
 		sun.light_angular_distance = 0
 		sun.light_energy = 0.68 if dusk else 2.4
 		sun.light_color = Color.WHITE
-		sun.rotation_degrees = Vector3(-12,-34,0) if dusk else Vector3(-19.,-165.,0)
+		sun.rotation_degrees = Vector3(-12,-34,0) if dusk else Vector3(-23.,-162.,0)
 		environment.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
 		environment.ambient_light_energy = .45
 		environment.ambient_light_color = Color("bac4c8")
 	if page==0 and after:
-		environment.fog_density = 0.018
-		environment.ambient_light_energy = .64
+		environment.fog_density = 0.013
+		environment.ambient_light_energy = .86
 		environment.ambient_light_color=Color("d8e6e9")
-		environment.fog_light_color=Color("b1beb9")
+		environment.fog_light_color=Color("9eafa5")
 		environment.fog_sun_scatter = .016
-		environment.tonemap_exposure=.856
-		environment.fog_light_energy = .616
-		sun.light_energy = 2.16
-		sun.rotation_degrees = Vector3(-19.,-165.,0)
+		environment.tonemap_exposure=.896
+		environment.fog_light_energy = .556
+		sun.light_energy = 1.51
+		sun.rotation_degrees = Vector3(-23.,-162.,0)
 	if page==1 and after:
 		environment.fog_density = .00217
 		sun.light_energy=.336
@@ -145,9 +145,10 @@ func lighting():
 		sun.shadow_normal_bias = .8
 	camera.environment = environment
 	sun.shadow_enabled=sunlight
+	sun.shadow_opacity=.84 if page==0 and after else 1.
 	focus_lens.visible = optical and page<2 and not fast and after
 	if page==0:
-		focus_lens.expose(camera,4.35,27.,2.15,.064,.42)
+		focus_lens.expose(camera,4.12,18.,1.61,.086,.34)
 	else:
 		focus_lens.expose(camera,13.,22.,1.37,.175,.42)
 
