@@ -241,7 +241,7 @@ func page(tabs,id):
 
 
 func panel_tab(v):
-	label_to(v,"Fracture   ·   XY cut through solid geometry", Ink)
+	label_to(v,"Fracture   ·   shell or solid", Ink)
 	var bar = row(v)
 	menu(bar,"panel",meshes.keys(),120)
 	menu(bar,"material",["wood","clay","glass","rubber"])
@@ -254,6 +254,11 @@ func panel_tab(v):
 	bar = row(v)
 	label_to(bar,"On contact")
 	menu(bar,"contact_fx",["dust","spray","none"])
+	bar=row(v)
+	label_to(bar,"Cut")
+	menu(bar,"cut",["shell","volume"])
+	label_to(bar,"Contact")
+	menu(bar,"collision",["floor","debris"])
 	for pair in [["Cells",48,8,96,1,"Seed",137,0,999999,1],
 		["Radius",0.24,0.02,2,0.01,"Tough",1,0.02,100,0.01],
 		["Flex",0.025,0,1,0.001,"Dent",0.045,0,1,0.001],
@@ -279,9 +284,11 @@ func record_hit(action):
 	if action=="off":
 		edit({}, "panel")
 		return
-	var cfg = {"part":menus.panel.text,"contact_fx":menus.contact_fx.text,"support":menus.support.text,"material":menus.material.text}
+	var cfg = {"part":menus.panel.text,"cut":menus.cut.text,"collision":menus.collision.text,"contact_fx":menus.contact_fx.text,"support":menus.support.text,"material":menus.material.text}
 	for k in ["Cells","Seed","Tough","Radius","Bounce","Gravity","Dent","Flex"]:
 		cfg[{"Cells":"count","Tough":"toughness","Bounce":"rebound"}.get(k,k.to_lower())]=fields[k].value
+	if draft.get("panel",{}).get("part")==cfg.part and draft.panel.has("floor_y"):
+		cfg.floor_y=draft.panel.floor_y
 	cfg.hits = [] if action=="clear" else draft.get("panel",{}).get("hits",[]).duplicate(true)
 	if action=="add":
 		cfg.hits.append({"frame":round(frame),"u":fields.U.value,"v":fields.V.value,"force":fields.Force.value})
@@ -353,6 +360,8 @@ func reflect_effects():
 	var p = draft.get("panel")
 	if p:
 		menus.panel.select(meshes.keys().find(p.part))
+		menus.cut.select(["shell","volume"].find(p.get("cut","shell")))
+		menus.collision.select(["floor","debris"].find(p.get("collision","floor")))
 		menus.contact_fx.select(["dust","spray","none"].find(p.get("contact_fx","none")))
 		menus.support.select(["bottom","top","sides"].find(p.support))
 		menus.material.select(["wood","clay","glass","rubber"].find(p.material))

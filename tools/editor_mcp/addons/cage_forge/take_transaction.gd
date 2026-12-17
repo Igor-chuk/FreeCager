@@ -58,7 +58,9 @@ static func inspect_take(scene,source,doc,name,frame):
 		if recipe.has("panel"):
 			var simulation = Builder.Effects.Fracture.new(sample,recipe)
 			simulation.sample(frame,recipe.panel.hits)
-			details.response={"generated":simulation.cells.size(),"detached":simulation.detached_count()}
+			details.response={"generated":simulation.cells.size(),"detached":simulation.detached_count(),
+				"cut":recipe.panel.get("cut","shell"),"collision":recipe.panel.get("collision","floor"),
+				"fragment_contacts":simulation.solver.collisions if simulation.solver else 0}
 		sample.free()
 		return details
 	return K.fail("No such take for this source.")

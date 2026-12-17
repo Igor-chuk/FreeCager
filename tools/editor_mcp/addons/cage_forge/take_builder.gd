@@ -131,7 +131,7 @@ static func normalize(r, meshes):
 static func response(r, meshes):
 	if r.has("panel"):
 		var p = r.panel
-		if not only(p,["part","seed","material","contact_fx","support","count","floor_y","gravity","rebound","dent","flex","radius","toughness","hits"]) or not meshes.has(p.get("part")):
+		if not only(p,["part","seed","material","cut","collision","contact_fx","support","count","floor_y","gravity","rebound","dent","flex","radius","toughness","hits"]) or not meshes.has(p.get("part")):
 			return "Choose a panel part."
 		var mesh = meshes[p.part]
 		var b = mesh.get_aabb()
@@ -147,6 +147,8 @@ static func response(r, meshes):
 			return "Make the panel an independent static part; animate other parts."
 		p.merge({"material":"wood","support":"bottom","seed":137,"count":48,"radius":0.24,
 			"gravity":9.81,"rebound":0.18,"floor_y":b.position.y,"toughness":1.0,"hits":[]})
+		if not p.get("cut","shell") in ["shell","volume"] or not p.get("collision","floor") in ["floor","debris"]:
+			return "Cut: shell or volume. Collision: floor or debris."
 		if not p.get("contact_fx","none") in ["none","dust","spray"]:
 			return "Contact effect: none, dust or spray."
 		var soft = p.material == "rubber"
@@ -157,6 +159,11 @@ static func response(r, meshes):
 			return "Check floor ≤ panel bottom, cells 8–96, gravity .1–50, rebound / dent / flex 0–1."
 		if not p.hits is Array or p.hits.size()>16 or not p.hits.all(func(h):return Effects.valid_hit(h,r.frames)):
 			return "Use ≤16 contacts, u/v in 0–1, force .01–8, frame inside take."
+		if p.get("cut","shell")=="volume":
+			var shell=Effects.Fracture.Section.new(mesh)
+			var solid=Effects.Fracture.Volume.new(shell,p.seed)
+			if solid.groups(shell.source).size()>p.count:
+				return "Increase Cells: every disconnected skin needs at least one piece."
 		if p.hits:
 			var probe = Effects.Fracture.Section.new(mesh)
 			for hit in p.hits:

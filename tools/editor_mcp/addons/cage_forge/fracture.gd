@@ -1,6 +1,6 @@
 @tool
 extends RefCounted
-## Model-local fracture of an XY panel. Each take derives cells from the first
+## Model-local shell or volume fracture. Each take derives cells from the first
 ## contact, not a clip. Broken bonds are monotonic within a recorded pass.
 const EPS = 0.00001
 var config
@@ -15,6 +15,13 @@ var grain = 1.0
 var hits = []
 var fps
 const Section = preload("shell_cut.gd")
+const Volume = preload("volume_cut.gd")
+const Debris = preload("debris.gd")
+const Flex = preload("flex_mesh.gd")
+var solver
+var volumetric=false
+var contact_points={}
+var contacts_enabled=false
 var cutter
 var core
 var rng = RandomNumberGenerator.new()
@@ -22,6 +29,8 @@ var rng = RandomNumberGenerator.new()
 
 func _init(parent, recipe):
 	config = recipe.panel
+	volumetric=config.get("cut","shell")=="volume"
+	contacts_enabled=config.get("collision","floor")=="debris"
 	fps = recipe.fps
 	original = parent.get_node("Rig/"+config.part)
 	box = original.mesh.get_aabb()
@@ -53,7 +62,48 @@ func clip(poly, midpoint, normal):
 	return next
 
 
+func generate_volume(hit):
+	var split=Volume.new(cutter,int(config.seed))
+	var focus=contact_points[Vector2(hit.u,hit.v)]
+	cells=split.split(cutter,focus,int(config.count),grain)
+	edges.clear()
+	for cell in cells:
+		var ext=cell.bounds
+		cell.c=Section.xy(cell.origin)
+		cell.anchor=false
+		cell.links=[]
+		cell.detach=-1.
+		cell.spin=rng.randf_range(-6.,6.)
+		cell.noise=rng.randf_range(.82,1.22)
+		match config.support:
+			"bottom":cell.anchor=ext.position.y-box.position.y<EPS
+			"top":cell.anchor=box.end.y-ext.end.y<EPS
+			"sides":cell.anchor=ext.position.x-box.position.x<EPS or box.end.x-ext.end.x<EPS
+	for pair in split.neighbours(cells):
+		var a=cells[pair.x]
+		var b=cells[pair.y]
+		a.links.append(edges.size())
+		b.links.append(edges.size())
+		edges.append({"a":pair.x,"b":pair.y,"middle":(a.origin+b.origin)*.5,"strength":rng.randf_range(.8,1.2)})
+
+
 func generate(hit):
+	rng.seed=int(config.seed)
+	if volumetric:
+		generate_volume(hit)
+	else:
+		generate_shell(hit)
+	while container.get_child_count()<cells.size():
+		container.add_child(MeshInstance3D.new())
+	for i in container.get_child_count():
+		var node=container.get_child(i)
+		node.visible=i<cells.size()
+		if node.visible:
+			cells[i].node=node
+			node.transform=Transform3D(Basis.IDENTITY,cells[i].origin)
+
+
+func generate_shell(hit):
 	rng.seed = int(config.seed)
 	var lo = Vector2(box.position.x,box.position.y)
 	var hi = Vector2(box.end.x,box.end.y)
@@ -105,30 +155,29 @@ func generate(hit):
 				edges.append({"a":i,"b":j,"middle":(cells[i].c+cells[j].c)*0.5,"strength":rng.randf_range(0.8,1.2)})
 				cells[i].links.append(k)
 				cells[j].links.append(k)
-	while container.get_child_count() < cells.size():
-		container.add_child(MeshInstance3D.new())
-	for i in container.get_child_count():
-		container.get_child(i).visible = i < cells.size()
-		if i < cells.size():
-			cells[i].node = container.get_child(i)
+
+
+func stress_position(cell):
+	return cell.origin if volumetric else cell.c
 
 
 func falloff(p, hit):
 	var radius = maxf(0.001,config.radius*minf(box.size.x,box.size.y))
-	return hit.force*exp(-p.distance_squared_to(point(hit))/(radius*radius))
+	var center=contact_points[Vector2(hit.u,hit.v)] if p is Vector3 else point(hit)
+	return hit.force*exp(-p.distance_squared_to(center)/(radius*radius))
 
 
 func break_bonds(hit):
 	var solid = {"glass":0.4,"wood":0.78,"clay":0.63,"rubber":INF}[config.material]
 	for edge in edges:
-		var stress = maxf(falloff(edge.middle,hit),maxf(falloff(cells[edge.a].c,hit), falloff(cells[edge.b].c,hit)))
+		var stress = maxf(falloff(edge.middle,hit),maxf(falloff(stress_position(cells[edge.a]),hit), falloff(stress_position(cells[edge.b]),hit)))
 		edge.strength -= stress/(solid*config.toughness)
 	var connected = {}
 	var queue = []
 	for i in cells.size():
 		if cells[i].anchor and cells[i].detach < 0:
 			# Retain fixed support unless enough energy reaches the anchor.
-			if falloff(cells[i].c,hit) < solid*config.toughness*1.35:
+			if falloff(stress_position(cells[i]),hit) < solid*config.toughness*1.35:
 				queue.append(i)
 				connected[i] = true
 	while queue:
@@ -147,8 +196,12 @@ func break_bonds(hit):
 			continue
 		cell.detach = float(hit.frame)/fps
 		var radial = point(hit).direction_to(cell.c)
-		var speed = 0.5 + falloff(cell.c,hit)*cell.noise
+		var speed = 0.5 + falloff(stress_position(cell),hit)*cell.noise
 		cell.velocity = Vector3(radial.x*1.3,1.0+radial.y*1.55,-1.7*cell.noise)*speed
+		if volumetric:
+			var at=contact_points[Vector2(hit.u,hit.v)]
+			var normal=at.direction_to(cell.origin)
+			cell.velocity=(normal*1.23+Vector3(.0,.617,-.49*cell.noise))*speed
 
 
 func geometry(cell, events):
@@ -158,7 +211,8 @@ func geometry(cell, events):
 			depth += falloff(Section.xy(p),hit)
 		p.z -= clampf(depth*config.dent,0,0.5)*minf(box.size.x,box.size.y)
 		return p
-	cell.node.mesh = cutter.bake(cell,core,dent)
+	var mesh=cutter.bake(cell,core,dent)
+	cell.node.mesh = Flex.attach(mesh,cell,events,box,config) if volumetric else mesh
 
 
 ## Optional staging: reserve at most two recorded responses before a shot
@@ -194,6 +248,10 @@ func restore():
 
 
 func resolve():
+	solver=null
+	contact_points.clear()
+	for h in hits:
+		contact_points[Vector2(h.u,h.v)]=cutter.surface(h)
 	if restore():
 		return
 	generate(hits[0])
@@ -213,7 +271,15 @@ func sample(frame, events):
 		hits = active.duplicate(true)
 		resolve()
 	var seconds = float(frame)/fps
+	if contacts_enabled:
+		if not solver or seconds<solver.time:
+			solver=Debris.new(cells,config)
+		solver.sample(seconds)
 	for cell in cells:
+		if volumetric:
+			Flex.animate(cell.node,hits,seconds,fps)
+		if cell.detach>=0. and contacts_enabled:
+			continue
 		var p = cell.origin
 		var rot = Vector3.ZERO
 		if cell.detach >= 0:
@@ -233,7 +299,7 @@ func sample(frame, events):
 			rot = Vector3(cell.spin,cell.noise,cell.spin*0.7)*airborne
 			rot.x = lerp_angle(rot.x,PI*0.5,smoothstep(land,land+0.25,t))
 			rot.z = lerp_angle(rot.z,0,smoothstep(land,land+0.25,t))
-		else:
+		elif not volumetric:
 			for h in hits:
 				var age = seconds - float(h.frame)/fps
 				p.z -= falloff(cell.c,h)*config.flex*exp(-age*5)*sin(age*22)
@@ -285,6 +351,19 @@ static func ray_mesh(node: MeshInstance3D, origin: Vector3, direction: Vector3) 
 	if not bounds.has_point(start) and bounds.intersects_ray(start, axis) == null:
 		return {}
 	var faces = node.mesh.get_faces()
+	if node.get_blend_shape_count():
+		# Flex uses non-indexed triangle surfaces. Mirror the current
+		# relative vertex displacements when picking a moving skin.
+		var first=0
+		for surface in node.mesh.get_surface_count():
+			var shapes=node.mesh.surface_get_blend_shape_arrays(surface)
+			for i in shapes.size():
+				var weight=node.get_blend_shape_value(i)
+				if absf(weight)<.000001:continue
+				var offsets=shapes[i][Mesh.ARRAY_VERTEX]
+				for k in offsets.size():
+					faces[first+k]+=offsets[k]*weight
+			first+=node.mesh.surface_get_array_len(surface)
 	var result = {}
 	var nearest = INF
 	for i in range(0, faces.size(), 3):

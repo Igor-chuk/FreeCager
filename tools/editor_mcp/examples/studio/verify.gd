@@ -401,6 +401,90 @@ func art_case(fast):
 	field.free()
 
 
+func volume_case():
+	var kiln=preload("kiln.gd").new()
+	root.add_child(kiln)
+	kiln.generate(false)
+	var study=restore("Kiln",kiln.source.mesh.get_meta(K.KEY),kiln.take.recipe)
+	var take=study.get_node("Kiln")
+	var lab=take.effects.bodies
+	take.seek_frame(29)
+	var captures=lab.cells.map(func(c):return c.node.transform)
+	var moving=lab.cells.filter(func(c):return c.detach>=.0)
+	check(moving.size()>0 and moving.size()<lab.cells.size(),"partial release from a 3D ceramic shape")
+	var flexed=false
+	for cell in lab.cells:
+		if cell.node.get_blend_shape_count()==0:continue
+		if absf(cell.node.get_blend_shape_value(0))<.01:continue
+		var mesh=cell.node.mesh
+		for surface in mesh.get_surface_count():
+			var targets=mesh.surface_get_blend_shape_arrays(surface)
+			if targets and Array(targets[0][Mesh.ARRAY_VERTEX]).any(func(v):return absf(v.z)>.001):
+				flexed=true
+				break
+	check(flexed,"continuous flex has sampled nonzero vertex deltas")
+	var accepted=false
+	for u in [.21,.27,.39,.45,.65,.71,.79]:
+		var origin=lab.box.position+Vector3(u,.53,1.)*lab.box.size+Vector3.BACK
+		if lab.pick_uv(origin,Vector3.FORWARD)!=null:accepted=true
+	check(accepted,"visible moving solid still picks through its current mesh")
+	take.seek_frame(114)
+	check(lab.solver.collisions>0,"debris records pairwise closing impulses")
+	var floor_ok=true
+	for body in lab.solver.bodies:
+		if body.active and body.support_y()<lab.config.floor_y-.001:
+			floor_ok=false
+	check(floor_ok,"rotated base meshes rest above the floor")
+	take.seek_frame(29)
+	var exact=true
+	for i in captures.size():
+		exact=exact and captures[i].is_equal_approx(lab.cells[i].node.transform)
+	check(exact,"backward seek restores every fragment")
+	take.prepare_contacts()
+	take.seek_frame(87)
+	take.seek_frame(29)
+	for i in captures.size():
+		exact=exact and captures[i].is_equal_approx(lab.cells[i].node.transform)
+	check(exact,"preheated volume matches a cold seek")
+	take.seek_frame(24)
+	check(lab.cells.all(func(c):return c.node.transform.is_equal_approx(Transform3D(Basis.IDENTITY,c.origin))),"exact detach frame restores rest transforms")
+	study.free()
+	var concave=[{"op":"profile","part":"Panel","outline":[[-1,0],[1,0],[1,2],[.44,2],[.44,.9],[-.32,.9],[-.32,2],[-1,2]],"depth":.742,"sweep":[.1,.04]}]
+	var shapes=[kiln.ceramic(),concave,Workshop.body()]
+	for index in shapes.size():
+		var doc=K.plan(K.empty(),shapes[index]).doc
+		var meshes=Builder.split(doc)
+		var panel={"part":"Panel","material":"clay","contact_fx":"none","support":"bottom"}
+		kiln.configure(panel)
+		panel.erase("floor_y")
+		panel.dent=0.
+		panel.hits[0].u=.842
+		panel.hits[0].v=.426
+		panel.hits[1].v=.27
+		var spec={"fps":24,"frames":288,"panel":panel}
+		var err=Builder.normalize(spec,meshes)
+		check(not err,"accept 3D response for study "+str(index))
+		var actor=Builder.build(meshes,spec,true)
+		root.add_child(actor)
+		actor.playing=false
+		var body=actor.effects.bodies
+		actor.seek_frame(70)
+		var original=volume(body.original.mesh)
+		var shards=0.
+		var oblique=false
+		for cell in body.cells:
+			shards+=volume(cell.node.mesh)
+			for piece in cell.pieces:
+				if piece[0]<0 and absf(piece[1][0][2].z)>.09:
+					oblique=true
+		var drift=absf(shards/original-1.)
+		print("solid ",index," cells=",body.cells.size()," contacts=",body.solver.collisions," volume error=",drift)
+		check(oblique and body.cells.size()==31 and drift<.0005,"3D oblique cut conserves signed volume within 0.05% for study "+str(index))
+		check(body.solver.collisions>0,"fragment collisions on study "+str(index))
+		actor.free()
+	kiln.free()
+
+
 func run():
 	gait_case(true)
 	gait_case(false)
@@ -408,6 +492,7 @@ func run():
 	live_workshop_pick()
 	inspect_parity()
 	launch_case()
+	volume_case()
 	if "--environments" in OS.get_cmdline_user_args():
 		art_case(false)
 		art_case(true)

@@ -153,6 +153,18 @@ async def studio_regressions(invoke, project):
     await open_scene("Walker")
     copy = await invoke("forge_inspect", model="Source", take="WalkerClone", at_frame=11)
     assert copy["motion"]["joints"] == readback["motion"]["joints"]
+    await open_scene("Kiln")
+    readback = await invoke("forge_inspect", model="Source", take="Kiln", at_frame=85)
+    response = readback["motion"]["response"]
+    assert response["cut"] == "volume" and response["collision"] == "debris"
+    assert response["fragment_contacts"] > 0 and response["generated"] == 31
+    args = dict(**readback["guard"], take="KilnClone", recipe=readback["motion"]["recipe"])
+    await invoke("forge_take", **args)
+    await invoke("forge_take", **args, dry_run=False, confirm=True)
+    copy = await invoke("forge_inspect", model="Source", take="KilnClone", at_frame=85)
+    assert copy["motion"]["response"] == response
+    await invoke("history", action="undo")
+    print("PASS Kiln volumetric response and collision readback; clone and undo", flush=True)
     print("PASS Linnet shade/save/reopen/export; Walker inspect→clone/Undo/Redo/save/reopen",flush=True)
 
 
@@ -1063,7 +1075,7 @@ renderer/rendering_method="gl_compatibility"
 """)
         (project / "lab.tscn").write_text('[gd_scene format=3]\n\n[node name="ModelLab" type="Node3D"]\n')
         if opts.studio_regressions:
-            for name in ("Walker.tscn", "Linnet.tscn"):
+            for name in ("Walker.tscn", "Linnet.tscn", "Kiln.tscn"):
                 shutil.copyfile(opts.studio_regressions / name, project / name)
         for extra in [[], ["--forge"]]:
             subprocess.run([sys.executable, HERE / "install.py", "--project", project, *extra], check=True)

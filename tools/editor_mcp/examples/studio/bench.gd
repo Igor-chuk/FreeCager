@@ -22,10 +22,18 @@ static func body():
 		{"op":"shade","part":"Panel","angle":48,"weighted":true}]
 
 
+func subject():
+	return body()
+
+
+func configure(_panel):
+	pass
+
+
 func generate(_fast):
 	# A workbench task, not a pre-rendered sequence: all solids are Forge
 	# source operations. A mechanical lamp follows a recorded target.
-	var ops = body()+[
+	var ops = subject()+[
 		{"op":"cylinder","part":"Root","at":[-2.03,.22,0],"rotate":[0,0,90],"length":.32,"radius":.265,"sides":9,"finish":"steel"},
 		{"op":"cylinder","part":"Socket","at":[-2.03,.54,0],"rotate":[0,0,103],"length":.08,"radius":.18,"sides":16,"finish":"graphite"},
 		{"op":"bridge","part":"Base","first":{"part":"Root","face":1},"second":{"part":"Socket","face":0},"waist":.61,"segments":6,"weld":true,"finish":"teal"},
@@ -67,6 +75,7 @@ func generate(_fast):
 		"panel":{"part":"Panel","material":"clay","contact_fx":"dust","support":"bottom","seed":538,"count":72,"radius":.226,
 			"floor_y":.1,"dent":.05,"toughness":1.24,"hits":[{"u":.68,"v":.55,"frame":24,"force":1.48},
 			{"u":.27,"v":.36,"frame":63,"force":1.75}]},"flows":[]}
+	configure(recipe.panel)
 	var error = Builder.normalize(recipe,meshes)
 	if error:
 		push_error(error)

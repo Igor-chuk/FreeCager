@@ -1,7 +1,7 @@
 extends Node3D
 const Meter = preload("res://addons/cage_forge/studio_light.gd")
 const Skybox = preload("sky.gd")
-const Chapters = [preload("forest.gd"),preload("quay.gd"),preload("bench.gd"),preload("gait.gd")]
+const Chapters = [preload("forest.gd"),preload("quay.gd"),preload("bench.gd"),preload("gait.gd"),preload("kiln.gd")]
 var camera
 var sun
 var environment
@@ -34,6 +34,7 @@ func _ready():
 			"--quay":page = 1
 			"--bench":page = 2
 			"--gait":page = 3
+			"--kiln":page = 4
 			"--before":after = false
 			"--clean":shown = false
 			"--fast":fast = true
@@ -77,9 +78,9 @@ func switch(next):
 	clock = initial_time
 	origin = Vector3.ZERO
 	chapter = Chapters[page].new()
-	chapter.name = ["Canopy","Quay","Workshop","Gait"][page]
+	chapter.name = ["Canopy","Quay","Workshop","Gait","Kiln"][page]
 	add_child(chapter)
-	camera.fov = [53,37,38,33][page]
+	camera.fov = [53,37,38,33,38][page]
 	lighting()
 	chapter.generate(fast)
 	chapter.advance(clock,camera,origin,after)
@@ -156,7 +157,7 @@ func lighting():
 func _unhandled_input(event):
 	if event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
-			KEY_1,KEY_2,KEY_3,KEY_4:switch(event.keycode-KEY_1)
+			KEY_1,KEY_2,KEY_3,KEY_4,KEY_5:switch(event.keycode-KEY_1)
 			KEY_L:
 				optical = not optical
 				lighting()
@@ -173,7 +174,7 @@ func _unhandled_input(event):
 				fast = not fast
 				switch(page)
 		print("INPUT ",event.keycode," page=",page," t=",clock)
-	if page == 2 and event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+	if page in [2,4] and event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		chapter.press(camera,event.position)
 
 
@@ -184,9 +185,9 @@ func _process(delta):
 		float(Input.is_key_pressed(KEY_S))-float(Input.is_key_pressed(KEY_W)))
 	origin = (origin+direction*delta*1.65).clamp(Vector3(-3,0,-2),Vector3(3,0,2))
 	chapter.advance(clock,camera,origin,after)
-	legend.text = "FIELD NOTES    /    %s    ·    %s    ·    %s\n1  Canopy     2  Quay     3  Workshop     4  Gait     B  compare     Q  quality     Space  hold     H  clean\n%s" % [
+	legend.text = "FIELD NOTES    /    %s    ·    %s    ·    %s\n1  Canopy     2  Quay     3  Workshop     4  Gait     5  Kiln     B  compare     Q  quality     Space  hold     H  clean\n%s" % [
 		chapter.name,"Fast" if fast else "Detail","Calibrated" if after else "Baseline",
-		"Click the panel to add a contact    ·    R  reset    ·    WASD  move" if page==2 else "WASD  move     R  reset     L  lens: %s     J  sun shadows: %s" % ["on" if focus_lens.visible else "off","on" if sunlight else "off"]]
+		"Click intact material to add a contact    ·    R  reset    ·    WASD  move" if page in [2,4] else "WASD  move     R  reset     L  lens: %s     J  sun shadows: %s" % ["on" if focus_lens.visible else "off","on" if sunlight else "off"]]
 	var now = Time.get_ticks_usec()
 	var limit = 100 if long_sample else 36
 	if sampled.size()>=limit:

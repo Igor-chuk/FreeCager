@@ -239,7 +239,13 @@ class Contact(MotionData):
 
 
 class Panel(MotionData):
-    """Cut one static, closed Forge part along local XY. Up to 4096 triangles, 16 finishes."""
+    """Cut one static, closed Forge solid. Up to 4096 triangles, 16 finishes."""
+    cut: Literal["shell", "volume"] | None = Field(
+        None, description="shell: XY prisms; volume: oblique 3D splits with continuous flex."
+    )
+    collision: Literal["floor", "debris"] | None = Field(
+        None, description="floor: analytic bounce; debris: fixed-step fragment proxy contacts."
+    )
     contact_fx: Literal["none", "dust", "spray"] = "none"
     part: Name
     seed: int = Field(137, ge=0, le=2147483647)
