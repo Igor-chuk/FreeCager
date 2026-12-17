@@ -925,8 +925,11 @@ void RendererViewport::draw_viewports(bool p_swap_buffers) {
 		{
 			RSG::scene->set_debug_draw_mode(vp->debug_draw);
 
-			// render standard mono camera
+			// Render the standard mono camera before generating any levels its parent can sample.
 			_draw_viewport(vp);
+			if (vp->render_target_color_mipmaps) {
+				RSG::texture_storage->render_target_generate_color_mipmaps(vp->render_target);
+			}
 
 			if (vp->viewport_to_screen != DisplayServerEnums::INVALID_WINDOW_ID && (!vp->viewport_render_direct_to_screen || !RSG::rasterizer->is_low_end())) {
 				//copy to screen if set as such
@@ -1419,6 +1422,18 @@ void RendererViewport::viewport_set_use_hdr_2d(RID p_viewport, bool p_use_hdr_2d
 	viewport->use_hdr_2d = p_use_hdr_2d;
 	RSG::texture_storage->render_target_set_use_hdr(viewport->render_target, p_use_hdr_2d);
 	_configure_3d_render_buffers(viewport);
+}
+
+void RendererViewport::viewport_set_render_target_color_mipmaps(RID p_viewport, bool p_enabled) {
+	Viewport *viewport = viewport_owner.get_or_null(p_viewport);
+	ERR_FAIL_NULL(viewport);
+	if (viewport->render_target_color_mipmaps == p_enabled) {
+		return;
+	}
+	viewport->render_target_color_mipmaps = p_enabled;
+	if (RSG::texture_storage->render_target_set_color_mipmaps(viewport->render_target, p_enabled)) {
+		_configure_3d_render_buffers(viewport);
+	}
 }
 
 bool RendererViewport::viewport_is_using_hdr_2d(RID p_viewport) const {

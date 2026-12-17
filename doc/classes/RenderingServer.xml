@@ -4442,6 +4442,14 @@
 				If [code]true[/code], the viewport renders its background as transparent.
 			</description>
 		</method>
+		<method name="viewport_set_render_target_color_mipmaps">
+			<return type="void" />
+			<param index="0" name="viewport" type="RID" />
+			<param index="1" name="enabled" type="bool" />
+			<description>
+				Sets whether the viewport generates mipmaps for its rendered color texture. See [member SubViewport.render_target_color_mipmaps].
+			</description>
+		</method>
 		<method name="viewport_set_update_mode">
 			<return type="void" />
 			<param index="0" name="viewport" type="RID" />

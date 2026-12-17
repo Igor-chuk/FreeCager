@@ -168,6 +168,9 @@ public:
 	virtual bool render_target_get_msaa_needs_resolve(RID p_render_target) const = 0;
 	virtual void render_target_do_msaa_resolve(RID p_render_target) = 0;
 	virtual void render_target_set_use_hdr(RID p_render_target, bool p_use_hdr) = 0;
+
+	virtual bool render_target_set_color_mipmaps(RID p_render_target, bool p_enabled) { return false; }
+	virtual void render_target_generate_color_mipmaps(RID p_render_target) {}
 	virtual bool render_target_is_using_hdr(RID p_render_target) const = 0;
 	virtual void render_target_set_use_debanding(RID p_render_target, bool p_use_debanding) = 0;
 	virtual bool render_target_is_using_debanding(RID p_render_target) const = 0;

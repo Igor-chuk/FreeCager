@@ -919,6 +919,7 @@ private:
 	UpdateMode update_mode = UPDATE_WHEN_VISIBLE;
 	ClearMode clear_mode = CLEAR_MODE_ALWAYS;
 	bool size_2d_override_stretch = false;
+	bool render_target_color_mipmaps = false;
 
 	void _internal_set_size(const Size2i &p_size, const int p_view_count = 1, bool p_force = false);
 
@@ -946,6 +947,9 @@ public:
 
 	void set_clear_mode(ClearMode p_mode);
 	ClearMode get_clear_mode() const;
+
+	void set_render_target_color_mipmaps(bool p_enable);
+	bool is_render_target_color_mipmaps_enabled() const;
 
 	virtual Transform2D get_screen_transform_internal(bool p_absolute_position = false) const override;
 	virtual Transform2D get_popup_base_transform() const override;
