@@ -1643,7 +1643,7 @@ void RasterizerSceneGLES3::_setup_environment(const RenderDataGLES3 *p_render_da
 		scene_state.data.fog_depth_end = environment_get_fog_depth_end(p_render_data->environment) > 0.0 ? environment_get_fog_depth_end(p_render_data->environment) : scene_state.data.z_far;
 		scene_state.data.fog_depth_begin = MIN(environment_get_fog_depth_begin(p_render_data->environment), scene_state.data.fog_depth_end - 0.001);
 		scene_state.data.fog_height_density = environment_get_fog_height_density(p_render_data->environment);
-		scene_state.data.fog_aerial_perspective = environment_get_fog_aerial_perspective(p_render_data->environment);
+		scene_state.data.fog_aerial_perspective = env_bg == RSE::ENV_BG_SKY ? environment_get_fog_aerial_perspective(p_render_data->environment) : 0.0f;
 
 		Color fog_color = environment_get_fog_light_color(p_render_data->environment).srgb_to_linear();
 		float fog_energy = environment_get_fog_light_energy(p_render_data->environment);
@@ -2640,8 +2640,10 @@ void RasterizerSceneGLES3::render_scene(const Ref<RenderSceneBuffers> &p_render_
 		bool sky_ambient = ambient_source == RSE::ENV_AMBIENT_SOURCE_SKY;
 		sky_ambient |= ambient_source == RSE::ENV_AMBIENT_SOURCE_BG && bg_mode == RSE::ENV_BG_SKY;
 
-		// setup sky if used for ambient, reflections, or background
-		if (draw_sky || draw_sky_fog_only || sky_reflections || sky_ambient) {
+		bool sky_aerial_fog = bg_mode == RSE::ENV_BG_SKY && environment_get_fog_enabled(render_data.environment) && environment_get_fog_aerial_perspective(render_data.environment) > 0.0f;
+
+		// Aerial fog still needs the sky cubemap when IBL is disabled.
+		if (draw_sky || draw_sky_fog_only || sky_reflections || sky_ambient || sky_aerial_fog) {
 			RENDER_TIMESTAMP("Setup Sky");
 			Projection projection = render_data.cam_projection;
 
@@ -2650,7 +2652,7 @@ void RasterizerSceneGLES3::render_scene(const Ref<RenderSceneBuffers> &p_render_
 			_setup_sky(&render_data, *render_data.lights, projection, render_data.cam_transform, screen_size);
 
 			if (environment_get_sky(render_data.environment).is_valid()) {
-				if (sky_reflections || sky_ambient) {
+				if (sky_reflections || sky_ambient || sky_aerial_fog) {
 					_update_sky_radiance(render_data.environment, projection, render_data.cam_transform, sky_energy_multiplier);
 				}
 			} else {
