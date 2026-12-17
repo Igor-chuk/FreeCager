@@ -16,6 +16,39 @@ varying vec3 wave_view_x;
 varying vec3 wave_view_y;
 varying vec3 wave_view_z;
 #endif
+#ifdef CAGE_WIND_SPECTRUM
+uniform vec2 wind_direction = vec2(0.0, 1.0);
+
+vec3 spectral_wave(vec2 p, vec2 direction, float relative_frequency, float amplitude, float phase_offset, float footprint) {
+	float k = relative_frequency * 6.28318530718 / wave_len;
+	float period = wave_len / relative_frequency;
+	// Linear gravity-wave phase speed gives angular frequency proportional
+	// to sqrt(k). Move all octaves with the same deterministic author clock.
+	float angle = dot(p, direction) * k - wave_time * sqrt(relative_frequency) + phase_offset;
+	float fade = 1.0 - smoothstep(.18, .64, footprint / period);
+	return amplitude * fade * vec3(sin(angle), cos(angle) * k * direction);
+}
+
+vec3 spectral_shape(vec2 local, float footprint, bool fine) {
+	vec2 cross_axis = vec2(-wind_direction.y, wind_direction.x);
+	vec2 p = vec2(dot(local, wind_direction), dot(local, cross_axis));
+	// Large waves move the mesh. The fine bands perturb the normal only,
+	// so an existing coarse authored grid cannot alias into geometry.
+	vec3 result = spectral_wave(p, vec2(.990268,.139173), 1.00, .560, .31, footprint)
+			+ spectral_wave(p, vec2(.920505,-.390731), 1.57, .270, 2.71, footprint)
+			+ spectral_wave(p, vec2(.809017,.587785), 2.33, .157, 4.12, footprint);
+	if (fine) {
+		result += spectral_wave(p, vec2(.961262,-.275637), 4.11, .081, 1.32, footprint)
+				+ spectral_wave(p, vec2(.857167,.515038), 6.63, .042, 3.14, footprint)
+				+ spectral_wave(p, vec2(.978148,.207912), 10.83, .020, 2.10, footprint)
+				+ spectral_wave(p, vec2(.788011,-.615662), 17.31, .009, .96, footprint)
+				+ spectral_wave(p, vec2(.951057,.309017), 28.27, .004, 5.37, footprint);
+	}
+	vec2 gradient = wind_direction * result.y + cross_axis * result.z;
+	return wave_amp * vec3(result.x, gradient);
+}
+#endif
+
 void vertex(){
  vec2 x=VERTEX.xz;float k=6.28318530718/wave_len;
 #ifdef CAGE_DIELECTRIC_WAVE_NORMALS
@@ -24,11 +57,17 @@ void vertex(){
  wave_view_y=MODELVIEW_NORMAL_MATRIX[1];
  wave_view_z=MODELVIEW_NORMAL_MATRIX[2];
 #endif
+#ifdef CAGE_WIND_SPECTRUM
+ vec3 wind_shape = spectral_shape(x, 0.0, false);
+ VERTEX.y += wind_shape.x;
+ NORMAL = normalize(vec3(-wind_shape.y, 1.0, -wind_shape.z));
+#else
  float a=k*dot(x,vec2(.8192319,.5734623))+wave_time;
  float b=k*1.63*dot(x,vec2(-.3713907,.9284767))-wave_time*1.37;
  VERTEX.y+=wave_amp*(sin(a)+.32*sin(b));
  vec2 g=wave_amp*k*(cos(a)*vec2(.8192319,.5734623)+.5216*cos(b)*vec2(-.3713907,.9284767));
  NORMAL=normalize(vec3(-g.x,1.,-g.y));
+#endif
 }
 )water";
 
@@ -52,6 +91,9 @@ void fragment() {
 	// triangles. The relatively coarse mesh still displaces as before,
 	// but reflection cannot inherit the grid's triangular interpolant.
 	float footprint = length(fwidth(wave_point));
+#ifdef CAGE_WIND_SPECTRUM
+	vec2 gradient = spectral_shape(wave_point, footprint, true).yz;
+#else
 	float bend = 1.0 - smoothstep(wave_len * .18, wave_len * .75, footprint);
 	float k = 6.28318530718 / wave_len;
 	vec2 wind = vec2(.8192319, .5734623);
@@ -64,6 +106,7 @@ void fragment() {
 	float detail = (1.0 - smoothstep(.042, .18, footprint)) * clamp(wave_amp / .022, 0.0, 1.0);
 	gradient += detail * .015 * vec2(sin(dot(wave_point, vec2(15.1, 21.3)) + wave_time * 1.9),
 			cos(dot(wave_point, vec2(11.9, -18.3)) - wave_time * 1.4));
+#endif
 	vec3 up = normalize(wave_view_y);
 	vec3 n = normalize(wave_view_y - wave_view_x * gradient.x - wave_view_z * gradient.y);
 	NORMAL = n;
@@ -127,6 +170,9 @@ void CageWaterSurface3D::_bind_methods(){
  W_BIND(wave_speed,Variant::FLOAT,PROPERTY_HINT_RANGE,"0,5,0.05");W_BIND(animate,Variant::BOOL,PROPERTY_HINT_NONE,"");
 	W_BIND(surface_mesh, Variant::OBJECT, PROPERTY_HINT_RESOURCE_TYPE, "PlaneMesh");
 	W_BIND(optics, Variant::INT, PROPERTY_HINT_ENUM, "Legacy,Dielectric");
+	W_BIND(wave_spectrum, Variant::INT, PROPERTY_HINT_ENUM, "Two Waves,Wind Spectrum");
+	W_BIND(wind_direction_degrees, Variant::FLOAT, PROPERTY_HINT_RANGE, "-180,180,0.1,suffix:°");
+
 	W_BIND(surface_roughness, Variant::FLOAT, PROPERTY_HINT_RANGE, "0.02,1,0.01");
 	W_BIND(index_of_refraction, Variant::FLOAT, PROPERTY_HINT_RANGE, "1,2,0.001");
 	W_BIND(surface_opacity, Variant::FLOAT, PROPERTY_HINT_RANGE, "0,1,0.001");
@@ -142,7 +188,9 @@ void CageWaterSurface3D::_bind_methods(){
 void CageWaterSurface3D::_validate_property(PropertyInfo &p) const {
 	if (p.name == "mesh" || p.name == "material_override" || p.name.begins_with("surface_material_override/")) {
 		p.usage = PROPERTY_USAGE_NONE;
-	} else if (optics == 0 && (p.name == "surface_roughness" || p.name == "index_of_refraction" || p.name == "surface_opacity" || p.name == "reflection_texture" || p.name == "reflection_flip_y")) {
+	} else if (optics == 0 && (p.name == "surface_roughness" || p.name == "index_of_refraction" || p.name == "surface_opacity" || p.name == "reflection_texture" || p.name == "reflection_flip_y" || p.name == "wave_spectrum" || p.name == "wind_direction_degrees")) {
+		p.usage &= ~PROPERTY_USAGE_EDITOR;
+	} else if (p.name == "wind_direction_degrees" && wave_spectrum == 0) {
 		p.usage &= ~PROPERTY_USAGE_EDITOR;
 	}
 }
@@ -164,6 +212,9 @@ void CageWaterSurface3D::_update_optics_shader() {
 	source += transparent ? "render_mode cull_disabled,blend_mix,depth_draw_never;\n#define CAGE_WATER_TRANSPARENT\n" : "render_mode cull_disabled;\n";
 	if (optics == 1) {
 		source += "#define CAGE_DIELECTRIC_WAVE_NORMALS\n";
+		if (wave_spectrum == 1) {
+			source += "#define CAGE_WIND_SPECTRUM\n";
+		}
 	}
 	source += WATER_WAVES;
 	source += optics == 1 ? WATER_DIELECTRIC : WATER_LEGACY;
@@ -243,6 +294,10 @@ void CageWaterSurface3D::_sync() {
 		water->set_shader_parameter("planar", reflection_texture);
 		water->set_shader_parameter("planar_present", reflection_texture.is_valid());
 		water->set_shader_parameter("flip_planar_y", reflection_flip_y);
+		if (wave_spectrum == 1) {
+			const real_t radians = Math::deg_to_rad(wind_direction_degrees);
+			water->set_shader_parameter("wind_direction", Vector2(Math::cos(radians), Math::sin(radians)));
+		}
 	}
 }
 void CageWaterSurface3D::set_optics(int p_mode) {
@@ -253,6 +308,22 @@ void CageWaterSurface3D::set_optics(int p_mode) {
 		_sync();
 		notify_property_list_changed();
 	}
+}
+void CageWaterSurface3D::set_wave_spectrum(int p_spectrum) {
+	ERR_FAIL_INDEX(p_spectrum, 2);
+	if (wave_spectrum != p_spectrum) {
+		wave_spectrum = p_spectrum;
+		if (optics == 1) {
+			_update_optics_shader();
+			_sync();
+		}
+		notify_property_list_changed();
+	}
+}
+void CageWaterSurface3D::set_wind_direction_degrees(real_t p_angle) {
+	ERR_FAIL_COND(!Math::is_finite(p_angle));
+	wind_direction_degrees = Math::fposmod(p_angle + 180.0, 360.0) - 180.0;
+	_sync();
 }
 void CageWaterSurface3D::set_surface_roughness(real_t p_roughness) {
 	ERR_FAIL_COND(!Math::is_finite(p_roughness));

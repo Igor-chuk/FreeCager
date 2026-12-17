@@ -20,6 +20,9 @@ class CageWaterSurface3D : public MeshInstance3D {
 	real_t index_of_refraction = 1.333;
 	real_t surface_opacity = 1.0;
 	bool reflection_flip_y = true;
+	int wave_spectrum = 0;
+	real_t wind_direction_degrees = 90.0;
+
 
 	bool _supports_authored_plane() const;
 	void _surface_mesh_changed();
@@ -38,6 +41,10 @@ public:
  void set_reflection_strength(real_t v);real_t get_reflection_strength() const {return strength;}
  void set_water_color(Color v);Color get_water_color() const {return tint;}
  void set_animate(bool v);bool get_animate() const {return animate;}
+	void set_wave_spectrum(int p_spectrum);
+	int get_wave_spectrum() const { return wave_spectrum; }
+	void set_wind_direction_degrees(real_t p_angle);
+	real_t get_wind_direction_degrees() const { return wind_direction_degrees; }
 	void set_surface_mesh(const Ref<PlaneMesh> &p_mesh);
 	Ref<PlaneMesh> get_surface_mesh() const { return surface_mesh; }
 	Vector2 get_active_surface_size() const;
