@@ -33,6 +33,8 @@
 #include "image_loader_tinyexr.h"
 #include "image_saver_tinyexr.h"
 
+#include "servers/movie_writer/movie_writer_pngwav.h"
+
 static Ref<ImageLoaderTinyEXR> image_loader_tinyexr;
 
 void initialize_tinyexr_module(ModuleInitializationLevel p_level) {
@@ -45,6 +47,7 @@ void initialize_tinyexr_module(ModuleInitializationLevel p_level) {
 
 	Image::save_exr_func = save_exr;
 	Image::save_exr_buffer_func = save_exr_buffer;
+	MovieWriterPNGWAV::encode_exr_frame = save_linear_exr_movie_frame;
 }
 
 void uninitialize_tinyexr_module(ModuleInitializationLevel p_level) {
@@ -55,5 +58,7 @@ void uninitialize_tinyexr_module(ModuleInitializationLevel p_level) {
 	ImageLoader::remove_image_format_loader(image_loader_tinyexr);
 	image_loader_tinyexr.unref();
 
+	MovieWriterPNGWAV::encode_exr_frame = nullptr;
 	Image::save_exr_func = nullptr;
+	Image::save_exr_buffer_func = nullptr;
 }

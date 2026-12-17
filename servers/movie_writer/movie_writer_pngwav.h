@@ -42,6 +42,7 @@ class MovieWriterPNGWAV : public MovieWriter {
 	uint32_t mix_rate = 48000;
 	AudioServer::SpeakerMode speaker_mode = AudioServer::SPEAKER_MODE_STEREO;
 	String base_path;
+	String frame_extension;
 	uint32_t frame_count = 0;
 	uint32_t fps = 0;
 
@@ -62,7 +63,11 @@ protected:
 	virtual void write_end() override;
 
 	virtual bool handles_file(const String &p_path) const override;
+	virtual bool uses_linear_hdr(const String &p_path) const override;
 
 public:
+	using EXRFrameEncoder = Vector<uint8_t> (*)(const Ref<Image> &, uint32_t);
+	static inline EXRFrameEncoder encode_exr_frame = nullptr;
+
 	MovieWriterPNGWAV();
 };

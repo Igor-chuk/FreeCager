@@ -1,0 +1,17 @@
+config_version=5
+
+[application]
+config/name="FreeCager Movie HDR witness"
+run/main_scene="res://main.tscn"
+
+[display]
+window/size/viewport_width=320
+window/size/viewport_height=180
+window/vsync/vsync_mode=0
+
+[editor]
+movie_writer/fps=24
+
+[rendering]
+renderer/rendering_method="gl_compatibility"
+viewport/hdr_2d=true

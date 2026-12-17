@@ -43,10 +43,17 @@ AudioServer::SpeakerMode MovieWriterPNGWAV::get_audio_speaker_mode() const {
 
 void MovieWriterPNGWAV::get_supported_extensions(List<String> *r_extensions) const {
 	r_extensions->push_back("png");
+	if (encode_exr_frame) {
+		r_extensions->push_back("exr");
+	}
 }
 
 bool MovieWriterPNGWAV::handles_file(const String &p_path) const {
-	return p_path.has_extension("png");
+	return p_path.has_extension("png") || uses_linear_hdr(p_path);
+}
+
+bool MovieWriterPNGWAV::uses_linear_hdr(const String &p_path) const {
+	return encode_exr_frame && p_path.has_extension("exr");
 }
 
 String MovieWriterPNGWAV::zeros_str(uint32_t p_index) {
@@ -63,13 +70,31 @@ String MovieWriterPNGWAV::zeros_str(uint32_t p_index) {
 Error MovieWriterPNGWAV::write_begin(const Size2i &p_movie_size, uint32_t p_fps, const String &p_base_path) {
 	// Quick & Dirty PNGWAV Code based on - https://docs.microsoft.com/en-us/windows/win32/directshow/avi-riff-file-reference
 
+	frame_count = 0;
+	const bool exr = uses_linear_hdr(p_base_path);
+	frame_extension = exr ? ".exr" : ".png";
 	base_path = p_base_path.get_basename();
 	if (base_path.is_relative_path()) {
 		base_path = "res://" + base_path;
 	}
 
-	{
-		//Remove existing files before writing anew
+	if (exr) {
+		// HDR sequences start in a fresh stem. Never remove an earlier take
+		// or truncate its audio just because the user ran Movie Maker again.
+		const Ref<DirAccess> dir = DirAccess::open(base_path.get_base_dir());
+		ERR_FAIL_COND_V_MSG(dir.is_null(), ERR_CANT_OPEN, "Cannot open the OpenEXR output directory.");
+		const String file = base_path.get_file();
+		ERR_FAIL_COND_V_MSG(file.is_empty(), ERR_INVALID_PARAMETER, "Choose a name for the OpenEXR sequence.");
+		ERR_FAIL_COND_V_MSG(dir->file_exists(file + ".wav"), ERR_ALREADY_EXISTS, "OpenEXR movie audio already exists. Choose a new output name.");
+		for (const String &existing : dir->get_files()) {
+			if (existing.begins_with(file) && existing.has_extension("exr")) {
+				const String number = existing.get_basename().trim_prefix(file);
+				ERR_FAIL_COND_V_MSG(number.length() == MAX_TRAILING_ZEROS && number.is_valid_int(),
+						ERR_ALREADY_EXISTS, "OpenEXR movie frames already exist. Choose a new output name.");
+			}
+		}
+	} else {
+		// Remove pre-existing legacy PNG frames before writing anew.
 		uint32_t idx = 0;
 		Ref<DirAccess> d = DirAccess::open(base_path.get_base_dir());
 		ERR_FAIL_COND_V(d.is_null(), FAILED);
@@ -144,11 +169,23 @@ Error MovieWriterPNGWAV::write_begin(const Size2i &p_movie_size, uint32_t p_fps,
 Error MovieWriterPNGWAV::write_frame(const Ref<Image> &p_image, const int32_t *p_audio_data) {
 	ERR_FAIL_COND_V(f_wav.is_null(), ERR_UNCONFIGURED);
 
-	Vector<uint8_t> png_buffer = p_image->save_png_to_buffer();
-
-	Ref<FileAccess> fi = FileAccess::open(base_path + zeros_str(frame_count) + ".png", FileAccess::WRITE);
-	fi->store_buffer(png_buffer.ptr(), png_buffer.size());
-	f_wav->store_buffer((const uint8_t *)p_audio_data, audio_block_size);
+	Vector<uint8_t> frame_buffer;
+	if (frame_extension == ".exr") {
+		const Image::Format format = p_image->get_format();
+		ERR_FAIL_COND_V_MSG(format != Image::FORMAT_RGBF && format != Image::FORMAT_RGBAF &&
+						format != Image::FORMAT_RGBH && format != Image::FORMAT_RGBAH,
+				ERR_UNAVAILABLE, "OpenEXR Movie Maker requires floating-point color readback from the renderer.");
+		ERR_FAIL_NULL_V(encode_exr_frame, ERR_UNAVAILABLE);
+		frame_buffer = encode_exr_frame(p_image, fps);
+	} else {
+		frame_buffer = p_image->save_png_to_buffer();
+	}
+	ERR_FAIL_COND_V_MSG(frame_buffer.is_empty(), ERR_FILE_CANT_WRITE, "Movie Maker failed to encode an image.");
+	const String frame_path = base_path + zeros_str(frame_count) + frame_extension;
+	Ref<FileAccess> fi = FileAccess::open(frame_path, FileAccess::WRITE);
+	ERR_FAIL_COND_V_MSG(fi.is_null(), ERR_CANT_OPEN, "Cannot open movie frame: " + frame_path);
+	ERR_FAIL_COND_V_MSG(!fi->store_buffer(frame_buffer), ERR_FILE_CANT_WRITE, "Cannot write movie frame: " + frame_path);
+	ERR_FAIL_COND_V_MSG(!f_wav->store_buffer((const uint8_t *)p_audio_data, audio_block_size), ERR_FILE_CANT_WRITE, "Cannot write movie audio.");
 
 	frame_count++;
 
@@ -163,6 +200,7 @@ void MovieWriterPNGWAV::write_end() {
 		f_wav->store_32(total_size + datasize);
 		f_wav->seek(0x28);
 		f_wav->store_32(datasize);
+		f_wav.unref();
 	}
 }
 
