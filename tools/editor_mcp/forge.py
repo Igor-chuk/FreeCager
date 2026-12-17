@@ -24,7 +24,7 @@ class SourceFace(BaseModel):
 
 class FinishParameters(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    type: Literal["PBR", "Brushed", "Alloy", "Hide", "Knurl", "Enamel", "Lacquer"] | None = None
+    type: Literal["PBR", "Brushed", "Alloy", "Hide", "Knurl", "Enamel", "Lacquer", "Pearlcoat"] | None = None
     color: str | None = Field(None, pattern=r"^#?[a-fA-F0-9]{6}$")
     metallic: float | None = Field(None, ge=0, le=1)
     roughness: float | None = Field(None, ge=0, le=1)

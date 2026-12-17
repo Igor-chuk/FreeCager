@@ -405,7 +405,7 @@ func build():
 	button(
 		bar,
 		"Materials…",
-		"Author PBR, Alloy, Hide, Knurl, Enamel, Lacquer and Brushed finishes.",
+		"Author PBR, Alloy, Hide, Knurl, Enamel, Lacquer, Pearlcoat and Brushed finishes.",
 		open_author.bind("Materials")
 	)
 	art_panels = AuthorPanels.new()

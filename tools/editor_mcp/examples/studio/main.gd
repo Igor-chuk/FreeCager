@@ -27,7 +27,7 @@ var initial_time = 0.0
 func _ready():
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--at="):
-			initial_time = fposmod(arg.trim_prefix("--at=").to_float(),12.)
+			initial_time = maxf(arg.trim_prefix("--at=").to_float(),0.)
 		match arg:
 			"--bare-lens":optical = false
 			"--no-sun-shadows":sunlight = false
@@ -75,7 +75,7 @@ func switch(next):
 	if is_instance_valid(chapter):
 		chapter.free()
 	page = next
-	clock = initial_time
+	clock = initial_time if next == 1 else fposmod(initial_time,12.)
 	origin = Vector3.ZERO
 	chapter = Chapters[page].new()
 	chapter.name = ["Canopy","Quay","Workshop","Gait","Kiln"][page]
@@ -165,6 +165,9 @@ func _unhandled_input(event):
 				sunlight = not sunlight
 				sun.shadow_enabled=sunlight
 			KEY_H:ui.visible = not ui.visible
+			KEY_C:
+				if page < 2 and chapter.has_method("toggle_close"):
+					chapter.toggle_close()
 			KEY_SPACE:freeze = not freeze
 			KEY_R:switch(page)
 			KEY_B:
@@ -180,12 +183,12 @@ func _unhandled_input(event):
 
 func _process(delta):
 	if not freeze:
-		clock = fposmod(clock+delta,12.0)
+		clock = clock+delta if page==1 else fposmod(clock+delta,12.0)
 	var direction = Vector3(float(Input.is_key_pressed(KEY_D))-float(Input.is_key_pressed(KEY_A)),0,
 		float(Input.is_key_pressed(KEY_S))-float(Input.is_key_pressed(KEY_W)))
 	origin = (origin+direction*delta*1.65).clamp(Vector3(-3,0,-2),Vector3(3,0,2))
 	chapter.advance(clock,camera,origin,after)
-	legend.text = "FIELD NOTES    /    %s    ·    %s    ·    %s\n1  Canopy     2  Quay     3  Workshop     4  Gait     5  Kiln     B  compare     Q  quality     Space  hold     H  clean\n%s" % [
+	legend.text = "FIELD NOTES    /    %s    ·    %s    ·    %s\n1  Canopy     2  Quay     3  Workshop     4  Gait     5  Kiln     B  compare     Q  quality     C  camera     Space  hold     H  clean\n%s" % [
 		chapter.name,"Fast" if fast else "Detail","Calibrated" if after else "Baseline",
 		"Click intact material to add a contact    ·    R  reset    ·    WASD  move" if page in [2,4] else "WASD  move     R  reset     L  lens: %s     J  sun shadows: %s" % ["on" if focus_lens.visible else "off","on" if sunlight else "off"]]
 	var now = Time.get_ticks_usec()

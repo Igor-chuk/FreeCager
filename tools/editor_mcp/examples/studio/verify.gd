@@ -394,6 +394,25 @@ func art_case(fast):
 	check(harbor.city.points.size()==16 and harbor.spray.size()==6 and harbor.crest and harbor.mirror,"marina FX layers")
 	harbor.advance(3.0,field.camera,Vector3.ZERO,true)
 	check(p.origin.distance_to(harbor.launch.position)>8. and harbor.crest.position.x==harbor.launch.position.x,"wake follows moving boat")
+	harbor.advance(11.98,field.camera,Vector3.ZERO,true)
+	var before_route=harbor.launch.global_transform
+	var was_frozen=field.freeze
+	field.clock=11.98
+	field.freeze=false
+	field._process(.04)
+	field.freeze=was_frozen
+	check(is_equal_approx(field.clock,12.02) and before_route.origin.distance_to(harbor.launch.position)<.24 and
+		before_route.basis.x.dot(harbor.launch.basis.x)>.995, "Quay does not reset at the former 12-second seam")
+	harbor.advance(32.98,field.camera,Vector3.ZERO,true)
+	before_route=harbor.launch.global_transform
+	harbor.advance(33.02,field.camera,Vector3.ZERO,true)
+	check(before_route.origin.distance_to(harbor.launch.position)<.24 and
+		before_route.basis.x.dot(harbor.launch.basis.x)>.995, "Quay position and heading close the full circuit")
+	harbor.toggle_close()
+	harbor.advance(0.,field.camera,Vector3.ZERO,true)
+	check(not pose.is_equal_approx(field.camera.global_transform) and p.is_equal_approx(harbor.launch.transform),
+		"Close camera preserves the time and boat state")
+	harbor.toggle_close()
 	harbor.advance(0.,field.camera,Vector3.ZERO,false)
 	check(not harbor.crest.visible and pose.is_equal_approx(field.camera.global_transform) and p.is_equal_approx(harbor.launch.transform),"Quay baseline camera and hull")
 	harbor.advance(0.,field.camera,Vector3.ZERO,true)

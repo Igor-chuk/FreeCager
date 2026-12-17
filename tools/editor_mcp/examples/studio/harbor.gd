@@ -16,29 +16,32 @@ void vertex(){world=VERTEX;axis=NORMAL;}
 void fragment(){
 	float id=UV.x*0.+floor(COLOR.r*189.);
 	float local=abs(axis.x)>.65?world.z:world.x;
-	float step_x=mix(.92,1.81,rnd(vec2(id,3.8)));
-	vec2 p=vec2(local/step_x,world.y/2.61);
+	float step_x=mix(.99,2.87,rnd(vec2(id,3.8)));
+	float storey_h=mix(2.5,3.94,rnd(vec2(id,8.6)));
+	vec2 p=vec2(local/step_x,world.y/storey_h);
 	vec2 storey=floor(p);
 	vec2 cell=fract(p);
 	float wide=step(.51,rnd(vec2(id,2.1)));
-	float span=mix(.235,.154,wide);
+	float panellines=abs(fract(p.x*.5)-.5);
+	float span=mix(.29,.089,wide);
 	vec2 mask=smoothstep(vec2(span,.23),vec2(span+.023,.31),cell)*(1.-smoothstep(vec2(.95-span,.81),vec2(1.-span,.87),cell));
 	float pane=mask.x*mask.y*(1.-step(.25,abs(axis.y)));
 	float row=rnd(vec2(storey.y,id));
 	float occ=rnd(floor(storey*vec2(.5,1.))+id);
-	float light=step(.691,occ*.49+row*.31+.41*rnd(storey+id));
+	float tenancy=smoothstep(.29,.68,rnd(floor(storey*.374)+vec2(id,-id)));
+	float light=step(.637,occ*.469+row*.225+.41*rnd(storey+id))*smoothstep(.16,.71,tenancy);
 	float reflection=pow(.5+.5*sin(local*1.1+world.y*.08+id),4.);
-	float hotel=step(.81,rnd(vec2(id,3.8)));
+	float hotel=step(.78,rnd(vec2(id,3.8)));
 	float zone=step(.85,rnd(vec2(floor(storey.y*.33),id)));
 	light=max(light,hotel*zone*.62);
 	pane*=.65+.35*smoothstep(.06,.172,abs(cell.x-.5));
 	float blind=.41+.59*step(.14+.54*rnd(storey-1.6),cell.y);
 	vec3 lamp=mix(vec3(1.,.52,.23),vec3(.65,.82,.86),smoothstep(.65,.96,rnd(vec2(id,4.7))));
 	lamp=mix(lamp,vec3(1.,.88,.61),.38*rnd(storey-12.));
-	ALBEDO=COLOR.rgb*(.165+.28*pane+.117*row+.161*reflection);
+	ALBEDO=COLOR.rgb*(.216+.34*pane+.137*row+.221*reflection)+vec3(.017,.021,.036)*step(.487,panellines);
 	METALLIC=pane*.56;
 	ROUGHNESS=mix(.87,.31,pane);
-	EMISSION=lamp*light*pane*(.21+2.25*rnd(storey-5.8))*blind+vec3(.084,.062,.105)*reflection*pane;
+	EMISSION=lamp*light*pane*(.41+5.33*pow(rnd(storey-5.8),1.4))*blind+vec3(.084,.062,.105)*reflection*pane;
 }
 """
 const Halo="""
@@ -48,12 +51,13 @@ void fragment(){
 	vec2 p=UV*2.-1.;
 	float d=length(p);
 	float edge=1.-smoothstep(.45,1.,d);
-	float spot=.33*exp(-7.*d)+.041*exp(-2.*d)+.56*exp(-32.*d);
+	float spot=.43*exp(-9.*d)+.043*exp(-5.*d)+.71*exp(-32.*d);
 	float streak=exp(-abs(p.y)*118.)*exp(-abs(p.x)*4.);
 	ALBEDO=COLOR.rgb;
 	ALPHA=(spot+.19*streak)*edge;
 }
 """
+var economy = false
 var rng=RandomNumberGenerator.new()
 var glass=G.new()
 var stone=G.new()
@@ -68,8 +72,8 @@ const INDIGO=Color("393051")
 const IRON=Color("262539")
 const SILVER=Color("a7a5b6")
 const ROSE=Color("f844b7")
-const HONEY=Color("ffc180")
-const MOON=Color("82ddff")
+const HONEY=Color("ffe2aa")
+const MOON=Color("91cfff")
 const REED=Color("25ecc1")
 const PALETTE=[HONEY,MOON,ROSE,REED,Color("ffffd2"),Color("c678ff")]
 
@@ -175,8 +179,8 @@ func avenue():
 		while x<418:
 			var width=rand(8.,23.)
 			var depth=rand(8.,19.)
-			var z=-111.-row*127.+rand(-14.,14.)
-			var h=rand(5.+row*11,9.+row*16)
+			var z=-116.-row*62.+rand(-19.,19.)
+			var h=rand(8.+row*9,13.+row*9)
 			tower(x,z,width,depth,h,rng.randi()%5)
 			x+=width+rand(4.,15.)
 	# [east, north, width, depth, roof height, facade family]
@@ -246,8 +250,9 @@ func palm(base,h):
 		var prev=top
 		var side=radial.cross(Vector3.UP)
 		var color=Color("14251e").lerp(Color("264136"),rand(.0,.83))
-		for k in 8:
-			var u=(k+1)/8.
+		var segments = 5 if economy and base.z < -43.0 else 8
+		for k in segments:
+			var u=float(k+1)/segments
 			var tip=top+radial*u*span+Vector3.UP*(u*pitch+sin(u*PI*.92)*arc)
 			var leaf=side*(.033*sin(PI*u)+.014)*scale_factor
 			foliage.quad(prev-leaf,tip-leaf*.82,tip+leaf*.82,prev+leaf,color)
@@ -259,7 +264,7 @@ func palm(base,h):
 
 
 func path(i):
-	return Vector3(i*8.6+7.5,1.96+smoothstep(-.3,7.,i)*2.87,-42.+i*2.345)
+	return Vector3(i*8.6+7.5,1.13+smoothstep(-2.,5.9,i)*3.54,-42.+i*2.345)
 
 
 func viaduct():
@@ -273,9 +278,11 @@ func viaduct():
 		stone.quad(a+rise,b+rise,b+n+rise,a+n+rise,CEMENT)
 		var al=a+Vector3(0,.585,.035)
 		var bl=b+Vector3(0,.585,.035)
-		var color=Color("ff41bc") if i<=3 else Color("ffac67")
+		var lampshade=[Color("f250ae"),Color("fa7bcc"),Color("ffeacf"),Color("ffb476"),Color("ea9dff")]
+		var color=lampshade[absi(i)%lampshade.size()]
 		if i in [-2,1,2,7]:color=color.darkened(.54)
-		crowns.tube(al,bl,.058,.058,color)
+		if i%3!=1:
+			crowns.tube(al.lerp(bl,.04),bl.lerp(al,.147),.031,.031,color)
 		for j in 9:
 			var p=al.lerp(bl,j/9.)
 			stone.tube(p,p+Vector3.UP*.41,.029,.026,SILVER)
@@ -289,7 +296,7 @@ func viaduct():
 			var beam=a+Vector3(x*3.9,.03,-.42)
 			stone.tube(anchor,flare,.54,.32,CEMENT)
 			stone.tube(flare,beam,.32,.128,CEMENT)
-		var strip=a+Vector3(.0,-.17,.094)
+		var strip=a+Vector3(.0,-.17,.109)
 		for k in 6:
 			var dock=a.lerp(b,k/6.)
 			dock.y=.32+.23*sin(i*7.+k*3.2)
@@ -301,7 +308,7 @@ func viaduct():
 		bulbs.box(strip,Vector3(.941,.196,.181),color)
 		halo(strip,4.15,color)
 		if i>=-2 and i<=8:
-			gild(strip,color,.19)
+			gild(strip,color, .35 if i%2 else .21)
 			var light=OmniLight3D.new()
 			light.light_color=color
 			light.light_energy=2.86+3.49*pow(absf(sin(i*1.43+.64)),2.)
@@ -327,10 +334,11 @@ func beacon(p,tint):
 	bulbs.tube(collar,collar+Vector3.UP*.151,.122,.114,tint)
 	stone.tube(collar+Vector3.UP*.151,collar+Vector3.UP*.193,.163,.16,IRON)
 	halo(collar+Vector3(0,.072,.149),1.037,tint)
-	gild(collar,tint,.36)
+	gild(collar,tint,.87)
 
 
-func build(sea):
+func build(sea,fast=false):
+	economy = fast
 	rng.seed=19223
 	avenue()
 	viaduct()
@@ -351,7 +359,7 @@ func build(sea):
 			bulbs.box(dot_light,Vector3(.128,.212,.12),HONEY)
 			halo(dot_light,1.76,HONEY)
 	motion()
-	beacon(Vector3(12.1,0,-2.8),Color("adf363"))
+	beacon(Vector3(11.45,0,-4.32),Color("e1ffa0"))
 	beacon(Vector3(-12.4,0,-11.),HONEY)
 	beacon(Vector3(32.4,0,-4),Color("47e7fa"))
 	gild(Vector3(0,2.,-30.),MOON,.091)
@@ -362,7 +370,9 @@ func build(sea):
 	stone.mount(self,G.standard(.67,.14),"Causeway",false)
 	bulbs.mount(self,G.standard(.29,.2,6.8),"Beacons",false)
 	crowns.mount(self,G.standard(.43,.11,2.1),"Retail",false)
-	halos.mount(self,G.shader(Halo),"Sidelight",false)
+	var glow = halos.mount(self,G.shader(Halo),"Sidelight",false)
+	if economy:
+		glow.layers = 4
 	foliage.mount(self,G.standard(.71),"Palms",false)
 
 var flock=[]
@@ -406,8 +416,9 @@ func tick(t):
 	for i in flock.size():
 		var pair=flock[i]
 		var bird=pair[0]
-		bird.position=pair[1]+Vector3(1.85*t,.49*sin(t*.71+i*4.),-.84*t)
-		bird.rotation=Vector3(.17,-.36,.34*sin(t*1.03+i*1.71))
+		var flight = t*.34+i*.31
+		bird.position=pair[1]+Vector3(sin(flight)*6.,.49*sin(t*.71+i*4.),(cos(flight)-1.)*3.)
+		bird.rotation=Vector3(.17,atan2(sin(flight)*3.,cos(flight)*6.),.34*sin(t*1.03+i*1.71))
 		bird.scale.y=.97+.86*sin(t*5.7+i)
 	for j in traffic.size():
 		var i=fposmod(j*1.6+t*(1.16 if j%2==0 else -.734),19.)-6.

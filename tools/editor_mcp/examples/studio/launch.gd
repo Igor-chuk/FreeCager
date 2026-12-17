@@ -8,11 +8,11 @@ shader_type spatial;
 render_mode cull_disabled, blend_mix, depth_draw_never;
 void fragment(){
 	float r=pow(1.-abs(dot(NORMAL,VIEW)),2.2);
-	ALBEDO=vec3(.026,.085,.18);
+	ALBEDO=vec3(.086,.145,.226);
 	ROUGHNESS=.18;
 	METALLIC=.42;
-	EMISSION=vec3(.057,.092,.139)+vec3(.24,.27,.39)*r;
-	ALPHA=.49+r*.31;
+	EMISSION=vec3(.016,.028,.06)+vec3(.258,.304,.483)*r;
+	ALPHA=.24+r*.53;
 }
 """
 var rubber=G.new()
@@ -24,8 +24,8 @@ var fabric=G.new()
 var deck=G.new()
 var source
 const INK=Color("141c2c")
-const LINEN=Color("615c59")
-const PEARL=Color("8493a1")
+const LINEN=Color("827b71")
+const PEARL=Color("a7aeb7")
 const CHROME=Color("a4bfd4")
 const NIGHT=Color("172334")
 const TEAK=Color("9d6747")
@@ -58,9 +58,9 @@ func pipe(g,path,r,tint):
 static func section(u):
 	# Deliberate tumblehome, a rounded transom, rising stem and narrow foot.
 	var b=clampf((u-.39)/.61,0.,1.)
-	var w=(1.17+.083*sin(PI*u)-1.12*pow(b,2.9))*(.91+.09*smoothstep(.0,.11,u))
-	var deck_y=.57+.18*u+.15*b*b
-	var keel_y=-.63+.055*u+.14*b*b+1.23*pow(b,5.3)
+	var w=(1.23+.117*sin(PI*u)-1.19*pow(b,2.48))*(.91+.09*smoothstep(.0,.11,u))
+	var deck_y=.63+.12*u+.141*b*b
+	var keel_y=-.618+.05*u+.145*b*b+1.244*pow(b,4.76)
 	return Vector3(w,deck_y,keel_y)
 
 
@@ -80,7 +80,7 @@ func hull():
 		stations.append({"x":-3.23+7.13*u,"yz":yz})
 	var plan=K.plan(K.empty(),[
 		{"op":"material","part":"LinnetLacquer","params":{
-			"type":"Lacquer","color":"ffffff","metallic":.41,"roughness":.21,"grain":.42,"grain_scale":148.0}},
+			"type":"Pearlcoat","color":"fff7ef","metallic":.53,"roughness":.245,"grain":.48,"grain_scale":139.0}},
 		{"op":"rails","part":"Linnet","finish":"LinnetLacquer","sections":stations,"steps":3},
 		{"op":"shade","part":"Linnet","angle":42.,"weighted":false}])
 	if plan.has("error"):
@@ -98,7 +98,7 @@ func hull():
 		for i in 61:
 			var u=i/60.
 			var start=line(u,s)
-			var cap=start+Vector3(-.018,.129+.034*sin(u*PI),-.04*s)
+			var cap=start+Vector3(-.018,.087+.035*sin(u*PI),-.054*s)
 			edge.append(start+Vector3(0,-.038,.014*s))
 			pad.append(cap)
 			if i:
@@ -115,14 +115,14 @@ func hull():
 					var v1=Vector3(cap.x,cap.y+.075,0.)
 					gelcoat.quad(h,cap,v1,v0,PEARL)
 			if i>=36:
-				var end=cap+Vector3(.034,.32-.085*u,-.02*s)
+				var end=cap+Vector3(.025,.254-.055*u,-.048*s)
 				rail.append(end)
 				if i%6==0:
 					steel.tube(cap,end,.012,.011,CHROME)
 					ell(steel,cap,Vector3(.053,.017,.031),CHROME,0,1,10)
 		pipe(rubber,edge,.035,INK)
 		pipe(steel,pad,.016,CHROME)
-		pipe(steel,rail,.0155,PEARL)
+		pipe(steel,rail,.0132,CHROME)
 		# Chromed portlight surround, aft cooling slots and rope cleats.
 		for u in [.744,.401]:
 			var v=line(u,s,.001)+Vector3.DOWN*.265
@@ -167,11 +167,11 @@ func bridge():
 		var mould=[]
 		for i in 28:
 			var t=i/27.
-			var x=-1.50-1.41*t+.773*pow(t,8.)
-			var y=.73+1.67*t
-			var z=s*(1.124-.29*t*t)
+			var x=-1.47-1.74*t+.776*pow(t,5.)
+			var y=.79+1.46*t
+			var z=s*(1.169-.301*t*t)
 			var a=Vector3(x,y,z)
-			var b=a+Vector3(-.414+.187*t,.0,-.012*s)
+			var b=a+Vector3(-.446+.196*t,.0,-.012*s)
 			var c=a+Vector3(0,0,-s*.123)
 			var d=b+Vector3(0,0,-s*.123)
 			stripe.append(a.lerp(b,.78)+Vector3.BACK*.011*s)
@@ -194,10 +194,10 @@ func bridge():
 			var p=root+Vector3(-.037*j,.059*j,0)
 			rubber.tube(p,p+Vector3.LEFT*.109,.014,.013,INK)
 		ell(lamps,mould[14]+Vector3(-.118,0,.026*s),Vector3(.046,.036,.023),Color("72f8c5") if s>0 else Color("ff6351"))
-	ell(gelcoat,Vector3(-2.234,2.39,0),Vector3(.217,.074,.94),PEARL,.04,.51)
-	ell(rubber,Vector3(-2.241,2.343,0),Vector3(.156,.051,.77),INK,.04,.42)
-	ell(steel,Vector3(-2.236,2.48,0),Vector3(.174,.089,.29),PEARL)
-	steel.tube(Vector3(-2.32,2.446,.64),Vector3(-2.8,3.25,.66),.012,.003,CHROME)
+	ell(gelcoat,Vector3(-2.441,2.24,0),Vector3(.217,.074,.94),PEARL,.04,.51)
+	ell(rubber,Vector3(-2.451,2.193,0),Vector3(.156,.051,.77),INK,.04,.42)
+	ell(steel,Vector3(-2.447,2.33,0),Vector3(.174,.089,.29),PEARL)
+	steel.tube(Vector3(-2.463,2.301,.64),Vector3(-3.19,3.14,.66),.012,.003,CHROME)
 	for s in [-1,1]:
 		var base=Vector3(-3.39,.762,.815*s)
 		for x in [0.,.195]:
@@ -217,8 +217,8 @@ func bridge():
 	var upper=[]
 	for i in 41:
 		var u=i/20.-1.
-		var a=Vector3(1.41-.97*pow(absf(u),4.),.934-.07*u*u,1.025*u)
-		var b=Vector3(.92-1.34*pow(absf(u),4.),1.573-.302*u*u,.91*u)
+		var a=Vector3(1.41-.97*pow(absf(u),4.),.974-.061*u*u,1.098*u)
+		var b=Vector3(.91-1.42*pow(absf(u),3.7),1.518-.309*u*u,.96*u)
 		if i:
 			glass.quad(lower[-1],a,b,upper[-1],PEARL)
 		if i%13==1 or i==0:
@@ -298,9 +298,74 @@ func rider(s):
 			fabric.tube(shoulder+Vector3(.046,.027,.1*m),origin+Vector3(.133,.025,.146*m),.022,.016,NIGHT)
 
 
+func fittings():
+	# Two hatch seams and flush chrome fittings follow the new deck.
+	var hatch = G.new()
+	var recessed = G.new()
+	var pin = G.new()
+	for i in 2:
+		var center = 2.118+.81*i
+		var ypos = 1.012+.124*i
+		var span = .366-.104*i
+		var outline = []
+		for j in 35:
+			var a = j*TAU/34.
+			outline.append(Vector3(center+cos(a)*(.309-.067*i),ypos-sin(a)*sin(a)*.026,sin(a)*span))
+		pipe(recessed,outline,.0125,INK)
+		pipe(steel,outline.map(func(p):return p+Vector3.UP*.008),.0064,CHROME)
+		ell(hatch,Vector3(center,ypos-.005,0.),Vector3(.302-.071*i,.033,.357-.104*i),
+			Color("778899").lightened(.07+.05*i),0.,.56,22)
+		for s in [-1,1]:
+			var grip = Vector3(center-.135,ypos+.032,s*.085)
+			steel.tube(grip+Vector3.FORWARD*.053,grip+Vector3.BACK*.053,.012,.012,PEARL,8)
+			for j in [-1,1]:
+				ell(recessed,grip+Vector3.BACK*.062*j,Vector3(.019,.01,.024),NIGHT,0.,.8,10)
+	for s in [-1,1]:
+		var radius = Vector3(.016,.006,.02)
+		for u in [.244,.415,.576,.713,.921]:
+			var w = line(u,s)
+			var point = w+Vector3(-.018,.097,-s*.104)
+			ell(pin,point,radius,CHROME,0,1,6)
+		var badge = Label3D.new()
+		badge.name = "Registration"+str(s+1)
+		badge.text = "LN  8421"
+		badge.font_size = 34
+		badge.pixel_size = .00182
+		badge.outline_size = 0
+		badge.shaded = true
+		badge.modulate = Color("243545")
+		badge.no_depth_test = false
+		badge.position = line(.505,s,-.009)+Vector3(-.015,-.118,0.)
+		badge.rotation.y = 0. if s>0 else PI
+		badge.rotation.z = .04*s
+		add_child(badge)
+		# Teak seam strips and dark friction pads at the stern.
+		for j in 6:
+			var p = Vector3(-3.39+.05*j,.333,.77*s)
+			steel.tube(p+Vector3.FORWARD*.178,p+Vector3.BACK*.183,.0075,.0075,Color("6b7582"),6)
+		var catch_ = Vector3(-2.87,.873,.896*s)
+		for j in 10:
+			var a = j*PI/9.
+			var k = catch_+Vector3(cos(a)*.186, sin(a)*.073,0)
+			ell(pin,k,Vector3(.024,.022,.027),CHROME,0,.8,8)
+	# A grazing low-energy edge from the port helps the hull curve remain
+	# readable under the stronger pink waterfront spill.
+	var cold=OmniLight3D.new()
+	cold.position=Vector3(-.97,.41,2.1)
+	cold.light_color=Color("69c1de")
+	cold.light_energy=.42
+	cold.omni_range=3.82
+	cold.light_specular=.13
+	add_child(cold)
+	hatch.mount(self,G.standard(.256,.24),"Foredeck")
+	recessed.mount(self,G.standard(.39,.17),"Gaskets")
+	pin.mount(self,G.standard(.236,.53),"Fasteners")
+
+
 func _init():
 	hull()
 	bridge()
+	fittings()
 	rubber.mount(self,G.standard(.23,.39),"Graphite")
 	steel.mount(self,G.standard(.136,.71),"Brightwork")
 	gelcoat.mount(self,G.standard(.226,.364),"Pearl")

@@ -4,7 +4,7 @@ extends RefCounted
 ## supplies only bounded values. No paths, downloaded images or source code.
 const Maps = preload("maps.gd")
 const LIMIT = 32
-const TYPES = ["PBR", "Brushed", "Lacquer"] + Maps.TYPES
+const TYPES = ["PBR", "Brushed", "Lacquer", "Pearlcoat"] + Maps.TYPES
 const KEYS = [
 	"type", "color", "metallic", "roughness", "emission", "energy", "grain", "grain_scale"
 ]
@@ -83,6 +83,55 @@ void fragment(){
 }
 """
 
+# Metallic pigment under a dielectric coat. This separate preset keeps
+# previously serialized Lacquer ShaderMaterials fully editable.
+const PEARLCOAT = """
+shader_type spatial;
+uniform vec4 base_tint : source_color;
+uniform float metal : hint_range(0,1);
+uniform float rough : hint_range(0,1);
+uniform vec4 glow_tint : source_color;
+uniform float glow_power : hint_range(0,6);
+uniform float grain : hint_range(0,1);
+uniform float density : hint_range(4,240);
+varying vec3 local;
+void vertex(){local=VERTEX;}
+float ink_hash(vec2 p){
+	vec3 q=fract(p.xyx*vec3(.1031,.1030,.0973));
+	q+=dot(q,q.yzx+33.33);
+	return fract((q.x+q.y)*q.z);
+}
+void fragment(){
+	float x=local.x, y=local.y;
+	float facing=clamp(dot(NORMAL,VIEW),0.,1.);
+	float fresnel=pow(1.-facing,3.8);
+	vec3 teal=vec3(.116,.272,.314);
+	vec3 ink=vec3(.205,.159,.248);
+	vec3 copper=vec3(.454,.242,.289);
+	vec3 pigment=mix(teal,ink,smoothstep(-1.3,1.7,x));
+	pigment=mix(pigment,copper,smoothstep(1.25,4.,x));
+	float glancing=pow(1.-facing,2.);
+	pigment=mix(pigment,vec3(.452,.513,.664),glancing*.81);
+	vec2 wave=vec2(x+y*1.63,y-x*.15)*density*.153;
+	float speck=ink_hash(floor(wave));
+	float print=(1.-smoothstep(.028,.12,abs(fract(wave.y+.32*sin(wave.x*.32))-.50)))*smoothstep(.59,.87,speck);
+	print*=1.-smoothstep(.41,1.2,length(fwidth(wave)));
+	float boot=y+.178-x*.015;
+	float topcoat=y-(.31+.073*x+.032*max(0.,x-1.)*max(0.,x-1.));
+	vec3 hue=mix(pigment,vec3(.401,.435,.521),smoothstep(.025,.19,topcoat));
+	hue+=vec3(.16,.18,.22)*print*grain;
+	float pinstripe=1.-smoothstep(.011,.026,abs(topcoat));
+	hue=mix(hue,vec3(.025,.038,.06),pinstripe*.82);
+	hue+=vec3(.15,.202,.24)*(1.-smoothstep(.004,.012,abs(topcoat-.058)));
+	hue=mix(vec3(.016,.043,.063),hue,smoothstep(-.018,.07,boot));
+	ALBEDO=hue*base_tint.rgb;
+	METALLIC=metal;
+	ROUGHNESS=clamp(rough+.16*(1.-smoothstep(-.092,.147,boot))-.083*fresnel,.055,.96);
+	SPECULAR=.64;
+	EMISSION=hue*vec3(.087,.15,.235)+fresnel*vec3(.11,.155,.235)+glow_tint.rgb*glow_power;
+}
+"""
+
 
 static func scalar(n, lo, hi):
 	return (n is float or n is int) and is_finite(n) and n >= lo and n <= hi
@@ -126,9 +175,9 @@ static func built_in(data):
 
 
 static func make(name_, d, use_shader):
-	if d.type in ["Brushed", "Lacquer"] and use_shader:
+	if d.type in ["Brushed", "Lacquer", "Pearlcoat"] and use_shader:
 		var s = Shader.new()
-		s.code = LACQUER if d.type == "Lacquer" else ANISO
+		s.code = LACQUER if d.type == "Lacquer" else (PEARLCOAT if d.type == "Pearlcoat" else ANISO)
 		var m = ShaderMaterial.new()
 		m.resource_name = name_
 		m.shader = s
