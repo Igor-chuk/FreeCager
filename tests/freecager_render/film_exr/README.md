@@ -1,6 +1,6 @@
 # OpenEXR Movie Maker fixture
 
-A real FreeCager binary built with `module_tinyexr_enabled=yes`, a windowed renderer and FFmpeg with floating-point EXR decoding are required. The fixture contains moving lit 3D geometry, precise linear color chips and an authored test tone. It uses no external asset.
+A real FreeCager binary built with `module_tinyexr_enabled=yes`, a windowed renderer and FFmpeg with floating-point EXR decoding are required. The fixture contains moving lit 3D geometry, precise linear color chips and an authored one-second, non-looping test tone. The 12-frame capture ends before the sample can reach its tail; a loop seam cannot contribute unrelated playback discontinuities to the strict PCM comparison. It uses no external asset.
 
 ```sh
 ENGINE=/absolute/path/to/FreeCager

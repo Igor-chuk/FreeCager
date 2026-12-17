@@ -71,11 +71,9 @@ func _ready() -> void:
 	var wave := AudioStreamWAV.new()
 	wave.format = AudioStreamWAV.FORMAT_16_BITS
 	wave.mix_rate = 48000
-	wave.loop_mode = AudioStreamWAV.LOOP_FORWARD
-	wave.loop_end = 4800
 	var samples := PackedByteArray()
-	samples.resize(2*4800)
-	for i in 4800:
+	samples.resize(2*48000)
+	for i in 48000:
 		samples.encode_s16(i*2,roundi(4096.0*sin(TAU*440.*float(i)/48000.)))
 	wave.data = samples
 	var speaker := AudioStreamPlayer.new()
