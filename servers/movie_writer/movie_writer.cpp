@@ -103,6 +103,7 @@ void MovieWriter::get_supported_extensions(List<String> *r_extensions) const {
 
 Error MovieWriter::begin(const Size2i &p_movie_size, uint32_t p_fps, const String &p_base_path) {
 	recording_failed = false;
+	recorded_frames = 0;
 	ERR_FAIL_COND_V_MSG(p_fps == 0, ERR_INVALID_PARAMETER, "Movie Maker requires a positive recording FPS.");
 	linear_hdr_capture = uses_linear_hdr(p_base_path);
 	if (linear_hdr_capture) {
@@ -114,6 +115,7 @@ Error MovieWriter::begin(const Size2i &p_movie_size, uint32_t p_fps, const Strin
 				"OpenEXR Movie Maker requires an audio sample rate divisible by the recording FPS.");
 	}
 	project_name = GLOBAL_GET("application/config/name");
+	output_location = p_base_path;
 	movie_size = p_movie_size;
 
 	print_line(vformat(U"Movie Maker mode enabled, recording movie in %s×%s @ %d FPS...", movie_size.width, movie_size.height, p_fps));
@@ -271,6 +273,9 @@ Error MovieWriter::add_frame() {
 	uint64_t encoding_end_usec = Time::get_singleton()->get_ticks_usec();
 	encoding_time_usec += encoding_end_usec - encoding_start_usec;
 	recording_failed = err != OK;
+	if (err == OK) {
+		recorded_frames++;
+	}
 	return err;
 }
 
@@ -282,20 +287,24 @@ void MovieWriter::end() {
 
 	// Print a report with various statistics.
 	print_line("--------------------------------------------------------------------------------");
-	String movie_path = Engine::get_singleton()->get_write_movie_path();
+	String movie_path = output_location;
 	if (movie_path.is_relative_path()) {
 		// Print absolute path to make finding the file easier,
 		// and to make it clickable in terminal emulators that support this.
-		movie_path = ProjectSettings::get_singleton()->globalize_path("res://").path_join(movie_path);
+		movie_path = "res://" + movie_path;
 	}
+	movie_path = ProjectSettings::get_singleton()->globalize_path(movie_path);
 	if (recording_failed) {
 		print_line(vformat("Movie Maker stopped with an error; output at %s may be incomplete.", movie_path));
+		if (linear_hdr_capture) {
+			print_line("The incomplete take was kept. Use a new output name to record again.");
+		}
 	} else {
 		print_line(vformat("Done recording movie at path: %s", movie_path));
 	}
 
-	const int movie_time_seconds = Engine::get_singleton()->get_frames_drawn() / fps;
-	const int frame_remainder = Engine::get_singleton()->get_frames_drawn() % fps;
+	const uint64_t movie_time_seconds = recorded_frames / fps;
+	const uint64_t frame_remainder = recorded_frames % fps;
 	const String movie_time = vformat("%s:%s:%s:%s",
 			String::num(movie_time_seconds / 3600, 0).pad_zeros(2),
 			String::num((movie_time_seconds % 3600) / 60, 0).pad_zeros(2),
@@ -308,9 +317,10 @@ void MovieWriter::end() {
 			String::num((real_time_seconds % 3600) / 60, 0).pad_zeros(2),
 			String::num(real_time_seconds % 60, 0).pad_zeros(2));
 
-	print_line(vformat("%d frames at %d FPS (movie length: %s), recorded in %s (%d%% of real-time speed).", Engine::get_singleton()->get_frames_drawn(), fps, movie_time, real_time, (float(MAX(1, movie_time_seconds)) / MAX(1, real_time_seconds)) * 100));
-	print_line(vformat("CPU render time: %.2f seconds (average: %.2f ms/frame)", cpu_time / 1000, cpu_time / Engine::get_singleton()->get_frames_drawn()));
-	print_line(vformat("GPU render time: %.2f seconds (average: %.2f ms/frame)", gpu_time / 1000, gpu_time / Engine::get_singleton()->get_frames_drawn()));
-	print_line(vformat("Encoding time: %.2f seconds (average: %.2f ms/frame)", encoding_time_usec / 1000000.f, encoding_time_usec / 1000.f / Engine::get_singleton()->get_frames_drawn()));
+	print_line(vformat("%d frames at %d FPS (movie length: %s), recorded in %s (%d%% of real-time speed).", recorded_frames, fps, movie_time, real_time, (float(MAX(uint64_t(1), movie_time_seconds)) / MAX(1, real_time_seconds)) * 100));
+	const uint64_t attempted_frames = MAX(uint64_t(1), Engine::get_singleton()->get_frames_drawn());
+	print_line(vformat("CPU render time: %.2f seconds (average: %.2f ms/frame)", cpu_time / 1000, cpu_time / attempted_frames));
+	print_line(vformat("GPU render time: %.2f seconds (average: %.2f ms/frame)", gpu_time / 1000, gpu_time / attempted_frames));
+	print_line(vformat("Encoding time: %.2f seconds (average: %.2f ms/frame)", encoding_time_usec / 1000000.f, encoding_time_usec / 1000.f / attempted_frames));
 	print_line("--------------------------------------------------------------------------------");
 }

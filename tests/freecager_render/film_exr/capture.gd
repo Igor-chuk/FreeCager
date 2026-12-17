@@ -6,11 +6,17 @@ var moving: Node3D
 var phase: float=0.0
 var snapshots := ""
 var hdr := true
+var late_frame_file := ""
+var drop_hdr_after := -1
 
 func _ready() -> void:
 	for a in OS.get_cmdline_user_args():
 		if a.begins_with("--capture-control="):
 			snapshots = a.trim_prefix("--capture-control=")
+		if a.begins_with("--inject-existing="):
+			late_frame_file = a.trim_prefix("--inject-existing=")
+		if a.begins_with("--drop-hdr-after="):
+			drop_hdr_after = int(a.trim_prefix("--drop-hdr-after="))
 		if a == "--discard-hdr":
 			get_tree().root.use_hdr_2d = false
 			hdr = false
@@ -81,6 +87,20 @@ func _ready() -> void:
 		RenderingServer.frame_post_draw.connect(_capture)
 
 func _process(delta: float) -> void:
+	if not late_frame_file.is_empty():
+		# _process runs after Movie Maker reserves the directory, before frame 2.
+		var file := FileAccess.open(late_frame_file, FileAccess.WRITE)
+		if not file:
+			push_error("Could not place late-frame regression sentinel")
+			get_tree().quit(4)
+		else:
+			file.store_string("External writer: keep this file")
+			file.close()
+		late_frame_file = ""
+	if drop_hdr_after >= 0 and Engine.get_frames_drawn() >= drop_hdr_after:
+		get_tree().root.use_hdr_2d = false
+		hdr = false
+		drop_hdr_after = -1
 	phase += delta
 	moving.position.x = sin(6.0*phase)*1.8
 	moving.position.y = cos(4.0*phase)*.24-.19

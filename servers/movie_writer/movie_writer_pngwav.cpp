@@ -33,6 +33,7 @@
 #include "core/config/project_settings.h"
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/io/file_access_exclusive.h"
 
 uint32_t MovieWriterPNGWAV::get_audio_mix_rate() const {
 	return mix_rate;
@@ -79,20 +80,37 @@ Error MovieWriterPNGWAV::write_begin(const Size2i &p_movie_size, uint32_t p_fps,
 	}
 
 	if (exr) {
-		// HDR sequences start in a fresh stem. Never remove an earlier take
-		// or truncate its audio just because the user ran Movie Maker again.
 		const Ref<DirAccess> dir = DirAccess::open(base_path.get_base_dir());
 		ERR_FAIL_COND_V_MSG(dir.is_null(), ERR_CANT_OPEN, "Cannot open the OpenEXR output directory.");
-		const String file = base_path.get_file();
-		ERR_FAIL_COND_V_MSG(file.is_empty(), ERR_INVALID_PARAMETER, "Choose a name for the OpenEXR sequence.");
-		ERR_FAIL_COND_V_MSG(dir->file_exists(file + ".wav"), ERR_ALREADY_EXISTS, "OpenEXR movie audio already exists. Choose a new output name.");
-		for (const String &existing : dir->get_files()) {
-			if (existing.begins_with(file) && existing.has_extension("exr")) {
-				const String number = existing.get_basename().trim_prefix(file);
-				ERR_FAIL_COND_V_MSG(number.length() == MAX_TRAILING_ZEROS && number.is_valid_int(),
-						ERR_ALREADY_EXISTS, "OpenEXR movie frames already exist. Choose a new output name.");
+		const String stem = base_path.get_file();
+		ERR_FAIL_COND_V_MSG(stem.is_empty() || stem == "." || stem == "..", ERR_INVALID_PARAMETER, "Choose a name for the OpenEXR sequence.");
+
+		// Refuse a previous flat sequence, including hidden or nonconsecutive
+		// names. Compatibility with old recordings is a convenience check; it
+		// is not the atomic guard for the new sequence.
+		dir->set_include_hidden(true);
+		PackedStringArray siblings = dir->get_files();
+		siblings.append_array(dir->get_directories());
+		for (const String &existing : siblings) {
+			if (!existing.begins_with(stem) || !existing.has_extension("exr")) {
+				continue;
 			}
+			const String number = existing.get_basename().trim_prefix(stem);
+			const bool is_frame_number = number.length() == MAX_TRAILING_ZEROS && number.is_valid_int() &&
+						!number.begins_with("+") && !number.begins_with("-");
+			ERR_FAIL_COND_V_MSG(number.is_empty() || is_frame_number,
+					ERR_ALREADY_EXISTS, "OpenEXR movie frames already exist. Choose a new output name.");
 		}
+
+		// mkdir (not make_dir_recursive) is an atomic claim of a new output
+		// directory. Another recorder must never share it. The WAV no longer
+		// collides with a PNG sequence beside this directory.
+		const String directory = base_path + ".frames";
+		const Error create_error = dir->make_dir(stem + ".frames");
+		ERR_FAIL_COND_V_MSG(create_error != OK, create_error,
+				"Cannot create a fresh OpenEXR sequence directory: " + directory);
+		base_path = directory.path_join(stem);
+		set_movie_output_location(directory);
 	} else {
 		// Remove pre-existing legacy PNG frames before writing anew.
 		uint32_t idx = 0;
@@ -108,8 +126,11 @@ Error MovieWriterPNGWAV::write_begin(const Size2i &p_movie_size, uint32_t p_fps,
 		}
 	}
 
-	f_wav = FileAccess::open(base_path + ".wav", FileAccess::WRITE_READ);
-	ERR_FAIL_COND_V(f_wav.is_null(), ERR_CANT_OPEN);
+	Error file_error = OK;
+	const int audio_mode = FileAccess::WRITE_READ | (exr ? FileAccessInternal::CREATE_EXCLUSIVE : 0);
+	f_wav = FileAccess::open(base_path + ".wav", audio_mode, &file_error);
+	ERR_FAIL_COND_V_MSG(f_wav.is_null(), file_error,
+			"Cannot create movie audio: " + base_path + ".wav" + (exr ? ". Use a new output name to record again." : "."));
 
 	fps = p_fps;
 
@@ -182,8 +203,10 @@ Error MovieWriterPNGWAV::write_frame(const Ref<Image> &p_image, const int32_t *p
 	}
 	ERR_FAIL_COND_V_MSG(frame_buffer.is_empty(), ERR_FILE_CANT_WRITE, "Movie Maker failed to encode an image.");
 	const String frame_path = base_path + zeros_str(frame_count) + frame_extension;
-	Ref<FileAccess> fi = FileAccess::open(frame_path, FileAccess::WRITE);
-	ERR_FAIL_COND_V_MSG(fi.is_null(), ERR_CANT_OPEN, "Cannot open movie frame: " + frame_path);
+	Error file_error = OK;
+	const int frame_mode = FileAccess::WRITE | (frame_extension == ".exr" ? FileAccessInternal::CREATE_EXCLUSIVE : 0);
+	Ref<FileAccess> fi = FileAccess::open(frame_path, frame_mode, &file_error);
+	ERR_FAIL_COND_V_MSG(fi.is_null(), file_error, "Cannot create movie frame: " + frame_path);
 	ERR_FAIL_COND_V_MSG(!fi->store_buffer(frame_buffer), ERR_FILE_CANT_WRITE, "Cannot write movie frame: " + frame_path);
 	ERR_FAIL_COND_V_MSG(!f_wav->store_buffer((const uint8_t *)p_audio_data, audio_block_size), ERR_FILE_CANT_WRITE, "Cannot write movie audio.");
 

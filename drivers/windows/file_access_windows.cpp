@@ -33,9 +33,11 @@
 #include "file_access_windows.h"
 
 #include "core/config/project_settings.h"
+#include "core/io/file_access_exclusive.h"
 #include "core/os/os.h"
 #include "core/string/print_string.h"
 
+#include <fcntl.h>
 #include <io.h>
 #include <share.h> // _SH_DENYNO
 #include <shlwapi.h>
@@ -99,6 +101,10 @@ String FileAccessWindows::fix_path(const String &p_path) const {
 }
 
 Error FileAccessWindows::open_internal(const String &p_path, int p_mode_flags) {
+	const bool exclusive = (p_mode_flags & FileAccessInternal::CREATE_EXCLUSIVE) != 0;
+	p_mode_flags &= ~FileAccessInternal::CREATE_EXCLUSIVE;
+	ERR_FAIL_COND_V(exclusive && p_mode_flags != WRITE && p_mode_flags != WRITE_READ, ERR_INVALID_PARAMETER);
+
 	if (is_path_invalid(p_path)) {
 #ifdef DEBUG_ENABLED
 		if (p_mode_flags != READ) {
@@ -193,6 +199,31 @@ Error FileAccessWindows::open_internal(const String &p_path, int p_mode_flags) {
 		}
 	}
 #endif
+
+	if (exclusive) {
+		const DWORD access = GENERIC_WRITE | ((p_mode_flags == WRITE_READ) ? GENERIC_READ : 0);
+		HANDLE handle = CreateFileW((LPCWSTR)path.utf16().get_data(), access, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+		if (handle == INVALID_HANDLE_VALUE) {
+			const DWORD native_error = GetLastError();
+			last_error = native_error == ERROR_FILE_EXISTS || native_error == ERROR_ALREADY_EXISTS ? ERR_ALREADY_EXISTS : ERR_FILE_CANT_OPEN;
+			return last_error;
+		}
+		const int fd = _open_osfhandle(reinterpret_cast<intptr_t>(handle), _O_BINARY);
+		if (fd == -1) {
+			CloseHandle(handle);
+			last_error = ERR_FILE_CANT_OPEN;
+			return last_error;
+		}
+		f = _wfdopen(fd, mode_string);
+		if (!f) {
+			::_close(fd);
+			last_error = ERR_FILE_CANT_OPEN;
+			return last_error;
+		}
+		flags = p_mode_flags;
+		last_error = OK;
+		return OK;
+	}
 
 	if (is_backup_save_enabled() && p_mode_flags == WRITE) {
 		save_path = path;

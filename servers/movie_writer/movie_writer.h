@@ -50,8 +50,10 @@ class MovieWriter : public Object {
 	uint64_t encoding_time_usec = 0;
 
 	String project_name;
+	String output_location;
 	bool linear_hdr_capture = false;
 	bool recording_failed = false;
+	uint64_t recorded_frames = 0;
 
 	LocalVector<int32_t> audio_mix_buffer;
 
@@ -69,6 +71,7 @@ protected:
 	virtual Error write_frame(const Ref<Image> &p_image, const int32_t *p_audio_data);
 	virtual void write_end();
 	virtual bool uses_linear_hdr(const String &p_path) const { return false; }
+	void set_movie_output_location(const String &p_path) { output_location = p_path; }
 
 	GDVIRTUAL0RC_REQUIRED(uint32_t, _get_audio_mix_rate)
 	GDVIRTUAL0RC_REQUIRED(AudioServer::SpeakerMode, _get_audio_speaker_mode)

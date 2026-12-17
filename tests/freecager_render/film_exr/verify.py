@@ -71,7 +71,8 @@ def audio(path):
 
 
 def main():
-    directory = Path(sys.argv[1])
+    snapshots = Path(sys.argv[1])
+    directory = snapshots / "shot.frames"
     images = sorted(directory.glob("shot*.exr"))
     assert [p.name for p in images] == [f"shot{i:08d}.exr" for i in range(FRAMES)]
     for p in images:
@@ -80,7 +81,7 @@ def main():
     plane_size = WIDTH * HEIGHT
     for i in [3, 10]:
         raw = decoded(images[i])
-        reference = json.loads((directory / f"readback-{i:03d}.json").read_text())
+        reference = json.loads((snapshots / f"readback-{i:03d}.json").read_text())
         assert reference["hdr"]
         actual = []
         for (x,y), target in zip(WITNESSES, reference["pixels"]):
