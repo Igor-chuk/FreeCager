@@ -93,6 +93,57 @@ func add_sample(index: int, level: float) -> void:
 	add_child(tile)
 
 
+func is_backing_hdr() -> bool:
+	var rid := RenderingServer.texture_get_rd_texture(texture.get_rid())
+	return rid.is_valid() and rd.texture_get_format(rid).format == RenderingDevice.DATA_FORMAT_R16G16B16A16_SFLOAT
+
+
+func test_hdr_override() -> void:
+	vp.size = Vector2i(16, 16)
+	vp.use_hdr_2d = false
+	vp.set(FLAG, true)
+	xr.returning_external = true
+	vp.use_xr = true
+	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	await frame()
+	var witness := external_bytes()
+	vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	vp.use_hdr_2d = true
+	await frame(1)
+	check(vp.use_hdr_2d and not is_backing_hdr() and levels() == 5, "HDR request does not reinterpret or reallocate an active borrowed target")
+	vp.use_xr = false
+	await frame(1)
+	check(is_backing_hdr() and levels() == 1, "same-size paused release activates requested HDR backing and removes LDR mips")
+	check(external_bytes() == witness, "HDR release keeps original external color data and RID")
+	var bright := ShaderMaterial.new()
+	bright.shader = Shader.new()
+	bright.shader.code = "shader_type canvas_item; render_mode unshaded, blend_disabled; void fragment(){ COLOR = vec4(.25,.5,2.,1.); }"
+	chip.material = bright
+	vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+	await frame(3)
+	var picture := texture.get_image()
+	check(picture.get_format() in [Image.FORMAT_RGBAH, Image.FORMAT_RGBH] and picture.get_pixel(7, 7).b > 1.95, "HDR readback preserves more than one from the newly owned target")
+	check(external_bytes() == witness, "HDR draw resumed on owned target only")
+
+	xr.returning_external = true
+	vp.use_xr = true
+	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	await frame()
+	witness = external_bytes()
+	vp.use_hdr_2d = false
+	chip.material = null
+	chip.color = Color(.13, .74, .28)
+	xr.returning_external = false
+	await frame(1)
+	picture = texture.get_image()
+	check(not is_backing_hdr() and levels() == 5, "same-size live release returns to LDR and restores requested mips")
+	check(picture.get_format() in [Image.FORMAT_RGBA8, Image.FORMAT_RGB8] and picture.get_pixel(7, 7).g > .68, "LDR result immediately uses current pixels")
+	check(samples()[1].g > .68, "LDR result publishes a current coarse mip in the release frame")
+	check(external_bytes() == witness, "return to LDR leaves from-external pixels and handle intact")
+	vp.use_xr = false
+	await frame(1)
+
+
 func _probe() -> void:
 	rd = RenderingServer.get_rendering_device()
 	if rd == null:
@@ -176,6 +227,7 @@ func _probe() -> void:
 	vp.set(FLAG, false)
 	await frame()
 	check(levels() == 1 and external_bytes() == input, "plain disable after later resize leaves borrowed texture intact")
+	await test_hdr_override()
 	XRServer.primary_interface = null
 	XRServer.remove_interface(xr)
 	rd.free_rid(target)
