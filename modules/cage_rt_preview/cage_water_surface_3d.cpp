@@ -10,8 +10,20 @@ uniform float wave_amp=0.015;
 uniform float wave_len=3.6;
 uniform float strength=0.82;
 uniform vec4 tint:source_color=vec4(0.055,0.25,0.29,1.0);
+#ifdef CAGE_DIELECTRIC_WAVE_NORMALS
+varying vec2 wave_point;
+varying vec3 wave_view_x;
+varying vec3 wave_view_y;
+varying vec3 wave_view_z;
+#endif
 void vertex(){
  vec2 x=VERTEX.xz;float k=6.28318530718/wave_len;
+#ifdef CAGE_DIELECTRIC_WAVE_NORMALS
+ wave_point=x;
+ wave_view_x=MODELVIEW_NORMAL_MATRIX[0];
+ wave_view_y=MODELVIEW_NORMAL_MATRIX[1];
+ wave_view_z=MODELVIEW_NORMAL_MATRIX[2];
+#endif
  float a=k*dot(x,vec2(.8192319,.5734623))+wave_time;
  float b=k*1.63*dot(x,vec2(-.3713907,.9284767))-wave_time*1.37;
  VERTEX.y+=wave_amp*(sin(a)+.32*sin(b));
@@ -36,7 +48,25 @@ uniform bool planar_present = false;
 uniform bool flip_planar_y = true;
 
 void fragment() {
-	vec3 n = normalize(NORMAL);
+	// Keep the signed, animated slope continuous across imported grid
+	// triangles. The relatively coarse mesh still displaces as before,
+	// but reflection cannot inherit the grid's triangular interpolant.
+	float footprint = length(fwidth(wave_point));
+	float bend = 1.0 - smoothstep(wave_len * .18, wave_len * .75, footprint);
+	float k = 6.28318530718 / wave_len;
+	vec2 wind = vec2(.8192319, .5734623);
+	vec2 crosswind = vec2(-.3713907, .9284767);
+	float a = k * dot(wave_point, wind) + wave_time;
+	float b = k * 1.63 * dot(wave_point, crosswind) - wave_time * 1.37;
+	vec2 gradient = wave_amp * k * bend * (cos(a) * wind + .5216 * cos(b) * crosswind);
+	// Sub-mesh capillary normals, faded before the pixel footprint
+	// aliases and absent on an author-selected flat surface.
+	float detail = (1.0 - smoothstep(.042, .18, footprint)) * clamp(wave_amp / .022, 0.0, 1.0);
+	gradient += detail * .015 * vec2(sin(dot(wave_point, vec2(15.1, 21.3)) + wave_time * 1.9),
+			cos(dot(wave_point, vec2(11.9, -18.3)) - wave_time * 1.4));
+	vec3 up = normalize(wave_view_y);
+	vec3 n = normalize(wave_view_y - wave_view_x * gradient.x - wave_view_z * gradient.y);
+	NORMAL = n;
 	float cos_theta = clamp(abs(dot(n, normalize(VIEW))), 0.0, 1.0);
 	float f0 = (ior - 1.0) / (ior + 1.0);
 	f0 *= f0;
@@ -47,7 +77,6 @@ void fragment() {
 	SPECULAR = sqrt(f0 / .16);
 	RADIANCE = vec4(0.0);
 	if (planar_present && strength > 0.0) {
-		vec3 up = normalize((VIEW_MATRIX * MODEL_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
 		// A level plane projects to the unshifted mirrored feed. Wave
 		// normals change the reflection direction; reflecting it back
 		// through that level plane expresses it in the true camera axes.
@@ -61,7 +90,7 @@ void fragment() {
 		if (straight_clip.w > 0.001) {
 			direction_valid = smoothstep(0.01, 0.10, shifted_clip.w);
 			vec2 projected = shifted_clip.xy / max(shifted_clip.w, 0.001) - straight_clip.xy / straight_clip.w;
-			displacement = clamp(projected * .5, vec2(-.4), vec2(.4));
+			displacement = clamp(projected * .5, vec2(-.20), vec2(.20));
 		}
 		vec2 uv = SCREEN_UV + displacement;
 		if (flip_planar_y) {
@@ -75,7 +104,8 @@ void fragment() {
 		// the projected footprint. A feed with no mips clamps to LOD0.
 		float grazing = inversesqrt(max(cos_theta, .12));
 		float lobe = surface_roughness * surface_roughness * min(resolution.x, resolution.y) * .10 * grazing;
-		float pixel = length(fwidth(uv) * resolution);
+		vec2 texels_per_pixel = resolution / VIEWPORT_SIZE;
+		float pixel = max(texels_per_pixel.x, texels_per_pixel.y);
 		float lod = log2(max(1.0, max(lobe, pixel)));
 		vec3 reflected = textureLod(planar, uv, lod).rgb;
 		RADIANCE = vec4(reflected, strength * valid);
@@ -132,6 +162,9 @@ void CageWaterSurface3D::_update_optics_shader() {
 	const bool transparent = optics == 1 && surface_opacity < 1.0;
 	String source = "shader_type spatial;\n";
 	source += transparent ? "render_mode cull_disabled,blend_mix,depth_draw_never;\n#define CAGE_WATER_TRANSPARENT\n" : "render_mode cull_disabled;\n";
+	if (optics == 1) {
+		source += "#define CAGE_DIELECTRIC_WAVE_NORMALS\n";
+	}
 	source += WATER_WAVES;
 	source += optics == 1 ? WATER_DIELECTRIC : WATER_LEGACY;
 	shader->set_code(source);
