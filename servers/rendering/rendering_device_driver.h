@@ -930,6 +930,9 @@ public:
 		DeviceFamily device_family = DEVICE_UNKNOWN;
 		uint32_t version_major = 1;
 		uint32_t version_minor = 0;
+		// Bit n allows 2^n framebuffer samples in both color and depth.
+		// Leave other drivers' existing selection unchanged unless reported.
+		uint32_t framebuffer_sample_counts = (1u << TEXTURE_SAMPLES_MAX) - 1;
 	};
 
 	virtual void set_object_name(ObjectType p_type, ID p_driver_id, const String &p_name) = 0;

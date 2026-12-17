@@ -58,3 +58,7 @@ resize and switching off. Optionally add `--write-movie "$PROOF/output.png"`
 before any user arguments to exercise Movie Maker. For CPU Vulkan diagnostics
 only, add `-- --allow-software-lab`; another run with `--cage-force-compute-rt`
 tests FreeCager's portable path separately.
+
+Only on a Vulkan device known to support 1× and 4× but not physical 2×, pass
+`--expect-2x-to-1x` among the user arguments. The Viewport request must remain
+2× while its actual render buffers use 1× and do not resolve a single sample.

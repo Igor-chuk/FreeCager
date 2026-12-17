@@ -143,6 +143,12 @@ func run() -> void:
 	CageGraphicsSettings.set_path_policy(CageGraphicsSettings.ON)
 	# All captures below go through the normal live viewport.
 	var reference := await capture("reference", false, 8)
+	if "--expect-2x-to-1x" in OS.get_cmdline_user_args():
+		# Use only on a device with no physical 2x support, for instance a
+		# Vulkan adapter advertising 0x5 for both color and depth counts.
+		root.msaa_3d = Viewport.MSAA_2X
+		await capture("effective_1x", false, 6)
+		require(root.msaa_3d == Viewport.MSAA_2X, "Viewport request was rewritten")
 	root.msaa_3d = Viewport.MSAA_4X
 	var fixed := await capture("msaa4", true, 8)
 	require(absf(fixed.left - reference.left) < .04, "indirect changed unexpectedly")
