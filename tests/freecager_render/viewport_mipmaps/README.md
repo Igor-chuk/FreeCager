@@ -19,3 +19,11 @@ GL options. Always use an actual drawing window, not headless rendering.
 The default remains level zero, and linear-HDR / externally managed /
 multiview targets do not opt into this pyramid. Reading screenshots or
 Movie Maker returns base-level pixels, not the downsampled texture.
+
+The probe also toggles real 2D MSAA and checks untampered level-zero readback,
+same-frame resolved color, and alpha coverage. Set `CAGE_PROOF_REQUIRE_4X=1`
+on a backend known to support 4×, and `CAGE_PROOF_EXPECT_2X_FALLBACK=1`
+when testing an RD device with 1× and 4× but no 2× support. The latter is not
+expected on all GPUs. Run `override/project.godot` in a windowed Forward+ or
+Mobile build for the native mono XR-override lifecycle and pixel contract; no
+physical headset is required.

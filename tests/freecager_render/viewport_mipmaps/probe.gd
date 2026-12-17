@@ -80,6 +80,77 @@ func set_dimensions(value: Vector2i) -> void:
 	on_material.set_shader_parameter("dimension", Vector2(value))
 
 
+func color_levels(expected_blue: float) -> void:
+	var result := await capture()
+	require(absf(read_blue(result, 0) - expected_blue) < .02, "current resolved base color")
+	require(absf(read_blue(result, 2) - expected_blue) < .02, "current resolved coarse mip in same draw")
+
+
+func coverage(image: Image) -> int:
+	var partial := 0
+	for y in range(image.get_height()):
+		for x in range(image.get_width()):
+			var alpha := image.get_pixel(x, y).a
+			if alpha > .02 and alpha < .98:
+				partial += 1
+	return partial
+
+
+func test_msaa() -> void:
+	# Pixel-space sloped coverage provides independent evidence that 4x
+	# actually resolves; a diagnostic string or requested property is not enough.
+	set_dimensions(Vector2i(16, 16))
+	pattern.hide()
+	var cutout := Polygon2D.new()
+	cutout.polygon = PackedVector2Array([Vector2(1.1, 1.2), Vector2(14.3, 5.4), Vector2(2.6, 14.7)])
+	cutout.color = Color(.82, .17, .24, 1)
+	source.add_child(cutout)
+	source.msaa_2d = Viewport.MSAA_DISABLED
+	await capture()
+	var no_msaa := source.get_texture().get_image()
+	require(coverage(no_msaa) == 0, "MSAA off has binary geometric edge coverage")
+	source.msaa_2d = Viewport.MSAA_4X
+	await capture()
+	var with_msaa := source.get_texture().get_image()
+	if OS.get_environment("CAGE_PROOF_REQUIRE_4X") == "1":
+		require(coverage(with_msaa) > 5, "4x raster edge has real partial coverage")
+	print("RESOLVED 4X partial pixels ", coverage(with_msaa), " baseline ", coverage(no_msaa))
+	root.transparent_bg = true
+	await capture()
+	var culled := await capture()
+	var expected := Color(0, 0, 0, 0)
+	for y in range(with_msaa.get_height()):
+		for x in range(with_msaa.get_width()):
+			expected += with_msaa.get_pixel(x, y)
+	expected /= float(with_msaa.get_width() * with_msaa.get_height())
+	var actual := culled.get_pixel(TILE * 2 + 40, 35)
+	print("ALPHA resolved mip ", actual, " vs resolved level0 area average ", expected)
+	require(absf(actual.r - expected.r) < .02 and absf(actual.a - expected.a) < .02, "resolved transparent mip keeps RGB and coverage alpha")
+	root.transparent_bg = false
+	cutout.hide()
+	pattern.show()
+	on_material.set_shader_parameter("phase", .47)
+	await color_levels(.47)
+	source.set(FLAG, false)
+	await color_levels(.47)
+	source.set(FLAG, true)
+	await color_levels(.47)
+	cutout.show()
+	pattern.hide()
+	source.msaa_2d = Viewport.MSAA_2X
+	await capture()
+	var requested_2x := source.get_texture().get_image()
+	require(source.msaa_2d == Viewport.MSAA_2X and not requested_2x.is_empty(), "2x request remains serialized and output remains valid")
+	if OS.get_environment("CAGE_PROOF_EXPECT_2X_FALLBACK") == "1":
+		require(requested_2x.get_data() == no_msaa.get_data(), "unsupported 2x falls back to actual 1x geometry")
+	pattern.show()
+	cutout.queue_free()
+	on_material.set_shader_parameter("phase", .68)
+	await color_levels(.68)
+	source.msaa_2d = Viewport.MSAA_DISABLED
+	await color_levels(.68)
+
+
 func _probe() -> void:
 	source = SubViewport.new()
 	if not source.has_method("set_render_target_color_mipmaps") or RenderingServer.get_current_rendering_method() not in ["gl_compatibility", "forward_plus", "mobile"]:
@@ -148,6 +219,7 @@ func _probe() -> void:
 	source.use_hdr_2d = false
 	var ldr := await capture()
 	require(rgb_error(ldr, 0, 2, 1) > .20, "same opt-in resumes when the target returns to LDR")
+	await test_msaa()
 	var packed := PackedScene.new()
 	require(packed.pack(source) == OK and ResourceSaver.save(packed, "user://mips.tscn") == OK, "native property scene saved")
 	var saved: PackedScene = ResourceLoader.load("user://mips.tscn", "", ResourceLoader.CACHE_MODE_IGNORE)
