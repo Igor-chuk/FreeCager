@@ -615,6 +615,12 @@ func _bridge():
 	state.spans = spin(1,8,1,6,bar)
 	label("Waist ×",bar)
 	state.waist = spin(0.1,3,0.01,0.85,bar)
+	bar = line()
+	label("Rise ×",bar)
+	state.rise = spin(-1,1,.01,0,bar)
+	label("Drift ×",bar)
+	state.drift = spin(-1,1,.01,0,bar)
+	label("Bend at midspan, in fractions of the gap. Use 3+ spans.")
 	var finishes = K.palette(state.doc).keys()
 	state.finish = menu(finishes,finishes.find(p.m[state.face]))
 	state.join = CheckBox.new()
@@ -634,6 +640,7 @@ func _bridge():
 func _bridge_op():
 	return {"op":"bridge","part":state.connector,"segments":int(read_number(state.spans)),
 		"first":{"part":state.part,"face":state.face},"second":state.links[state.target.selected],
+		"rise":read_number(state.rise),"drift":read_number(state.drift),
 		"waist":read_number(state.waist),"weld":state.join.button_pressed,"finish":state.finish.text}
 
 

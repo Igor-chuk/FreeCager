@@ -41,7 +41,7 @@ const FINISH = {
 const CREATE = ["box", "cylinder", "loft", "profile", "lathe", "tube", "rails"]
 const BASE = ["op", "part"]
 const OPTIONS = {
-	"bridge": ["first","second","segments","waist","weld","finish"],
+	"bridge": ["first","second","segments","waist","rise","drift","weld","finish"],
 	"box": ["size", "at", "rotate", "finish", "chamfer"],
 	"cylinder": ["length", "radius", "sides", "at", "rotate", "finish"],
 	"loft": ["rings", "sides", "chamfer", "at", "rotate", "finish"],
@@ -810,8 +810,12 @@ static func bridge(parts, a, mat):
 	var spans = a.get("segments",4)
 	var waist = a.get("waist",1.0)
 	var weld = a.get("weld",false)
+	var rise = a.get("rise",0.0)
+	var drift = a.get("drift",0.0)
 	if not index(spans,9) or spans < 1 or not number(waist,0.1,3) or not weld is bool:
 		return "Use 1–8 spans, waist 0.1–3 and a boolean weld."
+	if not number(rise,-1,1) or not number(drift,-1,1) or ((rise!=0 or drift!=0) and spans<3):
+		return "An arched collar needs 3–8 spans and a rise / drift within ±1 gap."
 	if a.first.part == a.second.part:
 		return "Use distinct parts."
 	if left.axis.dot(right.axis) > -0.866025:
@@ -858,6 +862,13 @@ static func bridge(parts, a, mat):
 			if end == left:
 				cap.reverse()
 			add_face(out,cap,mat)
+	# Quartic centreline leaves both supporting caps in the original
+	# direction. Project offsets perpendicular to the centre chord so
+	# ring stations never reverse, even for a vertical connection.
+	var chord = right.center-left.center
+	var axis = chord.normalized()
+	var up = (Vector3.UP if absf(axis.y)<.98 else Vector3.FORWARD).slide(axis).normalized()
+	var bend = chord.length()*(up*rise+axis.cross(up)*drift)
 	var prev = rings[0]
 	var arc = left.arc
 	var regular = range(n+1).map(func(i):return float(i)/n)
@@ -865,7 +876,7 @@ static func bridge(parts, a, mat):
 		var next = rings[1]
 		if k < spans:
 			var t = float(k)/spans
-			var c = left.center.lerp(right.center,t)
+			var c = left.center.lerp(right.center,t)+bend*pow(4.*t*(1.-t),2)
 			var ease = smoothstep(0,1,t)
 			var scale = 1.0 + (waist-1.0)*pow(sin(PI*t),2)
 			next = range(out.v.size(),out.v.size()+n)

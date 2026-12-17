@@ -80,6 +80,8 @@ class Shape(BaseModel):
     first: SourceFace | None = None
     second: SourceFace | None = None
     waist: float | None = Field(None, ge=0.1, le=3)
+    rise: float | None = Field(None, ge=-1, le=1, description="Bridge: vertical bow at midspan as a fraction of cap distance; use ≥3 segments.")
+    drift: float | None = Field(None, ge=-1, le=1, description="Bridge: signed lateral bow, same units as rise. Uses chord × up.")
     weld: bool | None = Field(None, description="Merge both parents and bridge into one part. Undo restores parents.")
     params: FinishParameters | None = Field(
         None,

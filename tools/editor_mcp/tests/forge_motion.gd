@@ -36,6 +36,28 @@ func run():
 		{"op":"loft","part":"Collar","rings":[[-.38,0,0,.29,.41],[.38,0,0,.37,.45]],"sides":16,"at":[1.1,.2,0],"rotate":[0,0,18],"finish":"graphite"}]
 	var bent = K.plan(K.empty(),mixed+[joint])
 	check(bent.has("doc") and K.valid(bent.doc) and K.bake(bent.doc).get_surface_count()==3,"9 to 16 corners, tilted 18°, sealed and painted: "+bent.get("error",""))
+	var arch = joint.duplicate(true)
+	arch.rise = .31
+	arch.drift = -.179
+	var backed = K.plan(K.empty(),mixed+[arch])
+	check(backed.has("doc") and K.valid(backed.doc) and K.bake(backed.doc).get_surface_count()==3,
+		"bowed weld retains curved 9- and 16-sided caps and finishes")
+	var curved = K.plan(K.empty(),ops+[arch])
+	if curved.has("doc"):
+		var points = curved.doc.parts.Neck.v
+		var central = points.filter(func(p):return absf(p.x)<.00001)
+		var center = Vector3.ZERO
+		for p in central:
+			center+=p/central.size()
+		check(central.size()==4 and center.distance_to(Vector3(0,.31,-.179))<1e-5,
+			"arch midspan follows both signed axes")
+	else:
+		check(false,curved.hint)
+	arch.segments=2
+	check(K.plan(K.empty(),ops+[arch]).has("error"),"curved two-span fold refused")
+	arch.segments=6
+	arch.rise=1.5
+	check(K.plan(K.empty(),ops+[arch]).has("error"),"out-of-range arch rejected before edit")
 	mixed[1].rotate[2] = 45
 	check(K.plan(K.empty(),mixed+[joint]).has("error"),"reject excessive cap tilt")
 	var lights = preload("res://addons/cage_forge/look.gd").new()

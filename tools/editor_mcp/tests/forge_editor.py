@@ -212,6 +212,17 @@ async def exercise(session, project, phase):
     state = await invoke("forge_inspect")
     assert state["scene_id"] and isinstance(state["version"], int), state
     if phase == "studio":
+        arch = dict(model="Arch",scene_id=state["scene_id"],version=state["version"],create=True,
+                    operations=[dict(op="box",part="Left",at=[-1,0,0]),dict(op="box",part="Right",at=[1,0,0]),
+                                dict(op="bridge",part="Arch",first=dict(part="Left",face=1),second=dict(part="Right",face=0),
+                                     rise=.32,drift=-.16,waist=.85,segments=8,weld=True)])
+        await invoke("forge_edit",**arch)
+        await invoke("forge_edit",**arch,dry_run=False,confirm=True)
+        arc = await invoke("forge_inspect",model="Arch",part="Arch")
+        assert arc["triangles"] > 24
+        await invoke("history",action="undo")
+        # Save only the dedicated, temporary lab after undo; do not bypass other dirty scene checks.
+        await invoke("scene",action="save",confirm=True)
         await studio_regressions(invoke, project)
         return
     if phase == "readonly":

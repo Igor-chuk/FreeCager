@@ -21,6 +21,7 @@ var camera
 var curve_points = []
 var fields = {}
 var menus = {}
+var flow_tint
 var hits_note
 var effects
 var details
@@ -84,10 +85,33 @@ func populate(id,choices):
 
 
 func spin(parent,id,value,low = -10000, high = 10000, step = 0.01):
-	var f = host.field(parent,value,low,high,step,88,id)
+	var f = host.field(parent,value,low,high,step if step>=1 else minf(step,.0001),88,id)
 	f.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	fields[id] = f
+	f.value_changed.connect(func(_value): literal(id))
+	literal(id)
 	return f
+
+
+## SpinBox quantises on assignment. Showing 4 decimals must not silently
+## alter other channels when a single axis or a different control changes.
+func number(id):
+	var f = fields[id]
+	return f.get_meta("original") if f.has_meta("shown") and f.get_meta("shown")==f.value else f.value
+
+
+func literal(id):
+	var f = fields[id]
+	f.tooltip_text = id+"  ·  "+JSON.stringify(number(id),"",false,true)
+	f.get_line_edit().tooltip_text = f.tooltip_text
+
+
+func show_number(id,value):
+	var f = fields[id]
+	f.set_value_no_signal(value)
+	f.set_meta("original",value)
+	f.set_meta("shown",f.value)
+	literal(id)
 
 
 func triple(parent,id,title):
@@ -99,12 +123,12 @@ func triple(parent,id,title):
 
 
 func read(id):
-	return [fields[id+"X"].value,fields[id+"Y"].value,fields[id+"Z"].value]
+	return [number(id+"X"),number(id+"Y"),number(id+"Z")]
 
 
 func put(id,xyz):
 	for i in 3:
-		fields[id+["X","Y","Z"][i]].set_value_no_signal(xyz[i])
+		show_number(id+["X","Y","Z"][i],xyz[i])
 
 
 func opening(ui):
@@ -262,7 +286,7 @@ func panel_tab(v):
 	menu(bar,"cut",["shell","volume"])
 	label_to(bar,"Contact")
 	menu(bar,"collision",["floor","debris"])
-	for pair in [["Cells",48,8,96,1,"Seed",137,0,999999,1],
+	for pair in [["Cells",48,8,96,1,"Seed",137,0,2147483647,1],
 		["Radius",0.24,0.02,2,0.01,"Tough",1,0.02,100,0.01],
 		["Flex",0.025,0,1,0.001,"Dent",0.045,0,1,0.001],
 		["Bounce",0.18,0,1,0.01,"Gravity",9.81,0.1,50,0.01]]:
@@ -270,6 +294,12 @@ func panel_tab(v):
 		for j in [0,5]:
 			label_to(bar,pair[j])
 			spin(bar,pair[j],pair[j+1],pair[j+2],pair[j+3],pair[j+4])
+	bar = row(v)
+	label_to(bar,"Floor Y")
+	spin(bar,"Floor",0)
+	btn(bar,"Base","Set the ground plane to the part’s lowest point.",panel_floor)
+	menus.panel.item_selected.connect(func(_i):panel_floor())
+	panel_floor()
 	label_to(v,"Contact   ·   u, v from lower left   /   strength", Ink)
 	bar = row(v)
 	spin(bar,"U",0.35,0,1)
@@ -279,8 +309,13 @@ func panel_tab(v):
 	hits_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	menus.material.item_selected.connect(func(_i):
 		var soft = menus.material.text=="rubber"
-		fields.Flex.value = 0.1 if soft else 0.025
-		fields.Dent.value = 0 if soft else 0.045)
+		show_number("Flex",0.1 if soft else 0.025)
+		show_number("Dent",0 if soft else 0.045))
+
+
+func panel_floor():
+	if meshes.has(menus.panel.text):
+		show_number("Floor",meshes[menus.panel.text].get_aabb().position.y)
 
 
 func record_hit(action):
@@ -289,12 +324,11 @@ func record_hit(action):
 		return
 	var cfg = {"part":menus.panel.text,"cut":menus.cut.text,"collision":menus.collision.text,"contact_fx":menus.contact_fx.text,"support":menus.support.text,"material":menus.material.text}
 	for k in ["Cells","Seed","Tough","Radius","Bounce","Gravity","Dent","Flex"]:
-		cfg[{"Cells":"count","Tough":"toughness","Bounce":"rebound"}.get(k,k.to_lower())]=fields[k].value
-	if draft.get("panel",{}).get("part")==cfg.part and draft.panel.has("floor_y"):
-		cfg.floor_y=draft.panel.floor_y
+		cfg[{"Cells":"count","Tough":"toughness","Bounce":"rebound"}.get(k,k.to_lower())]=number(k)
+	cfg.floor_y=number("Floor")
 	cfg.hits = [] if action=="clear" else draft.get("panel",{}).get("hits",[]).duplicate(true)
 	if action=="add":
-		cfg.hits.append({"frame":round(frame),"u":fields.U.value,"v":fields.V.value,"force":fields.Force.value})
+		cfg.hits.append({"frame":round(frame),"u":number("U"),"v":number("V"),"force":number("Force")})
 	edit({"panel":cfg})
 
 
@@ -319,7 +353,39 @@ func flow_tab(v):
 	spin(bar,"Swirl",0.1,-20,20)
 	label_to(bar,"Start (s)")
 	spin(bar,"StartSec",0,0,36000)
+	label_to(v,"Appearance   ·   per-layer controls",Ink)
+	for pair in [["Life",2,.05,120,.01,"Size",.25,.001,100,.001],
+		["Speed",.45,0,100,.01,"Opacity",.25,0,1,.01]]:
+		bar = row(v)
+		for j in [0,5]:
+			label_to(bar,pair[j])
+			spin(bar,pair[j],pair[j+1],pair[j+2],pair[j+3],pair[j+4])
+	bar = row(v)
+	label_to(bar,"Floor Y")
+	spin(bar,"FlowFloor",-100)
+	label_to(bar,"Seed")
+	spin(bar,"FlowSeed",137,0,2147483647,1)
+	bar = row(v)
+	label_to(bar,"Tint")
+	flow_tint = text_box(bar,"RRGGBB","Hex colour; intensity is controlled by opacity.")
+	btn(bar,"Style defaults","Reset the look without changing the wind or emitter.",flow_style)
+	menus.kind.item_selected.connect(func(_i):flow_style())
+	flow_style()
 	label_to(v,"Select New layer to stack up to eight effects.")
+
+
+func appearance(f):
+	show_number("Life",f.life)
+	show_number("Size",f.size)
+	show_number("Speed",f.speed)
+	show_number("Opacity",f.opacity)
+	flow_tint.text = f.color
+
+
+func flow_style():
+	var r = {"flows":[{"kind":menus.kind.text}]}
+	if not B.response(r,{}):
+		appearance(r.flows[0])
 
 
 func load_flow():
@@ -329,10 +395,13 @@ func load_flow():
 	var f = draft.flows[i]
 	menus.kind.select(B.Effects.Flow.TYPES.find(f.kind))
 	menus.spawn.select(1 if f.burst else 0)
-	fields.Count.value = f.count
-	fields.Spread.value = f.radius
-	fields.Swirl.value = f.swirl
-	fields.StartSec.value = f.start
+	appearance(f)
+	show_number("FlowFloor",f.floor_y)
+	show_number("FlowSeed",f.seed)
+	show_number("Count",f.count)
+	show_number("Spread",f.radius)
+	show_number("Swirl",f.swirl)
+	show_number("StartSec",f.start)
 	put("Origin",f.origin)
 	put("Wind",f.wind)
 
@@ -341,9 +410,12 @@ func update_flow(apply):
 	var layers = draft.get("flows",[]).duplicate(true)
 	var i = menus.layer.selected-1
 	if apply:
-		var f = {"kind":menus.kind.text,"count":int(fields.Count.value),"wind":read("Wind"),
-			"origin":read("Origin"),"radius":fields.Spread.value,"swirl":fields.Swirl.value,
-			"start":fields.StartSec.value,"burst":menus.spawn.selected==1}
+		var f = {"kind":menus.kind.text,"count":int(number("Count")),"wind":read("Wind"),
+			"origin":read("Origin"),"radius":number("Spread"),"swirl":number("Swirl"),
+			"start":number("StartSec"),"burst":menus.spawn.selected==1,
+			"life":number("Life"),"speed":number("Speed"),"size":number("Size"),
+			"opacity":number("Opacity"),"color":flow_tint.text.strip_edges(),
+			"floor_y":number("FlowFloor"),"seed":int(number("FlowSeed"))}
 		if i >= 0:
 			if layers[i].kind == f.kind:
 				f.merge(layers[i])
@@ -368,14 +440,15 @@ func reflect_effects():
 		menus.contact_fx.select(["dust","spray","none"].find(p.get("contact_fx","none")))
 		menus.support.select(["bottom","top","sides"].find(p.support))
 		menus.material.select(["wood","clay","glass","rubber"].find(p.material))
-		fields.Cells.value = p.count
-		fields.Seed.value = p.seed
-		fields.Tough.value = p.toughness
-		fields.Bounce.value = p.rebound
-		fields.Gravity.value = p.gravity
-		fields.Dent.value = p.dent
-		fields.Flex.value = p.flex
-		fields.Radius.value = p.radius
+		show_number("Floor",p.floor_y)
+		show_number("Cells",p.count)
+		show_number("Seed",p.seed)
+		show_number("Tough",p.toughness)
+		show_number("Bounce",p.rebound)
+		show_number("Gravity",p.gravity)
+		show_number("Dent",p.dent)
+		show_number("Flex",p.flex)
+		show_number("Radius",p.radius)
 	hits_note.text = ("Recorded frames: "+str(p.hits.map(func(h):return h.frame))) if p else "No response yet. Record and press Play."
 	var list = ["New layer"]
 	for f in draft.get("flows",[]):
@@ -509,7 +582,7 @@ func use_clip(_i):
 
 
 func mix_settings():
-	edit({"fps":int(fields.FPS.value),"frames":int(fields.Length.value),"mix":fields.Mix.value,
+	edit({"fps":int(number("FPS")),"frames":int(number("Length")),"mix":number("Mix"),
 		"overlay":"" if menus.overlay.selected == 0 else menus.overlay.text,"loop":menus.loop.selected == 0})
 
 
@@ -533,11 +606,11 @@ func bind_part():
 	if menus.second.selected > 0:
 		b.second = menus.second.text
 		if menus.weight.selected == 0:
-			b.weight = fields.Weight.value
+			b.weight = number("Weight")
 		elif menus.weight.selected == 4:
-			b.envelope = fields.Reach.value
+			b.envelope = number("Reach")
 		else:
-			b.merge({"axis":menus.weight.text,"start":fields.Start.value,"end":fields.End.value})
+			b.merge({"axis":menus.weight.text,"start":number("Start"),"end":number("End")})
 	var items = draft.bindings.filter(func(x): return x.part != b.part)
 	items.append(b)
 	edit({"bindings":items})
@@ -546,8 +619,8 @@ func bind_part():
 func set_goal(add):
 	var items = draft.ik.filter(func(x): return x.tip != menus.bone.text)
 	if add:
-		var goal = {"tip":menus.bone.text,"target":read("Goal"),"weight":fields.Strength.value,
-			"links":int(fields.Links.value),"iterations":int(fields.Iterations.value)}
+		var goal = {"tip":menus.bone.text,"target":read("Goal"),"weight":number("Strength"),
+			"links":int(number("Links")),"iterations":int(number("Iterations"))}
 		if menus.bend.selected==1:
 			goal.pole = read("Pole")
 		items.append(goal)
@@ -635,9 +708,9 @@ func rebuild():
 	menus.clip.select(clips.find(draft.active))
 	populate("overlay",["Off"]+clips)
 	menus.overlay.select(clips.find(draft.overlay)+1)
-	fields.Mix.value = draft.mix
-	fields.FPS.value = draft.fps
-	fields.Length.value = draft.frames
+	show_number("Mix",draft.mix)
+	show_number("FPS",draft.fps)
+	show_number("Length",draft.frames)
 	menus.loop.select(0 if draft.loop else 1)
 	timeline.max_value = draft.frames
 	reflect()
@@ -657,17 +730,17 @@ func reflect():
 	put("Min",spec.get("min_deg",[-180,-180,-180]))
 	put("Max",spec.get("max_deg",[180,180,180]))
 	put("Goal",spec.pivot)
-	fields.Links.value = 2
-	fields.Strength.value = 1
-	fields.Iterations.value = 10
+	show_number("Links",2)
+	show_number("Strength",1)
+	show_number("Iterations",10)
 	menus.bend.select(0)
 	put("Pole",[spec.pivot[0]+1,spec.pivot[1],spec.pivot[2]])
 	for chain in draft.ik:
 		if chain.tip == spec.name:
 			put("Goal",chain.target)
-			fields.Links.value = chain.links
-			fields.Strength.value = chain.weight
-			fields.Iterations.value = chain.iterations
+			show_number("Links",chain.links)
+			show_number("Strength",chain.weight)
+			show_number("Iterations",chain.iterations)
 			if chain.has("pole"):
 				put("Pole",chain.pole)
 				menus.bend.select(1)
@@ -683,10 +756,10 @@ func reflect_bind():
 	for b in draft.bindings:
 		if b.part == menus.part.text:
 			menus.second.select(bones.find(b.get("second",""))+1)
-			fields.Weight.value = b.get("weight",0.5)
-			fields.Start.value = b.get("start",0.0)
-			fields.End.value = b.get("end",1.0)
-			fields.Reach.value = b.get("envelope",.15)
+			show_number("Weight",b.get("weight",0.5))
+			show_number("Start",b.get("start",0.0))
+			show_number("End",b.get("end",1.0))
+			show_number("Reach",b.get("envelope",.15))
 			menus.weight.select(4 if b.has("envelope") else ["x","y","z"].find(b.get("axis",""))+1)
 
 
