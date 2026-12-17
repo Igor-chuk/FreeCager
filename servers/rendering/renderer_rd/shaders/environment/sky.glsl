@@ -270,6 +270,12 @@ void main() {
 #CODE : SKY
 	}
 
+// Subpass values can be intermediate data. Decode only the final
+// visible sky and radiance output, before brightness, fog and exposure.
+#if defined(CAGE_AUTHORED_SRGB) && !defined(USE_HALF_RES_PASS) && !defined(USE_QUARTER_RES_PASS)
+	color = mix(color * (1.0 / 12.92), pow((max(color, vec3(0.0)) + 0.055) * (1.0 / 1.055), vec3(2.4)), greaterThan(color, vec3(0.04045)));
+#endif
+
 	frag_color.rgb = color;
 	frag_color.a = alpha;
 

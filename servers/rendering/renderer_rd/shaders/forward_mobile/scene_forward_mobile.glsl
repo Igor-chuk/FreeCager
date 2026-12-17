@@ -1269,6 +1269,12 @@ void main() {
 #CODE : FRAGMENT
 	}
 
+#ifdef CAGE_AUTHORED_SRGB
+	// The material declares its final ALBEDO in display RGB. Keep emission,
+	// coverage and all data channels untouched. Decode before lighting.
+	albedo_highp = mix(albedo_highp * (1.0 / 12.92), pow((max(albedo_highp, vec3(0.0)) + 0.055) * (1.0 / 1.055), vec3(2.4)), greaterThan(albedo_highp, vec3(0.04045)));
+#endif
+
 	// Store variables in half precision after user shader code is run.
 	hvec3 view = hvec3(view_highp);
 	hvec3 albedo = hvec3(albedo_highp);

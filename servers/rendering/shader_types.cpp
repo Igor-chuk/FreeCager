@@ -258,6 +258,7 @@ ShaderTypes::ShaderTypes() {
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("debug_shadow_splits") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("fog_disabled") });
 		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("specular_occlusion_disabled") });
+		shader_modes[RSE::SHADER_SPATIAL].modes.push_back({ PNAME("authored_srgb") });
 		shader_modes[RSE::SHADER_SPATIAL].stencil_modes.push_back({ PNAME("read") });
 		shader_modes[RSE::SHADER_SPATIAL].stencil_modes.push_back({ PNAME("write") });
 		shader_modes[RSE::SHADER_SPATIAL].stencil_modes.push_back({ PNAME("write_depth_fail") });
@@ -505,6 +506,7 @@ ShaderTypes::ShaderTypes() {
 		shader_modes[RSE::SHADER_SKY].modes.push_back({ PNAME("use_quarter_res_pass") });
 		shader_modes[RSE::SHADER_SKY].modes.push_back({ PNAME("disable_fog") });
 		shader_modes[RSE::SHADER_SKY].modes.push_back({ PNAME("use_debanding") });
+		shader_modes[RSE::SHADER_SKY].modes.push_back({ PNAME("authored_srgb") });
 	}
 
 	/************ FOG **************************/

@@ -1,0 +1,11 @@
+config_version=5
+[application]
+config/name="FreeCager Authored sRGB QA"
+[display]
+window/size/viewport_width=480
+window/size/viewport_height=270
+window/vsync/vsync_mode=0
+[rendering]
+renderer/rendering_method="forward_plus"
+cage/studio/play_status=false
+cage/optimization/profile=-1

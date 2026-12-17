@@ -1351,6 +1351,12 @@ void fragment_shader(in SceneData scene_data) {
 #CODE : FRAGMENT
 	}
 
+#ifdef CAGE_AUTHORED_SRGB
+	// The material declares its final ALBEDO in display RGB. Keep emission,
+	// coverage and all data channels untouched. Decode before lighting.
+	albedo_highp = mix(albedo_highp * (1.0 / 12.92), pow((max(albedo_highp, vec3(0.0)) + 0.055) * (1.0 / 1.055), vec3(2.4)), greaterThan(albedo_highp, vec3(0.04045)));
+#endif
+
 	float roughness = roughness_highp;
 	float metallic = metallic_highp;
 	vec3 albedo = albedo_highp;
