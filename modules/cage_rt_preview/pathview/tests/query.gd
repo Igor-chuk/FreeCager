@@ -43,6 +43,9 @@ func _initialize() -> void:
 	var results := PackedByteArray()
 	results.resize(rays.size()/3)
 	inputs.append(results)
+	if FileAccess.file_exists(dir+"/attributes.bin"):
+		inputs.append(FileAccess.get_file_as_bytes(dir+"/attributes.bin"))
+		inputs.append(FileAccess.get_file_as_bytes(dir+"/texels.bin"))
 	var set_desc: Array[RDUniform] = []
 	var rids: Array[RID] = []
 	for i in inputs.size():
@@ -64,7 +67,7 @@ func _initialize() -> void:
 	rd.compute_list_end()
 	rd.submit()
 	rd.sync()
-	results = rd.buffer_get_data(rids.back())
+	results = rd.buffer_get_data(rids[3])
 	var f := FileAccess.open(dir + "/observed.bin", FileAccess.WRITE)
 	f.store_buffer(results)
 	f.close()

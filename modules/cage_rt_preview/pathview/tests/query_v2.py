@@ -19,7 +19,7 @@ def floats(values):
     return struct.pack("<%df"%len(values), *values)
 
 
-def run(directory):
+def run(directory, masked=False):
     vertices, boxes, rows, cases = [], [], [], []
     def ray(x,y,dz,shadow=False,mask=0xfffff):
         cases.append((vec(x,y,0 if dz>0 else 20),vec(0,0,dz),shadow,mask))
@@ -29,6 +29,9 @@ def run(directory):
         sx,sy,sz = (-1 if i%2 else 1), .5 if i%3 else 1.5, (2,.5,-2)[i%3]
         rows.extend([0]*4+[LAYERS[i%3],(i//3)%4,0,i+1]+[0]*12+
                     [1/sx,0,0,x,0,1/sy,0,y,0,0,1/sz,z]+[0]*8)
+        if masked and i<12:
+            rows[40*i+16:40*i+18]=[1,1]
+            rows[40*i+38:40*i+40]=[1,.5]
         boxes.extend([x-abs(sx),y-sy,z,x+abs(sx),y+sy,z,x,y,z])
         for tri in LOCAL:
             vertices.append([vec(x+a*sx,y+b*sy,z+c*sz) for a,b,c in tri])
@@ -43,6 +46,11 @@ def run(directory):
     (directory/"placements.bin").write_bytes(floats(boxes))
     (directory/"frames.bin").write_bytes(floats(rows))
     (directory/"rays.bin").write_bytes(b"".join(struct.pack("<3ff3ff4I",*o,.001,*d,50,s,1,m,0) for o,d,s,m in cases))
+    # Two local faces, UVs across the unit square. Two texels, alpha 0 | 1.
+    # An equal-to-threshold hit at u=0.5 must survive (linear clamp).
+    attrs = [0]*16+[0,0,1,0,1,1,0,0]+[0]*16+[0,0,1,1,0,1,0,0]
+    (directory/"attributes.bin").write_bytes(floats(attrs))
+    (directory/"texels.bin").write_bytes(struct.pack("<4I",2,1,0x00ffffff,0xffffffff))
     funcs=shader_constants()["V2_COMPUTE_TRACE"].split("#else\nvec4 info;",1)[1].split("#endif\nvec3 swatch",1)[0]
     source="""#version 450
 #define CAGE_V2 1
@@ -52,6 +60,9 @@ layout(set=0,binding=1,std430) readonly buffer Faces {vec4 albedo[];} face;
 struct Query {vec4 origin; vec4 direction; uvec4 flags;};
 layout(set=0,binding=2,std430) readonly buffer Input {Query data[];} queries;
 layout(set=0,binding=3,std430) writeonly buffer Output {vec4 data[];} results;
+layout(set=0,binding=4,std430) readonly buffer Frames {vec4 normal[];} geom;
+layout(set=0,binding=5,std430) readonly buffer Atlas {uint rgba[];} tex;
+"""+shader_constants()["V2_MASK"]+"""
 uint record_base;
 vec4 info;
 """+funcs+"""
@@ -77,7 +88,9 @@ void main(){
             layer,mode=rows[40*slot+4:40*slot+6]
             if (mode==0 or layer&mask==0) if shadow else mode==3:continue
             val=intersect(t,o,d,.001,50)
-            if val is not None:hits[k]=val
+            if val is not None:
+                if masked and slot<12 and (val[1]+(val[2] if k%2==0 else 0))<.5:continue
+                hits[k]=val
         if not hits:
             assert got[0]==-1,(o,d,got)
             continue
@@ -87,8 +100,10 @@ void main(){
         for j,(x,y) in enumerate(zip(got[1:],hits[key])):
             errors[j]=max(errors[j],abs(x-y))
             assert abs(x-y)<=1e-4*max(1,abs(y)),(o,d,got,hits)
-    print("V2 QUERY PASS",len(cases),"rays, 18 placements, max |t,u,v| errors",errors)
+    print("V2 QUERY PASS","masked" if masked else "opaque",len(cases),"rays, 18 placements, max |t,u,v| errors",errors)
 
 
 with tempfile.TemporaryDirectory() as tmp:
     run(Path(tmp))
+    RNG.seed(93210735)
+    run(Path(tmp),True)

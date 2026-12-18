@@ -85,6 +85,33 @@ bool best_anchor(vec2 pos,float z,vec3 n,out ivec2 ref_xy,out PixelSample ref){
 const V2_PAYLOAD := """
 struct Payload { uvec2 ids; vec3 hit; uint mask; uint shadow; };
 """
+const V2_MASK := """
+vec2 binding_uv(uint rec,uint tri,vec2 bary) {
+ vec4 a=geom.normal[tri*6u+4u],b=geom.normal[tri*6u+5u],xf=face.albedo[rec+4u];
+ return (a.xy*(1.-bary.x-bary.y)+a.zw*bary.x+b.xy*bary.y)*xf.xy+xf.zw;
+}
+vec2 linear_ga(uint page,ivec2 dims,ivec2 xy,bool rep){
+ ivec2 p=rep?((xy%dims+dims)%dims):clamp(xy,ivec2(0),dims-1);
+ return unpackUnorm4x8(tex.rgba[page+2u+uint(p.y*dims.x+p.x)]).ga;
+}
+vec2 sample_mask(uint rec,vec2 uv){
+ uint page=uint(face.albedo[rec+9u].z)-1u;
+ ivec2 dims=ivec2(tex.rgba[page],tex.rgba[page+1u]);
+ bool rep=face.albedo[rec+8u].w>.5;
+ vec2 pos=(rep?fract(uv):clamp(uv,vec2(0),vec2(1)))*vec2(dims);
+ if((int(face.albedo[rec+2u].y)&256)!=0)return linear_ga(page,dims,ivec2(pos),rep);
+ pos-=.5;
+ ivec2 p=ivec2(floor(pos));
+ vec2 f=fract(pos);
+ return mix(mix(linear_ga(page,dims,p,rep),linear_ga(page,dims,p+ivec2(1,0),rep),f.x),
+            mix(linear_ga(page,dims,p+ivec2(0,1),rep),linear_ga(page,dims,p+ivec2(1),rep),f.x),f.y);
+}
+bool mask_accepts(uint rec,uint tri,vec2 bary){
+ vec2 mask=face.albedo[rec+9u].zw;
+ if(mask.x<=0.)return true;
+ return sample_mask(rec,binding_uv(rec,tri,bary)).y>=mask.y;
+}
+"""
 const TRACE_BODY := SURFACE_HISTORY+"""
 #ifdef CAGE_NATIVE
 layout(set=0,binding=0) uniform accelerationStructureEXT scene;
@@ -107,6 +134,7 @@ layout(set=0,binding=8,std430) readonly buffer CoverageMask {uvec2 data[];} cove
 layout(set=0,binding=9,std430) writeonly buffer EdgeCoverage {uvec4 data[];} edge;
 #ifdef CAGE_V2
 uint record_base, cached_record;
+"""+V2_MASK+"""
 #endif
 #ifdef CAGE_NATIVE
 #ifdef CAGE_V2
@@ -207,6 +235,7 @@ void scene_query(vec3 o,vec3 d,float tmin,float tmax,bool is_shadow,bool filtere
      if(!cage_triangle(uintBitsToFloat(v.xyz)-origin,uintBitsToFloat(tree.data[q+1u].xyz)-origin,
          uintBitsToFloat(tree.data[q+2u].xyz)-origin,dir,tmin,tmax,hit))continue;
      if(hit.x==tmax && (slot>best_slot || (slot==best_slot && v.w>=best_id)))continue;
+     if(!mask_accepts(rec,uint(meta.z)+v.w,hit.yz))continue;
      record_base=rec;info=vec4(meta.z+float(v.w),hit);
      if(is_shadow)return;
      tmax=hit.x;best_slot=slot;best_id=v.w;
@@ -249,7 +278,7 @@ void scene_query(vec3 o,vec3 d,float tmin,float tmax,bool is_shadow,bool filtere
 vec3 swatch(int layer,ivec2 p,bool repeat_uv){p=repeat_uv?ivec2((p.x%128+128)%128,(p.y%128+128)%128):clamp(p,ivec2(0),ivec2(127));vec3 c=unpackUnorm4x8(tex.rgba[layer*16384+p.y*128+p.x]).rgb;return mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),greaterThan(c,vec3(.04045)));}
 // Mesh colors are stored in the same RGB8 space as the original vertex
 // stream. Decode sRGB per vertex before interpolation, as BaseMaterial3D does.
-// No alpha masking: only opaque materials enter this scene snapshot.
+// V2 tests cutout coverage before selecting a closest hit or accepting a shadow.
 vec3 corner_rgb(float code,bool srgb) {
  vec3 c=unpackUnorm4x8(uint(code)).bgr;
  return srgb?mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),greaterThan(c,vec3(.04045))):c;
@@ -271,6 +300,10 @@ vec3 pigment(int id,vec2 bary) {
   c2=mix(c2/12.92,pow((c2+.055)/1.055,vec3(2.4)),greaterThan(c2,vec3(.04045)));
  }
  rgb*=c0*(1.-bary.x-bary.y)+c1*bary.x+c2*bary.y;
+ if((flags&64)!=0){
+  vec2 leaf_uv=binding_uv(record_base,uint(id),bary);
+  rgb*=(.72+.75*sample_mask(record_base,leaf_uv).x)*mix(.75,1.,leaf_uv.y);
+ }
  b.z=face.albedo[record_base+3u].w;
  b.w=face.albedo[record_base+8u].w;
 #else
@@ -543,6 +576,23 @@ Traced trace_sample(vec2 uv,vec2 dims,uint seed,uint j,uint spp,bool direct_only
   if(b!=0 || !delta_primary)accumulate_flux(wt*emission*cam.sunColor.w,deterministic,direct,indirect);
   if(mirror){if(b==0)first_reflect=true;if(cam.limits.z==2. && b>0){direct+=wt*cam.sky.rgb;break;}d=reflect(d,n);continue;}
   vec3 base=pigment(id,info.zw);
+#ifdef CAGE_V2
+  if((styles&128)!=0 && (b!=0 || !delta_primary))
+   accumulate_flux(wt*base*.125*cam.sunColor.w,deterministic,direct,indirect);
+  if((styles&512)!=0){
+   // Brushed v1. Approximate the raster derivative by the footprint of
+   // the transformed ray at the hit. No screen derivatives in a ray stage.
+   vec2 brush=face.albedo[record_base+9u].zw;
+   vec3 origin=vec3(face.albedo[record_base+5u].w,face.albedo[record_base+6u].w,face.albedo[record_base+7u].w);
+   vec3 local=transpose(normal_matrix)*(hit-origin);
+   vec3 axis=normalize(vec3(.13,.91,.4));
+   float width=max(.015,length(normal_matrix*axis)*info.y*(-brush.x)/max(dims.y,1.));
+   float detail=sin(dot(local,axis)*(-brush.x)+sin(dot(local,vec3(26.,3.,47.)))*.22);
+   float grain=brush.y*detail*(1.-smoothstep(.3,1.8,width));
+   base*=1.+grain*.24;
+   material.x=clamp(material.x+grain*.18,.035,1.);
+  }
+#endif
   float diffuse=1.-material.y;
   if(b==0 && delta_primary && cam.limits.z<.5 && (material.y<.001 || material.x>=.18)){
    // Both secondary lobes of this integrator are tinted by the primary base.
@@ -766,9 +816,15 @@ void main(){
 """
 const V2_ANY_HIT := HDR+V2_PAYLOAD+"""
 layout(set=0,binding=1,std430) readonly buffer Faces { vec4 albedo[]; } face;
+layout(set=0,binding=2,std430) readonly buffer Frames { vec4 normal[]; } geom;
+layout(set=0,binding=5,std430) readonly buffer Atlas { uint rgba[]; } tex;
 layout(location=0) rayPayloadInEXT Payload p;
+hitAttributeEXT vec2 bary;
+"""+V2_MASK+"""
 void main(){
- vec4 meta=face.albedo[gl_InstanceCustomIndexEXT*10+1];
+ uint rec=uint(gl_InstanceCustomIndexEXT)*10u;
+ vec4 meta=face.albedo[rec+1u];
+ if(!mask_accepts(rec,uint(meta.z)+uint(gl_PrimitiveID),bary))ignoreIntersectionEXT;
  if(p.shadow!=0u){
   if(meta.y==0. || (uint(meta.x)&p.mask)==0u)ignoreIntersectionEXT;
  }else if(meta.y==3.)ignoreIntersectionEXT;

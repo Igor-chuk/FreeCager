@@ -109,6 +109,8 @@ func run():
 		var changed:=await frame("color")
 		check(changed.red==0 and changed.blue>100 and changed.green>100,"binding update")
 		var after:Dictionary=states.color.status.get("acceleration_v2",{})
+		var motion:Dictionary=states.moved.status.get("acceleration_v2",{})
+		check(after.get("uploaded_bytes",0)-motion.get("uploaded_bytes",0)==160,"edit should upload one binding")
 		for key in ["blas_builds","local_bvh_builds"]:
 			check(after.get(key,-1)==before.get(key,-2),"static rebuild "+key)
 		check(after.get("top_builds",0)==before.get("top_builds",0)+1,"only the transform needs a top build")
@@ -139,6 +141,8 @@ func run():
 		copies[0].queue_free()
 		var removed:=await frame("removed")
 		check(removed.green>100 and removed.red==0,"survivor binding after deletion")
+		copies[1].queue_free()
+		await cutout_test()
 	else:
 		check(first.red==0 and first.green==0,"unexpected V1 coverage")
 	set_meta("_cage_scene_trace",2)
@@ -147,3 +151,44 @@ func run():
 		"adapter":RenderingServer.get_video_adapter_name(),"driver":RenderingServer.get_current_rendering_driver_name()}
 	FileAccess.open(output.path_join("result.json"),FileAccess.WRITE).store_line(JSON.stringify(report,"\t"))
 	get_tree().quit(0 if failed.is_empty() else 9)
+
+# Off-camera front card and a slightly larger red backing. A rejected
+# intersection must continue traversal and reveal the farther red target.
+func cutout_test():
+	var card:=MeshInstance3D.new()
+	var backing:=MeshInstance3D.new()
+	var quad:=QuadMesh.new()
+	quad.size=Vector2(2.4,1.8)
+	for n in [card,backing]:
+		n.mesh=quad
+		n.position.z=1.6 if n==card else 2.2
+		n.material_override=StandardMaterial3D.new()
+		n.material_override.cull_mode=BaseMaterial3D.CULL_DISABLED
+		n.material_override.albedo_color=Color.GREEN if n==card else Color.RED
+		add_child(n)
+	backing.scale=Vector3(1.09,1.09,1.)
+	var m:=card.material_override as StandardMaterial3D
+	var im:=Image.create(8,4,false,Image.FORMAT_RGBA8)
+	im.fill(Color.WHITE)
+	im.fill_rect(Rect2i(0,0,4,4),Color(1,1,1,0))
+	m.albedo_texture=ImageTexture.create_from_image(im)
+	m.texture_repeat=false
+	var solid:=await frame("opaque")
+	m.transparency=BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+	m.alpha_scissor_threshold=.5
+	var both:=await frame("cutout")
+	check(both.red>solid.green*.35 and absf(both.green-solid.green*.5)<solid.green*.08,"mask half coverage")
+	check(states.cutout.status.snapshot_v2.mask_bytes==8+4*8*4,"original linear page dimensions")
+	im.fill(Color(1,1,1,0))
+	m.albedo_texture.update(im)
+	var clear:=await frame("clear")
+	check(clear.green==0 and clear.red>solid.green*.85,"mask in-place texture update")
+	im.fill(Color(1,1,1,.6))
+	m.albedo_texture.update(im)
+	var full:=await frame("covered")
+	check(full.green==solid.green and full.red==solid.red,"covered alpha mask")
+	m.alpha_scissor_threshold=.7
+	var threshold:=await frame("threshold")
+	check(threshold.green==0 and threshold.red==clear.red,"threshold update")
+	for k in ["blas_builds","local_bvh_builds","top_builds"]:
+		check(states.opaque.status.acceleration_v2[k]==states.threshold.status.acceleration_v2[k],"mask rebuild "+k)

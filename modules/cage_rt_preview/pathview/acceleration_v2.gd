@@ -4,6 +4,8 @@ extends RefCounted
 var bottom:Dictionary={}
 var local_trees:Dictionary={}
 var last:Dictionary={}
+var resident:=PackedByteArray()
+const RECORD_BYTES:=160
 var native:=false
 var totals:={"blas_builds":0,"local_bvh_builds":0,"top_builds":0,"uploads":0,"uploaded_bytes":0}
 
@@ -13,6 +15,7 @@ func clear(fx)->void:
 	bottom.clear()
 	local_trees.clear()
 	last.clear()
+	resident=PackedByteArray()
 
 func _storage(fx,next:Dictionary,name:String,bytes:PackedByteArray)->bool:
 	if bytes.is_empty():return false
@@ -90,6 +93,26 @@ func _compute(fx,next:Dictionary,p:Dictionary,geometry_changed:bool)->bool:
 	if fx._profiling:fx._render_us.cpu_bvh=Time.get_ticks_usec()-start
 	return _storage(fx,next,"bvh",top)
 
+# Compare against the last successful render-thread upload, even if the
+# producer has published (and superseded) intermediate packets. A single
+# aligned span bounds submission overhead for scattered edits.
+func _bindings(fx,next:Dictionary,bytes:PackedByteArray)->bool:
+	if resident.size()!=bytes.size() or not fx._scene.has("colors"):
+		if not _storage(fx,next,"colors",bytes):return false
+		resident=bytes
+		return true
+	var lo:=0
+	var hi:=bytes.size()
+	for step in [256*RECORD_BYTES,RECORD_BYTES]:
+		while lo+step<=hi and resident.slice(lo,lo+step)==bytes.slice(lo,lo+step):lo+=step
+		while hi-step>=lo and resident.slice(hi-step,hi)==bytes.slice(hi-step,hi):hi-=step
+	if hi==lo:return true
+	if fx._rd.buffer_update(fx._scene.colors,lo,hi-lo,bytes.slice(lo,hi))!=OK:return false
+	totals.uploads+=1
+	totals.uploaded_bytes+=hi-lo
+	resident=bytes
+	return true
+
 func prepare(fx,state:Dictionary,use_native:bool)->bool:
 	var p:Dictionary=state.packet
 	var s:Dictionary=p.stats
@@ -102,8 +125,8 @@ func prepare(fx,state:Dictionary,use_native:bool)->bool:
 	var next:Dictionary={}
 	var ok:bool=s.records>0 and s.records<=65536 and p.rows.size()==s.records*40 and p.attributes.size()==s.prototype_triangles*24
 	if ok and last.get("bindings",-1)!=s.bindings:
-		ok=_storage(fx,next,"colors",p.rows.to_byte_array())
-	if ok and geometry_changed:ok=_storage(fx,next,"normals",p.attributes.to_byte_array())
+		ok=_bindings(fx,next,p.rows.to_byte_array())
+	if ok and last.get("attributes",-1)!=s.attributes:ok=_storage(fx,next,"normals",p.attributes.to_byte_array())
 	if ok and last.get("atlas",-1)!=s.atlas:
 		var texels:PackedByteArray=state.texels
 		if texels.is_empty():texels=PackedByteArray([255,255,255,255])

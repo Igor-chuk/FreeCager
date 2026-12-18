@@ -348,6 +348,8 @@ func _process(_delta:float)->void:
 			var m:Material=SnapshotV2.material_of(n,j) if multi else n.get_active_material(j)
 			_observe(m)
 			if m is BaseMaterial3D:_observe(m.albedo_texture)
+			if _v2 and m is ShaderMaterial:_builder.signature(self,m,sig)
+			if _v2 and m is BaseMaterial3D:sig.append_array([m.alpha_scissor_threshold,m.texture_filter,m.uv1_triplanar,m.metallic_texture,m.roughness_texture])
 			sig.append(m.get_instance_id() if m else 0)
 			if m is BaseMaterial3D:sig.append_array([m.albedo_color,m.vertex_color_use_as_albedo,m.vertex_color_is_srgb,m.transparency,m.albedo_texture,m.next_pass,m.metallic,m.roughness,m.metallic_specular,m.diffuse_mode,m.specular_mode,m.uv1_scale,m.uv1_offset,m.texture_repeat,m.emission_enabled,m.emission_operator,m.emission,m.emission_energy_multiplier,m.emission_intensity,m.emission_texture,m.normal_enabled])
 		if _profiling:_coverage.cpu.signature+=Time.get_ticks_usec()-sign_start
@@ -465,7 +467,7 @@ func _atlas_index(t:Texture2D)->int:
 		var im:=t.get_image()
 		if not im or im.is_empty():return -2
 		if im.is_compressed() and im.decompress()!=OK:return -2
-		im.convert(Image.FORMAT_RGBA8);im.resize(128,128,Image.INTERPOLATE_BILINEAR)
+		im.clear_mipmaps();im.convert(Image.FORMAT_RGBA8);im.resize(128,128,Image.INTERPOLATE_BILINEAR)
 		if _image_cache.size()>=32:_image_cache.clear()
 		_image_cache[id]=im.get_data()
 	var index:=_tex_ids.size();_tex_ids[id]=index;_texels.append_array(_image_cache[id]);return index

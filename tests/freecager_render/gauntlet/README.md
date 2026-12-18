@@ -55,3 +55,30 @@ CAGE_PROOF="$PWD/proof/compute" CAGE_EXPECT_BACKEND=cage_compute_scene_rt "$ENGI
 For software exercises only, prepend software_ to the expected backend and append --allow-software-lab. Inspect result.json and the engine log together. The test compares colored off-camera instances, a negative nonuniform transform, movement, a tint change, a singular placement, empty and full prefixes, high layers, removal and Off. A transform must increase the top build count once. A color change must leave both build counts unchanged.
 
 A prototype is one local surface at its authored resolution. Each record maps a placement and surface to one prototype, so a multi-surface mesh produces several records. A record stores full light layers, an opaque material binding, inverse basis and world origin, instance tint, orientation and a stable surface tag. Native traversal returns integer instance and primitive IDs. Compute traverses a world tree followed by local trees. Translations are subtracted before inverse scaling to preserve shared corners. Both pathways retain the existing bounded atlas. The limits are 65,536 surface placements, 2,048 candidate nodes and 131,072 unique triangles globally (32,768 locally). Unsupported resources and budgets are reported in snapshot_v2.reasons. Resource observation overflow triggers a conservative full refresh. Skinned, blended and unrecognized shader geometry retains its raster appearance.
+
+### V2 cutouts, material revisions and lifetime
+
+The last two fields of each 160-byte record are a tagged union. Positive z is one plus the absolute uint offset to a linear page (uint width and height followed by RGBA8). Its w is the effective cutoff. Zero denotes an opaque surface. Negative z stores negative grain density for Brushed v1 and w stores grain strength. Linear mask pages follow the 128² color atlas. Up to 16 linear pages share a 16 MiB budget. Sampling uses mip zero at the source dimensions with nearest or bilinear filtering. Coverage is tested before accepting a shadow or shrinking the closest interval. Transparent blending, vertex-alpha scissor and triplanar masks are excluded. Changing an in-use texture invalidates both caches.
+
+Only the shipped shader revisions of Boughs Cutout and Forge Brushed are recognized by SHA-256 and checked uniform types. Boughs uses static card positions, vertex tint, green-channel shading, alpha and optional emission. Wind, backlight and derivative-selected mip levels differ from raster. Brushed estimates the grain footprint from hit distance. Do not treat either adapter as exact raster parity. Check snapshot_v2.adapters, rest_pose_boughs, mask_bytes and reasons.
+
+The instance fixture also tests changes between opaque, half-covered, fully open, and fully covered cards, with a farther hit through the hole. The row upload test checks a 160-byte edit. Run this additional camera and allocation check on both backends using the same environment variables and flags as above. For compute, add --cage-force-compute-rt and change the expected backend. Use a fresh output directory for each run.
+
+```bash
+mkdir -p proof/reload-native
+CAGE_PROOF="$PWD/proof/reload-native" CAGE_EXPECT_BACKEND=vulkan_scene_rt "$ENGINE" --path "$g" --audio-driver Dummy --script res://reload.gd -- --cage-snapshot-v2
+```
+
+This changes scenes twelve times, checks actual center hits and weak references and records RenderingServer buffer usage. The 1 MiB tail spread guard catches large drift on this small fixture. It does not certify long-run physical VRAM behavior. The two production-kernel queries in query_v2.py test opaque and masked closest and shadow rays against independent CPU intersections. For the existing color fixtures set CAGE_PROOF to a writable directory and run the editor with --path tests/freecager_render/quality/rt_material --script res://probe.gd -- --cage-snapshot-v2. Repeat with authored_srgb.
+
+### Physical device matrix (Linux)
+
+Check out the baseline in a separate worktree. Build both editors with identical optimized SCons options, using Python 3.11+ and Pillow for the runner. Set A, B and BASE as above. Pick a fresh directory for each run. Without --execute this only prints the plan.
+
+```bash
+g=tests/freecager_render/gauntlet
+python3 "$g/hardware.py" "$A" "$B" "$BASE" results --build-name linux-speed --execute
+python3 "$g/hardware.py" "$A" "$B" "$BASE" profiles --build-name linux-speed --profile --execute
+```
+
+This runs one capture and five timed triplets per scene, resolution and path, with alternating order. B-off and B-on mean V2 disabled and enabled under the same tracing policy. Select --paths off compute on a system without native RT. Run native separately if the baseline lacks support. The runner stops on an unexpected adapter or backend. A missing metric or a coverage change disqualifies a speed comparison. Keep the hardware metadata and external measurements listed above. The matrix alone cannot certify release.

@@ -10,6 +10,9 @@ src = here.parents[2] / "modules/cage_rt_preview/pathview"
 with tempfile.TemporaryDirectory() as tmp:
     project = Path(tmp)
     (project / "project.godot").write_text("config_version=5\n")
+    mcp = here.parents[2] / "tools/editor_mcp"
+    for fixture in ("examples/studio/boughs.gd","addons/cage_forge/materials.gd","addons/cage_forge/maps.gd"):
+        shutil.copy(mcp / fixture, project)
     for gd in [*src.glob("*.gd"), *here.glob("*_test.gd")]:
         shutil.copy(gd, project)
     for case in sorted(project.glob("*_test.gd")):

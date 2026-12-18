@@ -45,10 +45,81 @@ func run():
 	assert(d.stats.records==1 and d.stats.skipped==1 and d.rows[7]==old_tag)
 	builder.invalidate(mesh.get_instance_id())
 	var e:=builder.capture(owner,[copies],cam)
-	assert(e.stats.geometry!=d.stats.geometry and e.rows[7]==old_tag)
+	assert(e.stats.geometry==d.stats.geometry and e.rows[7]==old_tag)
+	mesh.size=Vector3(1,1.2,1)
+	builder.invalidate(mesh.get_instance_id())
+	var resized:=builder.capture(owner,[copies],cam)
+	assert(resized.stats.geometry!=e.stats.geometry and resized.rows[7]==old_tag)
 	mm.visible_instance_count=0
 	var f:=builder.capture(owner,[copies],cam)
 	assert(f.rows.is_empty() and f.stats.instances==0)
+	check_authored(owner,cam)
+	check_reload(owner,cam,copies)
 	owner.free()
 	print("SNAPSHOT V2 PASS")
 	quit()
+
+func check_authored(owner,cam):
+	var builder:=Snapshot.new()
+	var a:=MeshInstance3D.new()
+	a.mesh=QuadMesh.new()
+	root.add_child(a)
+	var desc:=preload("materials.gd").DEFAULT.duplicate()
+	desc.type="Brushed"
+	desc.roughness=.45
+	desc.grain_scale=63.
+	var brush:ShaderMaterial=preload("materials.gd").make("sample",desc,true)
+	a.material_override=brush
+	var p:=builder.capture(owner,[a],cam)
+	assert(p.stats.adapters=={"brushed_v1":1} and p.rows[38]==-63.)
+	brush.set_shader_parameter("rough",.8)
+	var q:=builder.capture(owner,[a],cam)
+	assert(p.stats.geometry==q.stats.geometry and q.stats.bindings!=p.stats.bindings)
+	assert(is_equal_approx(q.rows[10],.8) and is_equal_approx(p.rows[10],.45))
+	brush.set_shader_parameter("grain",1.01)
+	assert(builder.capture(owner,[a],cam).stats.reasons.get("uniform")==1)
+	brush.shader.code+="\n// unrecognized revision"
+	builder.invalidate(brush.shader.get_instance_id())
+	assert(builder.capture(owner,[a],cam).stats.reasons.get("shader")==1)
+	var leaves:=ShaderMaterial.new()
+	leaves.shader=Shader.new()
+	leaves.shader.code=preload("boughs.gd").Cutout
+	leaves.set_shader_parameter("spray_mask",preload("boughs.gd").new().mask())
+	a.material_override=leaves
+	var r:=builder.capture(owner,[a],cam)
+	assert(r.stats.adapters=={"boughs_v1":1} and r.stats.rest_pose_boughs)
+	assert(r.stats.mask_bytes==98312 and owner._texels.decode_u32(4)==192)
+	assert(r.rows[38]==1 and is_equal_approx(r.rows[39],.345))
+	var list:=[]
+	for i in 17:
+		var n:=MeshInstance3D.new()
+		n.mesh=a.mesh
+		var m:=StandardMaterial3D.new()
+		m.transparency=BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+		m.albedo_texture=ImageTexture.create_from_image(Image.create(4,4,false,Image.FORMAT_RGBA8))
+		n.material_override=m
+		root.add_child(n)
+		list.append(n)
+	var s:=builder.capture(owner,list,cam)
+	assert(s.stats.records==16 and s.stats.mask_pages==16 and s.stats.reasons.get("mask_limit")==1)
+	assert(s.rows[38]==16*16384+1 and s.rows[15*40+38]==16*16384+1+15*18)
+	for n in list:n.free()
+	a.free()
+	print("AUTHORED MATERIALS PASS")
+
+func check_reload(owner,cam,copies):
+	var builder:=Snapshot.new()
+	copies.multimesh.visible_instance_count=-1
+	var before:=builder.capture(owner,[copies],cam)
+	var packed:=PackedScene.new()
+	assert(packed.pack(copies)==OK)
+	assert(ResourceSaver.save(packed,"res://instances.tscn")==OK)
+	var disk:=ResourceLoader.load("res://instances.tscn","PackedScene",ResourceLoader.CACHE_MODE_IGNORE_DEEP)
+	var n:=disk.instantiate() as MultiMeshInstance3D
+	root.add_child(n)
+	var after:=builder.capture(owner,[n],cam)
+	assert(after.stats.records==1 and after.stats.skipped==1)
+	assert(before.transforms==after.transforms and before.rows[7]!=after.rows[7])
+	assert(after.rows[4]==1<<18 and after.rows[34]==1.)
+	n.free()
+	print("SCENE SAVE RELOAD PASS")
