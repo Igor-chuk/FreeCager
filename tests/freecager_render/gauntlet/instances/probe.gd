@@ -125,6 +125,21 @@ func run():
 		check((await frame("masked")).green==0,"layer exclusion")
 		cam.cull_mask=1|LAYER
 		check((await frame("returned")).green>100,"layer inclusion")
+		if "--cage-extended-rt" in OS.get_cmdline_user_args():
+			var custom:=ShaderMaterial.new()
+			custom.shader=Shader.new()
+			custom.shader.code="shader_type spatial;"
+			objects.material_override=custom
+			check((await frame("unsupported")).green==0,"unsupported shader must be skipped")
+			mm.set_instance_transform(1,Transform3D(Basis.IDENTITY,Vector3(1.5,0,0)))
+			check((await frame("ignored_motion")).green==0,"unsupported motion")
+			var replacement:=StandardMaterial3D.new()
+			replacement.vertex_color_use_as_albedo=true
+			custom.set_meta("cage_rt_material",replacement)
+			var restored:=await frame("proxy_added")
+			check(restored.green>100 and restored.center.y>moved.center.y+10.,"proxy must see latest transform")
+			custom.remove_meta("cage_rt_material")
+			check((await frame("proxy_removed")).green==0,"removed proxy must be invalidated")
 		objects.queue_free()
 		var copies:Array[MeshInstance3D]=[]
 		for i in 2:

@@ -394,10 +394,13 @@ func _process(_delta:float)->void:
 		selected.append(n)
 		_observe(mesh)
 		if _extended and not multi:_builder.pose_signature(self,n,sig)
+		# A placement edit cannot affect an unsupported shader-only node.
+		# Keep visibility, counts, resources and adapter transitions in the key.
+		var needs_transform:=not _extended
 		if multi:
 			var mm:MultiMesh=n.multimesh
-			sig.append_array([mm.get_instance_id(),mm.instance_count,mm.visible_instance_count,mm.get_instance_data_revision()])
-		sig.append_array([n.get_instance_id(),n.global_transform,mesh.get_rid(),not multi and n.skin!=null,n.material_overlay!=null,n.transparency,n.layers,n.cast_shadow,_is_mirror(n)])
+			sig.append_array([mm.get_instance_id(),mm.instance_count,mm.visible_instance_count])
+		sig.append_array([n.get_instance_id(),mesh.get_rid(),not multi and n.skin!=null,n.material_overlay!=null,n.transparency,n.layers,n.cast_shadow,_is_mirror(n)])
 		for j in mesh.get_surface_count():
 			var m:Material=SnapshotV2.material_of(n,j) if multi else n.get_active_material(j)
 			_observe(m)
@@ -407,9 +410,13 @@ func _process(_delta:float)->void:
 				m=_builder.effective(m)
 				_observe(m)
 				if m is BaseMaterial3D:_observe(m.albedo_texture)
+			if _extended and (not m is ShaderMaterial or _builder.adapter(m)!=""):needs_transform=true
 			if _v2 and m is BaseMaterial3D:sig.append_array([m.alpha_scissor_threshold,m.texture_filter,m.uv1_triplanar,m.metallic_texture,m.roughness_texture])
 			sig.append(m.get_instance_id() if m else 0)
 			if m is BaseMaterial3D:sig.append_array([m.albedo_color,m.vertex_color_use_as_albedo,m.vertex_color_is_srgb,m.transparency,m.albedo_texture,m.next_pass,m.metallic,m.roughness,m.metallic_specular,m.diffuse_mode,m.specular_mode,m.uv1_scale,m.uv1_offset,m.texture_repeat,m.emission_enabled,m.emission_operator,m.emission,m.emission_energy_multiplier,m.emission_intensity,m.emission_texture,m.normal_enabled])
+		if needs_transform:
+			sig.append(n.global_transform)
+			if multi:sig.append(n.multimesh.get_instance_data_revision())
 		if _profiling:_coverage.cpu.signature+=Time.get_ticks_usec()-sign_start
 	if _profiling:_coverage.cpu.traversal=Time.get_ticks_usec()-started-_coverage.cpu.signature
 	_reason=""
