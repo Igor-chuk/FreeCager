@@ -7,9 +7,11 @@ g=tests/freecager_render/gauntlet
 python3 "$g/test_data.py" "$B"
 python3 "$g/run.py" "$A" A-water --source "$BASE" --scene W --no-mirror --capture --build-name release
 python3 "$g/run.py" "$B" B-water --scene W --no-mirror --capture --build-name release
-python3 "$g/compare.py" --water-off A-water B-water
-python3 "$g/run.py" "$B" B-on --scene W --capture --expect-updates 5 --build-name release
-python3 "$g/run.py" "$B" B-max --scene W --max-water --no-mirror --capture --expect-updates 5 --build-name release
+python3 "$g/run.py" "$A" A-count --source "$BASE" --scene W --no-mirror --build-name release
+python3 "$g/run.py" "$B" B-count --scene W --no-mirror --build-name release
+python3 "$g/compare.py" A-water B-water --water-off A-count B-count
+python3 "$g/run.py" "$B" B-on --scene W --frames 5 --expect-updates 5 --build-name release
+python3 "$g/run.py" "$B" B-max --scene W --max-water --no-mirror --frames 5 --expect-updates 5 --build-name release
 python3 "$g/run.py" "$B" B-m --scene M --mode rt --compute --profile --expect cage_compute_scene_rt --build-name release
 ```
 

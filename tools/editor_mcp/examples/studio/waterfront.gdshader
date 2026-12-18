@@ -77,15 +77,18 @@ void fragment() {
 		// important on a grazing, moving waterline.
 		vec2 uv=vec2(SCREEN_UV.x,1.-SCREEN_UV.y);
 		vec2 at=clamp(uv+vec2(.096*lateral,.149*forward),vec2(.01),vec2(.99));
-		vec3 refl=textureLod(planar,at,0.).rgb;
-		if(!economy){
-			vec2 spread=vec2(.005+.022*abs(lateral),.009+.037*abs(forward));
-			refl=.64*refl+.18*textureLod(planar,clamp(at-spread,vec2(.01),vec2(.99)),0.).rgb
-				+.18*textureLod(planar,clamp(at+spread,vec2(.01),vec2(.99)),0.).rgb;
-		}
-		if(OUTPUT_IS_SRGB){refl=pow(max(refl,vec3(0.)),vec3(2.2));}
 		vec3 horizon=mix(vec3(.275,.258,.388),vec3(.50,.423,.572),smoothstep(.02,.36,-forward+elevation*.31));
-		refl=mix(horizon,refl,.55*(reflect_enabled ? 1. : 0.));
+		vec3 refl=horizon;
+		if(reflect_enabled){
+			refl=textureLod(planar,at,0.).rgb;
+			if(!economy){
+				vec2 spread=vec2(.005+.022*abs(lateral),.009+.037*abs(forward));
+				refl=.64*refl+.18*textureLod(planar,clamp(at-spread,vec2(.01),vec2(.99)),0.).rgb
+					+.18*textureLod(planar,clamp(at+spread,vec2(.01),vec2(.99)),0.).rgb;
+			}
+			if(OUTPUT_IS_SRGB){refl=pow(max(refl,vec3(0.)),vec3(2.2));}
+			refl=mix(horizon,refl,.55);
+		}
 		water=mix(water,refl*vec3(.79,.82,.955),.43+fresnel*.35);
 		vec3 lights=vec3(0.);
 		for(int j=0;j<16;j++) {

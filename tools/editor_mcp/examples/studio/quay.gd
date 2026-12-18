@@ -6,6 +6,7 @@ const max_water = preload("channel.gdshader")
 var city
 var sea
 var mirror
+var ocean:MeshInstance3D
 var lens
 var launch
 var spray = []
@@ -29,7 +30,7 @@ func generate(economy):
 	city=preload("harbor.gd").new()
 	add_child(city)
 	city.build(sea,fast)
-	var ocean = MeshInstance3D.new()
+	ocean = MeshInstance3D.new()
 	ocean.mesh = PlaneMesh.new()
 	ocean.mesh.size = Vector2(220,95)
 	ocean.mesh.subdivide_width = 94 if fast else 166
@@ -42,7 +43,7 @@ func generate(economy):
 	mirror = SubViewport.new()
 	mirror.size = Vector2i(448,252) if fast else Vector2i(960,540)
 	mirror.world_3d = get_world_3d()
-	mirror.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	mirror.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(mirror)
 	lens = Camera3D.new()
 	lens.cull_mask=1
@@ -89,11 +90,26 @@ static func heading_at(t):
 	return Vector2(25.8*cos(a),-10.0*sin(a)).normalized()
 
 
+# The harbour supplies light parameters. Only the ocean samples this viewport.
+# Check the consumer every frame, including a change of active camera or uniform.
+func update_mirror(camera:Camera3D,polished:bool)->bool:
+	var enabled:=polished and is_instance_valid(ocean) and ocean.is_visible_in_tree() and (camera.cull_mask&ocean.layers)!=0
+	enabled=enabled and ocean.mesh!=null and ocean.get_active_material(0)==sea and sea.get_shader_parameter("planar")==mirror.get_texture()
+	if enabled and sea.shader==water:
+		enabled=bool(sea.get_shader_parameter("reflect_enabled"))
+	elif enabled:
+		enabled=sea.shader==max_water
+	var mode:=SubViewport.UPDATE_ALWAYS if enabled else SubViewport.UPDATE_DISABLED
+	if mirror.render_target_update_mode!=mode:
+		mirror.render_target_update_mode=mode
+	return enabled
+
+
 func advance(t,camera,offset,after):
 	if bright!=after:
 		bright = after
 		sea.set_shader_parameter("polished",after)
-		mirror.render_target_update_mode = SubViewport.UPDATE_ALWAYS if after else SubViewport.UPDATE_DISABLED
+	var draw_mirror:=update_mirror(camera,after)
 	sea.set_shader_parameter("time",t)
 	launch.position = route(t)
 	var heading = heading_at(t)
@@ -121,6 +137,7 @@ func advance(t,camera,offset,after):
 		f.cloud.global_transform=Transform3D(Basis(Vector3.UP,yaw),Vector3(launch.position.x,0,launch.position.z))
 		f.sample(t,camera,.4 if fast else 1.)
 		f.cloud.visible = after
+	if not draw_mirror:return
 	lens.environment = camera.environment
 	lens.fov = camera.fov
 	lens.far = camera.far

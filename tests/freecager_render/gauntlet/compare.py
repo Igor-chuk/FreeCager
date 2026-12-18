@@ -57,7 +57,7 @@ def pair(a,b):
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("folders",nargs="+",type=Path)
-    p.add_argument("--water-off",action="store_true")
+    p.add_argument("--water-off",nargs=2,type=Path,metavar=("COUNT_A","COUNT_B"))
     args=p.parse_args()
     pairs=[pair(a,b) for a,b in zip(args.folders[::2],args.folders[1::2],strict=True)]
     summary={}
@@ -65,8 +65,18 @@ if __name__=="__main__":
         values=[x["change_pct"][key] for x in pairs if key in x["change_pct"]]
         if len(values)==len(pairs):
             summary[key]=dict(median=statistics.median(values),minimum=min(values),maximum=max(values),n=len(values))
-    print(json.dumps({"pairs":pairs,"changes_pct":summary},indent=2))
+    counts = pair(*args.water_off) if args.water_off else None
+    print(json.dumps({"pairs":pairs,"counts":counts,"changes_pct":summary},indent=2))
     if args.water_off:
+        if len(pairs)!=1:raise ValueError("use one image pair and its matching separate count runs")
+        for image_folder, count_folder in zip(args.folders,args.water_off,strict=True):
+            _,ci,mi,_=read(image_folder)
+            _,cc,mc,rr=read(count_folder)
+            if not ci["no_mirror"] or ci["scene"]!="W" or ci["max_water"] or cc["capture"] or ci["sources"]!=cc["sources"]:
+                raise ValueError("expected separate standard water-off runs with the same fixture")
+            for key in ("engine_sha256","scene","size","seed","mode","no_mirror","max_water","compute","v2","profile"):
+                if ci[key]!=cc[key]:raise ValueError("mismatch between capture and count runs")
+            if mi["scene_sha256"]!=mc["scene_sha256"]:raise ValueError("geometry changed")
         for x in pairs:
-            if not x["pixels"] or x["mirror_updates"]!=[len(x["pixels"]),0] or any(y["within_1"]<.999 for y in x["pixels"]):
+            if not x["pixels"] or counts["mirror_updates"]!=[len(rr),0] or any(y["within_1"]<.999 for y in x["pixels"]):
                 raise SystemExit("Water-off acceptance failed")
