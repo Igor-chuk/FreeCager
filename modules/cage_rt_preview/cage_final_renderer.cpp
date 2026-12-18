@@ -187,7 +187,10 @@ struct CageFinalRenderer::Job {
 	PackedByteArray texels, digest;
 	Dictionary stats;
 	Transform3D camera;
-	V sky, ground;
+	V sky, ground, ambient, fog;
+	float density = 0;
+	PackedFloat32Array panorama;
+	Basis rotation;
 	float sx = 0, sy = 0, zmin = 0, zmax = 0, aperture = 0, focus = 1, noise = 0;
 	bool ortho = false, done = false;
 	int w = 0, h = 0, depth = 0, limit = 0, tile = 0, pass = 0;
@@ -207,7 +210,20 @@ struct CageFinalRenderer::Job {
 	Surface surface(const Hit &hit, V direction) const;
 	bool trace(const Ray &ray, Hit &hit, bool shadow = false, int layers = 0xfffff) const;
 	V path(Ray ray, Sampler &r, Pixel &pixel) const;
-	V environment(V dir) const { return ground.lerp(sky, CLAMP(dir.y + .5f, 0.f, 1.f)); }
+	V environment(V dir, bool secondary = true) const {
+		if (panorama.is_empty()) {
+			if (secondary && peak(ambient) > 0) {
+				return ambient;
+			}
+			return ground.lerp(sky, CLAMP(dir.y + .5f, 0.f, 1.f));
+		}
+		dir = rotation.xform(dir);
+		float x = std::atan2(-dir.x, -dir.z) * (256 / PI_F) + 512;
+		float y = std::acos(CLAMP(dir.y, -1.f, 1.f)) * (256 / PI_F);
+		int ix = int(x), iy = int(y);
+		auto get = [&](int u, int v) { return read3(panorama.ptr() + 3 * ((u % 512) + 512 * MIN(v, 255))); };
+		return get(ix, iy).lerp(get(ix + 1, iy), x - ix).lerp(get(ix, iy + 1).lerp(get(ix + 1, iy + 1), x - ix), y - iy);
+	}
 	V direct(const Surface &s, const BSDF &b, V origin, int layers, Sampler &r, bool last) const;
 	void sample(int x, int y);
 	Ref<Image> image(const String &name) const;
@@ -223,6 +239,19 @@ bool CageFinalRenderer::Job::setup(const Dictionary &data) {
 	texels = data["texels"];
 	digest = data["digest"];
 	stats = data["stats"];
+	panorama = data["panorama"];
+	rotation = data["rotation"];
+	ambient = rgb(data["ambient"]);
+	fog = rgb(data["fog"]);
+	density = data["density"];
+	if (!panorama.is_empty() && panorama.size() != 512 * 256 * 3) {
+		return false;
+	}
+	for (float sample : panorama) {
+		if (!std::isfinite(sample)) {
+			return false;
+		}
+	}
 	sky = rgb(data["sky"]);
 	ground = rgb(data["ground"]);
 	camera = data["camera"];
@@ -272,12 +301,12 @@ bool CageFinalRenderer::Job::setup(const Dictionary &data) {
 				float uv_y = a[17 + 2 * k];
 				V slope;
 				for (int q = 0; q < wave.size(); q += 8) {
-					const float *w = wave.ptr() + q;
-					float theta = w[0] * world.x + w[1] * world.z + w[2];
-					float factor = w[7] == 2 ? uv_y * uv_y : (w[7] == 1 ? uv_y : 1);
-					local += read3(w + 3) * (factor * (std::sin(theta) - w[6] * std::cos(2 * theta)));
-					if (w[4] != 0 && w[7] == 0) {
-						slope += tx.basis.xform_inv(V(w[0], 0, w[1])) * (w[4] * (std::cos(theta) + 2 * w[6] * std::sin(2 * theta)));
+					const float *term = wave.ptr() + q;
+					float theta = term[0] * world.x + term[1] * world.z + term[2];
+					float factor = term[7] == 2 ? uv_y * uv_y : (term[7] == 1 ? uv_y : 1);
+					local += read3(term + 3) * (factor * (std::sin(theta) - term[6] * std::cos(2 * theta)));
+					if (term[4] != 0 && term[7] == 0) {
+						slope += tx.basis.xform_inv(V(term[0], 0, term[1])) * (term[4] * (std::cos(theta) + 2 * term[6] * std::sin(2 * theta)));
 					}
 				}
 				if (!local.is_finite() || !slope.is_finite()) {
@@ -527,9 +556,13 @@ V CageFinalRenderer::Job::direct(const Surface &s, const BSDF &b, V origin, int 
 				radiance *= 1 - std::pow(CLAMP((1 - c) / (1 - l[11]), 0.f, 1.f), l[12]);
 			}
 		}
+		if (l[3] < 0 && l[7] > 0) {
+			float phi = 2 * PI_F * r.draw();
+			direction = local_dir(direction, phi, 1 - r.draw() * (1 - std::cos(l[7])));
+		}
 		sample_light(direction, radiance, 1, length, l[13], int(l[15]), true);
 	}
-	if (peak(sky) > 0 || peak(ground) > 0) {
+	if (!panorama.is_empty() || peak(ambient) > 0 || peak(sky) > 0 || peak(ground) > 0) {
 		float phi = 2 * PI_F * r.draw();
 		V dir = local_dir(s.n, phi, r.draw());
 		sample_light(dir, environment(dir), .5f / PI_F, INF_T, 1, 0xfffff, false);
@@ -570,8 +603,14 @@ V CageFinalRenderer::Job::path(Ray ray, Sampler &r, Pixel &pixel) const {
 			hit.t = (zmax - zmin) / MAX(.00001f, float(-camera.basis.get_column(2).dot(ray.d)));
 		}
 		if (!trace(ray, hit)) {
-			total += beta * environment(ray.d) * (previous > 0 ? power_weight(previous, .5f / PI_F) : 1.f);
+			total += beta * environment(ray.d, bounce != 0) * (previous > 0 ? power_weight(previous, .5f / PI_F) : 1.f);
 			break;
+		}
+		// Exponential aerial perspective on the camera segment only.
+		if (!bounce && density > 0) {
+			float transmission = std::exp(-density * hit.t);
+			total += fog * (1 - transmission);
+			beta *= transmission;
 		}
 		Surface s = surface(hit, ray.d);
 		V point = ray.o + ray.d * hit.t;

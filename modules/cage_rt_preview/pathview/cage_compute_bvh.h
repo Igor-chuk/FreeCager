@@ -75,8 +75,8 @@ inline PackedByteArray cage_build_compute_bvh(const PackedFloat32Array &vertices
 	using cage_compute_bvh::Builder;
 	using TriangleRef = cage_compute_bvh::Ref;
 	using TreeNode = cage_compute_bvh::Node;
-	// Limit matches the scene snapshot budget (393216 vertices).
-	if (vertices.is_empty() || vertices.size() % 9 || vertices.size() > 131072 * 9) {
+	// Limit matches the extended V2 budget (524288 triangles).
+	if (vertices.is_empty() || vertices.size() % 9 || vertices.size() > 524288 * 9) {
 		return {};
 	}
 	const uint32_t count = vertices.size() / 9;

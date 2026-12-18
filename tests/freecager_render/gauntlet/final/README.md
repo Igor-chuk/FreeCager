@@ -33,7 +33,7 @@ Linear scene-referred RGB is accumulated in double precision. Camera exposure, t
 
 The error pass gives a luminance standard error from running moments. A positive noise option tests standard error relative to mean luminance with a 0.02 floor every eight samples from sample 16, requiring two consecutive passes. A zero value always runs the fixed sample count. Rare paths can undermine early estimates. Use fixed samples for reference renders. Denoising applies three edge-aware à trous passes with first-hit normal, depth, albedo and variance guides in separate storage. Beauty always retains the original estimate. Samples and depth are scalar RGB passes. The distance guide is measured along the ray from the near plane.
 
-Review skipped surfaces, proxies, masks and ignored lights in get_status before accepting a frame. V2 texture limits apply. Unsupported custom shaders, participating media, negative lights, arbitrary sky shaders, transparency and refraction are not reconstructed. The emitter importance table covers up to two million triangles. Others remain visible to BSDF rays. Allow about 80 bytes per pixel for accumulation alone, plus geometry, images and scratch storage. Independent tiles run on the engine worker pool. Set parallel to false to use the calling thread only.
+Review skipped surfaces, proxies, masks and ignored lights in get_status before accepting a frame. V2 texture limits apply. Unsupported custom shaders, participating media, negative lights, transparency and refraction are not reconstructed. The emitter importance table covers up to two million triangles. Others remain visible to BSDF rays. Allow about 80 bytes per pixel for accumulation alone, plus geometry, images and scratch storage. Independent tiles run on the engine worker pool. Set parallel to false to use the calling thread only.
 
 ## Cross-process regression
 
@@ -53,3 +53,18 @@ This checks a mid-pass restart against a continuous render, invalid state reject
 ## Authored displacement
 
 A ShaderMaterial may provide a PackedFloat32Array in `cage_final_waves`. Each group of eight floats gives world frequencies kx, kz, angular speed, local amplitude xyz, second-harmonic coefficient and UV.y exponent (0, 1 or 2). The phase uses the shader's time uniform. Final evaluates the authored sum of sine terms minus their second-harmonic cosine terms before BVH construction, recomputes geometric normals and uses analytic slopes for vertical waves on planar surfaces. The safety budget is two million deformed faces. Check wave_overflow and proxy_bindings. In interactive extended RT the proxy keeps the undeformed mesh. The raster shader is unchanged.
+
+## Rendering a saved scene
+
+Set PROJECT to an absolute project directory, ENGINE to the built executable and the working directory to the repository root. Start in an empty output directory. With a fixed simulation speed the same settle count reproduces a deterministic scene, provided the project uses deterministic inputs.
+
+```bash
+runner="$PWD/tests/freecager_render/gauntlet/final/render.gd"
+"$ENGINE" --headless --path "$PROJECT" --fixed-fps 60 --script "$runner" -- \
+  --scene=res://shot.tscn --out=/tmp/shot-01 --width=1920 --height=1080 \
+  --samples=256 --depth=6 --noise=0.02 --seed=7450 --settle=3 --interval=60
+```
+
+Create a file named STOP in the output directory to checkpoint and stop at the next batch boundary. Remove STOP and repeat with `--resume`. The `--pause-after-batch` flag exercises an intentional interruption. Use `--serial` to disable the worker pool and `--camera=path/to/camera` to override the active camera. Preserve completed files in their own directory. Overwriting a previous beauty output requires `--replace`. Checkpoints store unfiltered linear moments. An abrupt termination can lose work since the most recent checkpoint.
+
+For a custom sky, use the same command with a window and Forward+ in place of `--headless`. A live rendering device is needed to bake a 512 × 256 radiance panorama before starting the CPU integrator. A flat color or the explicit linear sky/ground options work without it. Inspect baked_sky and approximate_sky in the report. Color ambient fill is used for secondary directions without a panorama. Exponential fog attenuates the camera segment and adds the environment fog color. This is an aerial perspective approximation, without volumetric light transport. The angular diameter of directional lights controls soft shadow sampling.

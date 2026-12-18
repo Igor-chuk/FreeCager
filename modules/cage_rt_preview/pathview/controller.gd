@@ -699,6 +699,7 @@ func capture_final(root:Node,camera:Camera3D,options:Dictionary)->Dictionary:
 			var energy:=l.light_energy
 			if l is DirectionalLight3D:
 				if l.sky_mode==DirectionalLight3D.SKY_MODE_SKY_ONLY:continue
+				att=deg_to_rad(l.light_angular_distance*.5)
 				if physical:energy*=l.light_intensity_lux/PI
 			elif l is OmniLight3D or l is SpotLight3D:
 				if physical:energy*=l.light_intensity_lumens/(PI*PI*(4. if l is OmniLight3D else 1.))
@@ -728,13 +729,32 @@ func capture_final(root:Node,camera:Camera3D,options:Dictionary)->Dictionary:
 	if env and env.background_mode==Environment.BG_COLOR:
 		sky=env.background_color.srgb_to_linear()*env.background_energy_multiplier*(env.background_intensity if physical else 1.)
 		ground=sky
+	var pano:=PackedFloat32Array()
+	var rotation:=Basis.IDENTITY
+	var fill:=Color.BLACK
+	var fog:=Color.BLACK
+	var density:=0.
+	if env:
+		if env.background_mode==Environment.BG_SKY and env.sky and not options.has("sky") and not options.has("ground") and RenderingServer.get_rendering_device():
+			var image:=RenderingServer.environment_bake_panorama(env.get_rid(),false,Vector2i(512,256))
+			if image and not image.is_empty() and image.get_size()==Vector2i(512,256):
+				image.convert(Image.FORMAT_RGBF)
+				pano=image.get_data().to_float32_array()
+				rotation=Basis.from_euler(env.sky_rotation).inverse()
+		if env.ambient_light_source==Environment.AMBIENT_SOURCE_COLOR and not options.has("sky"):
+			fill=env.ambient_light_color.srgb_to_linear()*env.ambient_light_energy
+		if env.fog_enabled and env.fog_mode==Environment.FOG_MODE_EXPONENTIAL and options.get("fog",true):
+			fog=env.fog_light_color.srgb_to_linear()*env.fog_light_energy
+			density=env.fog_density
+	packet.stats.baked_sky=not pano.is_empty()
+	packet.stats.fog_density=density
 	packet.stats.ignored_lights=ignored_lights
-	packet.stats.approximate_sky=not env or env.background_mode!=Environment.BG_COLOR
+	packet.stats.approximate_sky=pano.is_empty() and not options.has("sky") and (not env or env.background_mode!=Environment.BG_COLOR)
 	packet.stats.lights=lights.size()>>4
 	# Keep the checkpoint key independent of ObjectIDs and frame counters.
 	var points:Array=[]
 	for proto in packet.prototypes:points.append(proto.positions)
-	var d:={"waves":_builder.waves,"points":points,"rows":packet.rows,"transforms":packet.transforms,"attributes":packet.attributes,"texels":_texels,
+	var d:={"panorama":pano,"rotation":rotation,"ambient":fill,"fog":fog,"density":density,"waves":_builder.waves,"points":points,"rows":packet.rows,"transforms":packet.transforms,"attributes":packet.attributes,"texels":_texels,
 		"lights":lights,"sky":options.get("sky",sky),"ground":options.get("ground",ground),
 		"camera":camera.get_camera_transform(),"fov":camera.fov,"near":camera.near,"far":camera.far,
 		"aspect":camera.keep_aspect,"projection":camera.projection,"size":camera.size}

@@ -15,7 +15,7 @@ Dictionary CageGraphicsSettings::pack_trace_surface(const Array &a, const Array 
 	PackedColorArray colors = a[Mesh::ARRAY_COLOR];
 	const int size = vertices.size();
 	const int count = indices.is_empty() ? size : indices.size();
-	if (!size || !count || count % 3 || count > 393216) {
+	if (!size || !count || count % 3 || count > 524288 * 3) {
 		return {};
 	}
 	const bool normal = normals.size() == size;
