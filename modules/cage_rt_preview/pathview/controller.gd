@@ -1,6 +1,10 @@
 extends Node
 ## Opt-in experimental camera pass. Project default is OFF. Rendering never falls back to CPU path tracing.
 const Effect = preload("effect.gd")
+const Coverage = preload("coverage.gd")
+var _profiling:bool="--cage-rt-profile" in OS.get_cmdline_user_args()
+var _coverage=Coverage.new() if _profiling else null
+var _multimeshes:Dictionary={}
 var mode:int=0 # 0 project, 1 disabled, 2 explicit RT (runtime GPU selection still applies).
 var max_side:int=0
 var quality:int=1
@@ -44,6 +48,12 @@ var _light_distances:Dictionary={}
 const LOCAL_LIGHT_LIMIT:=8
 
 func get_status()->Dictionary:
+	var result:=_runtime_status()
+	if _profiling and _reason not in ["disabled","waiting_for_camera"] and _coverage.scan.has("nodes"):
+		result["coverage"]=_coverage.report()
+	return result
+
+func _runtime_status()->Dictionary:
 	if not _effect or not _reason.is_empty():
 		return {"backend":"raster_probe_reflections" if not _fallback.is_empty() else "raster","reason":_reason,"camera_color_composed":false,"scene_meshes":_meshes.size(),"probes":_fallback.size(),"mirrors":_mirrors,"skipped_surfaces":_skipped}
 	var r:Dictionary=_effect.status()
@@ -88,16 +98,19 @@ func _observe(res:Resource)->void:
 	_observed[id]=true;res.changed.connect(_invalidated.bind(id))
 func _track(n:Node)->void:
 	if n is MeshInstance3D:_meshes[n.get_instance_id()]=true
+	elif n is MultiMeshInstance3D and _profiling:_multimeshes[n.get_instance_id()]=true
 	elif n is Light3D:_lights[n.get_instance_id()]=true
 func _untrack(n:Node)->void:
 	var i:=n.get_instance_id()
-	_meshes.erase(i);_lights.erase(i);_light_distances.erase(i)
+	_meshes.erase(i);_multimeshes.erase(i);_lights.erase(i);_light_distances.erase(i)
 	if _fallback.has(i):_release_fallback(i)
 func _start_tracking()->void:
 	if _tracking:return
 	_tracking=true
 	get_tree().node_added.connect(_track);get_tree().node_removed.connect(_untrack)
 	for n in get_tree().root.find_children("*","MeshInstance3D",true,false):_track(n)
+	if _profiling:
+		for n in get_tree().root.find_children("*","MultiMeshInstance3D",true,false):_track(n)
 	for n in get_tree().root.find_children("*","Light3D",true,false):_track(n)
 func _objects(index:Dictionary)->Array:
 	var list:Array=[]
@@ -265,22 +278,30 @@ func _process(_delta:float)->void:
 						fx.assign(n.compositor.compositor_effects);break
 		_effect=Effect.new();fx.append(_effect);_composite.compositor_effects=fx;_camera.compositor=_composite
 		_camera.set_meta("_cage_path_controller",get_instance_id())
+	var started:=Time.get_ticks_usec() if _profiling else 0
+	if _profiling:_coverage.begin(_change_epoch)
 	var selected:Array[MeshInstance3D]=[]
 	var sig:Array=[_change_epoch,global_scope,false]
 	_seen=0;_mirrors=0;_skipped_instances=0;_water_count=0;_material_water_count=0
 	var water:=PackedFloat32Array()
 	var scene_meshes:Array=_objects(_meshes) if global_scope else get_tree().get_nodes_in_group("cage_path_geometry")
+	if global_scope and _profiling:scene_meshes.append_array(_objects(_multimeshes))
 	for n in scene_meshes:
+		if _profiling:_coverage.visit(n,camera,get_tree().current_scene if global_scope==3 else null,false)
 		if not n is MeshInstance3D or not n.is_visible_in_tree() or n.get_world_3d()!=camera.get_world_3d() or not (n.layers&camera.cull_mask) or not n.mesh:continue
 		if global_scope==3 and get_tree().current_scene and n!=get_tree().current_scene and not get_tree().current_scene.is_ancestor_of(n):continue
 		_seen+=1
 		if n.is_class("CageWaterSurface3D") and not n.supports_analytic_trace():
+			if _profiling:_coverage.reject(n,"water_material")
 			_material_water_count+=1
 			_skipped_instances+=1
 			continue
 		if _is_mirror(n):_mirrors+=1
 		if n.is_class("CageWaterSurface3D"):
-			if _water_count>=4 or absf(n.global_transform.basis.determinant())<.0000001:_skipped_instances+=1;continue
+			if _water_count>=4 or absf(n.global_transform.basis.determinant())<.0000001:
+				if _profiling:_coverage.reject(n,"water_limit" if _water_count>=4 else "singular")
+				_skipped_instances+=1;continue
+			if _profiling:_coverage.scan.analytic_water+=1
 			var wtx:Transform3D=n.global_transform.affine_inverse()
 			var bs:Basis=wtx.basis
 			for r in 3:
@@ -289,8 +310,10 @@ func _process(_delta:float)->void:
 			water.append_array(PackedFloat32Array([sz.x*.5,sz.y*.5,n.get_wave_amplitude(),n.get_wave_length(),tint.r,tint.g,tint.b,n.get_wave_time(),n.get_reflection_strength(),0,0,0]))
 			_water_count+=1;continue
 		if selected.size()>=256:
+			if _profiling:_coverage.reject(n,"node_limit")
 			if global_scope:_skipped_instances+=1;continue
 			_effect.commit({"on":false});_reason="geometry_limit";return
+		var sign_start:=Time.get_ticks_usec() if _profiling else 0
 		selected.append(n)
 		_observe(n.mesh)
 		sig.append_array([n.get_instance_id(),n.global_transform,n.mesh.get_rid(),n.skin!=null,n.material_overlay!=null,n.transparency,n.layers,n.cast_shadow,_is_mirror(n)])
@@ -300,11 +323,18 @@ func _process(_delta:float)->void:
 			if m is BaseMaterial3D:_observe(m.albedo_texture)
 			sig.append(m.get_instance_id() if m else 0)
 			if m is BaseMaterial3D:sig.append_array([m.albedo_color,m.vertex_color_use_as_albedo,m.vertex_color_is_srgb,m.transparency,m.albedo_texture,m.next_pass,m.metallic,m.roughness,m.metallic_specular,m.diffuse_mode,m.specular_mode,m.uv1_scale,m.uv1_offset,m.texture_repeat,m.emission_enabled,m.emission_operator,m.emission,m.emission_energy_multiplier,m.emission_intensity,m.emission_texture,m.normal_enabled])
+		if _profiling:_coverage.cpu.signature+=Time.get_ticks_usec()-sign_start
+	if _profiling:_coverage.cpu.traversal=Time.get_ticks_usec()-started-_coverage.cpu.signature
 	_reason=""
 	# The placeholder acceleration geometry belongs only to a scene with visible water.
 	sig[2]=_water_count>0
-	if sig!=_sig:
+	var stamp:=Time.get_ticks_usec() if _profiling else 0
+	var rebuild:=sig!=_sig
+	if _profiling:_coverage.cpu.signature+=Time.get_ticks_usec()-stamp
+	if rebuild:
+		if _profiling:stamp=Time.get_ticks_usec()
 		_sig=sig;_snapshot(selected);_generation+=1
+		if _profiling:_coverage.cpu.snapshot=Time.get_ticks_usec()-stamp
 	if _vertices.is_empty() and _water_count>0:
 		# A water-only scene still needs a nonempty native Vulkan TLAS for reflected rays.
 		_vertices=PackedFloat32Array([1e7,1e7,1e7,1e7+2,1e7,1e7,1e7,1e7+2,1e7]);_colors=PackedFloat32Array([0,0,0,0]);_normals.resize(32);_normals[30]=1.;_normals[3]=1.;_generation+=1
@@ -365,8 +395,12 @@ func _process(_delta:float)->void:
 				cone_exp,shadow,receivers,casters,l.light_specular*2.0,l.distance_fade_begin,l.distance_fade_shadow,l.distance_fade_length if l.distance_fade_enabled else 0.])})
 	candidates.sort_custom(func(a:Dictionary,b:Dictionary)->bool: return a.rank>b.rank if a.rank!=b.rank else a.id<b.id)
 	for i in mini(LOCAL_LIGHT_LIMIT,candidates.size()):locals.append_array(candidates[i].data)
+	if _profiling:stamp=Time.get_ticks_usec()
 	_effect.commit({"on":true,"prefer_vulkan_rt":prefer_vulkan_rt,"mirrors_only":global_scope==2,"scene_rt":global_scope==3,"mirror_on":surface_reflections and not auto_use_probes,"gen":_generation,"vertices":_vertices,"colors":_colors,"normals":_normals,"texels":_texels,"local_lights":locals,"water":water,"sun":sun,"sun_color":sc,"sun_energy":power,"sun_params":sun_params,"raster_shadow_end":raster_shadow_end,"raster_primary":global_scope==1 or global_scope==3,"emission_exposure":exposure,"sky":sky,"ground":ground,"ambient":ambient,"max_side":max_side,"quality":quality,"far_z":camera.far,"software":soft,"special_geometry":_special_geometry,
 		"edge_aa":ProjectSettings.get_setting("rendering/cage/studio/trace_edge_aa",true)})
+	if _profiling:
+		_coverage.cpu.publish=Time.get_ticks_usec()-stamp
+		_coverage.cpu.total=Time.get_ticks_usec()-started
 
 # Restrict the secondary-light budget to lamps whose range and cull mask
 # intersect actual captured geometry. Distant lamps must not steal a slot
@@ -402,7 +436,12 @@ func _atlas_index(t:Texture2D)->int:
 		_image_cache[id]=im.get_data()
 	var index:=_tex_ids.size();_tex_ids[id]=index;_texels.append_array(_image_cache[id]);return index
 
+func _skip(reason:String,count:int=1)->void:
+	_skipped+=count
+	if _profiling:_coverage.skip(reason,count)
+
 func _snapshot(selected:Array[MeshInstance3D])->void:
+	if _profiling:_coverage.reset_snapshot()
 	_vertices=PackedFloat32Array();_colors=PackedFloat32Array();_normals=PackedFloat32Array();_skipped=0;_overflow=false;_texels=PackedByteArray();_tex_ids.clear();_special_geometry=0
 	_lighting_bounds.clear();_lighting_layers.clear();_light_distances.clear()
 	var surface_tag:=0
@@ -411,28 +450,33 @@ func _snapshot(selected:Array[MeshInstance3D])->void:
 		var mesh:=n.mesh
 		var before_vertex_count:=_vertices.size()
 		if n.skin or n.material_overlay or n.transparency!=0 or (mesh is ArrayMesh and mesh.get_blend_shape_count()>0):
-			_skipped+=mesh.get_surface_count();continue
+			var reject:="skin" if n.skin else ("overlay" if n.material_overlay else ("transparency" if n.transparency!=0 else "blend_shapes"))
+			if _profiling:
+				for j in mesh.get_surface_count():_coverage.surface(mesh,j)
+				_coverage._add(_coverage.snapshot.instance_rejections,reject)
+			_skip(reject,mesh.get_surface_count());continue
 		for s in mesh.get_surface_count():
+			if _profiling:_coverage.surface(mesh,s)
 			var mat:Material=n.get_active_material(s)
 			if mat and (not mat is BaseMaterial3D or mat.normal_enabled or mat.emission_texture or mat.transparency!=BaseMaterial3D.TRANSPARENCY_DISABLED or mat.next_pass):
-				_skipped+=1;continue
+				_skip("shader" if not mat is BaseMaterial3D else ("normal_map" if mat.normal_enabled else ("emission_texture" if mat.emission_texture else ("transparent" if mat.transparency else "next_pass"))));continue
 			if mesh is ArrayMesh and mesh.surface_get_primitive_type(s)!=Mesh.PRIMITIVE_TRIANGLES:
-				_skipped+=1;continue
+				_skip("primitive");continue
 			if not (mesh is ArrayMesh or mesh is PrimitiveMesh):
-				_skipped+=1;continue
+				_skip("mesh_type");continue
 			var a:=mesh.surface_get_arrays(s)
-			if a.size()!=Mesh.ARRAY_MAX:continue
+			if a.size()!=Mesh.ARRAY_MAX:_skip("invalid_arrays");continue
 			var vv:PackedVector3Array=a[Mesh.ARRAY_VERTEX] if a[Mesh.ARRAY_VERTEX]!=null else PackedVector3Array()
 			var ii:PackedInt32Array=a[Mesh.ARRAY_INDEX] if a[Mesh.ARRAY_INDEX]!=null else PackedInt32Array()
 			var count:=vv.size() if ii.is_empty() else ii.size()
 			if global_scope and int(_vertices.size()/3.0)+count>393216:
-				_skipped+=1;continue
+				_skip("triangle_limit");continue
 			if count%3!=0 or (not global_scope and int(_vertices.size()/3.0)+count>98304):
-				_vertices.clear();_colors.clear();_normals.clear();_skipped+=1;_overflow=true;return
+				_vertices.clear();_colors.clear();_normals.clear();_skip("invalid_count" if count%3!=0 else "triangle_limit");_overflow=true;return
 			var idx:=_atlas_index(mat.albedo_texture) if mat else -1
-			if idx < -1:_skipped+=1;continue
+			if idx < -1:_skip("atlas_limit" if _tex_ids.size()>=16 else "texture");continue
 			var uv:PackedVector2Array=a[Mesh.ARRAY_TEX_UV] if a[Mesh.ARRAY_TEX_UV]!=null else PackedVector2Array()
-			if idx>=0 and uv.size()!=vv.size():_skipped+=1;continue
+			if idx>=0 and uv.size()!=vv.size():_skip("uv");continue
 			var uv_scale:=Vector2(mat.uv1_scale.x,mat.uv1_scale.y) if mat else Vector2.ONE
 			var uv_off:=Vector2(mat.uv1_offset.x,mat.uv1_offset.y) if mat else Vector2.ZERO
 			var emit:Color=Color.BLACK
@@ -444,7 +488,8 @@ func _snapshot(selected:Array[MeshInstance3D])->void:
 			var alb:Color=mat.albedo_color.srgb_to_linear() if mat else Color(.36,.36,.36)
 			var mir:bool=_is_mirror(n) or (not global_scope and mat is BaseMaterial3D and mat.metallic>=.90 and mat.roughness<=.15)
 			var vn:PackedVector3Array=a[Mesh.ARRAY_NORMAL] if a[Mesh.ARRAY_NORMAL]!=null else PackedVector3Array()
-			if absf(n.global_transform.basis.determinant())<.00000001:continue
+			if absf(n.global_transform.basis.determinant())<.00000001:_skip("singular");continue
+			var start_face:=_vertices.size()
 			surface_tag+=1
 			var shadow_mode:=int(n.cast_shadow)
 			var layers:=int(n.layers)&0xfffff
@@ -491,6 +536,14 @@ func _snapshot(selected:Array[MeshInstance3D])->void:
 					tint1=(paint[i1].to_rgba32()>>8)&0xffffff
 					tint2=(paint[i2].to_rgba32()>>8)&0xffffff
 				_normals.append_array(PackedFloat32Array([u0.x,u0.y,u1.x,u1.y,u2.x,u2.y,idx,repeat_code,emit.r,emit.g,emit.b,tint1,mat.roughness if mat else 1.,mat.metallic if mat else 0.,surface_tag,tint2]))
+			if _profiling:
+				var valid:=int((_vertices.size()-start_face)/9.0)
+				_coverage.snapshot.invalid_triangles+=int(count/3.0)-valid
+				if valid>0:_coverage.accepted(valid)
+				else:_skip("empty_surface")
+		if _profiling:
+			if _vertices.size()>before_vertex_count:_coverage.snapshot.accepted_instances+=1
+			else:_coverage._add(_coverage.snapshot.instance_rejections,"no_accepted_surface")
 		if _vertices.size()>before_vertex_count and int(n.cast_shadow)!=3:
 			var bounds:=n.global_transform*n.get_aabb()
 			_lighting_all_bounds=bounds if _lighting_bounds.is_empty() else _lighting_all_bounds.merge(bounds)

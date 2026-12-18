@@ -40,6 +40,7 @@ var _sequence:=0
 var _last_key: Array=[]
 # Explicit opt-in; production never inserts the extra profiling GPU commands.
 var _profiling:bool="--cage-rt-profile" in OS.get_cmdline_user_args()
+var _render_us:Dictionary={}
 var _profile_tag:String=""
 var _last_profile_frame:int=-1
 
@@ -57,18 +58,18 @@ func _profile_collect()->void:
 		var marker:=_rd.get_captured_timestamp_name(i)
 		if marker.begins_with(_profile_tag):
 			time[marker.trim_prefix(_profile_tag)]=_rd.get_captured_timestamp_gpu_time(i)
-	var names:=["before_trace","after_trace","after_mask","after_edges","after_filter"]
+	var names:=["before_build","after_build","before_trace","after_trace","after_mask","after_edges","after_filter"]
 	if time.has("after_msaa_capture") and time.has("after_hybrid"):
 		names.append_array(["after_msaa_capture","after_hybrid"])
 	names.append("after_compose")
-	if not time.has_all(names):return
+	if not time.has_all(names) or time.after_compose<=time.before_build:return
 	var parts:Dictionary={}
 	for i in range(1,names.size()):
 		var n:int=int(time[names[i]])-int(time[names[i-1]])
 		if n<0:return
 		parts[names[i]]=float(n)/1000000.
 	_last_profile_frame=frame
-	print("CAGE_RT_GPU_MS ",JSON.stringify({"frame":frame,"phases":parts,"effect_ms":float(int(time.after_compose)-int(time.before_trace))/1000000.}))
+	print("CAGE_RT_GPU_MS ",JSON.stringify({"frame":frame,"phases":parts,"prepare_and_effect_ms":float(int(time.after_compose)-int(time.before_build))/1000000.,"effect_ms":float(int(time.after_compose)-int(time.before_trace))/1000000.}))
 
 func _init()->void:
 	effect_callback_type=EFFECT_CALLBACK_TYPE_POST_SKY
@@ -82,13 +83,14 @@ func commit(state:Dictionary)->void:
 
 func status()->Dictionary:
 	_lock.lock()
-	var v:=_status.duplicate()
+	var v:=_status.duplicate(true)
 	_lock.unlock()
 	return v
 
 func _note(v:Dictionary)->void:
 	if not v.get("msaa_correction",false) and _msaa_before.is_valid():_drop_msaa()
 	_lock.lock()
+	if _profiling and v.get("camera_color_composed",false):v["render_us"]=_render_us
 	_status=v
 	_lock.unlock()
 
@@ -253,7 +255,9 @@ func _geometry(data:Dictionary,native:bool)->bool:
 	if native:
 		if not _native_geometry(v):return false
 	else:
+		var bvh_start:=Time.get_ticks_usec() if _profiling else 0
 		var bvh:PackedByteArray=CageGraphicsSettings.build_compute_bvh(v)
+		if _profiling:_render_us.cpu_bvh=Time.get_ticks_usec()-bvh_start
 		if bvh.is_empty() or not _keep(_scene,"bvh",_rd.storage_buffer_create(bvh.size(),bvh)).is_valid():return false
 	var normals:PackedFloat32Array=data.normals
 	if normals.size()!=color.size()*8:return false
@@ -430,7 +434,13 @@ func _render_callback(_kind:int,data:RenderData)->void:
 		_keep(_global,"edge_dispatch",_rd.uniform_buffer_create(32))
 	if not _global.has_all(["ubo","sampler","edge_dummy","mask_dummy","base_dispatch","edge_dispatch"]):
 		_note({"backend":"raster","reason":"common_path_resources_unavailable"});return
+	_profile_collect()
+	var render_start:=Time.get_ticks_usec() if _profiling else 0
+	if _profiling:_render_us={"cpu_bvh":0,"generation":state.gen}
+	_profile_mark("before_build")
 	var tracer:=_select_tracer(state)
+	_profile_mark("after_build")
+	if _profiling:_render_us.geometry_and_pipeline=Time.get_ticks_usec()-render_start
 	if tracer==0:
 		_note({"backend":"raster","reason":"cage_compute_geometry_or_pipeline_unavailable","native_failure":_native_failed_reason});return
 	var native:=tracer==2
@@ -521,7 +531,7 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	_rd.buffer_update(_global.base_dispatch,0,32,push)
 	if edge_on:
 		_rd.buffer_update(_global.edge_dispatch,0,32,PackedInt32Array([small.x,small.y,size.x,size.y,int(has_normal),1,EDGE_QUALITY_SAMPLES[quality],0]).to_byte_array())
-	_profile_collect()
+	if _profiling:_render_us.prepare=Time.get_ticks_usec()-render_start
 	_profile_mark("before_trace")
 	if not _trace_dispatch(native,r,small):
 		if native:
@@ -584,6 +594,7 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	_last_key=key
 	var backend:="software_vulkan_path_view" if state.software else "gpu_vulkan_path_view"
 	if not native:backend="software_cage_compute_path_view" if state.software else "gpu_cage_compute_path_view"
+	if _profiling:_render_us.record_dispatches=Time.get_ticks_usec()-render_start-_render_us.prepare
 	_note({"backend":backend,"native_failure":_native_failed_reason,
 		"reason":"progressive_camera_composition","reconstruction":"geometry_guided_demodulated_atrous_irradiance" if filter_on else "depth_normal_guided_indirect",
 		"diffuse_filter_requested":global_pt,"diffuse_filter_active":filter_on,"diffuse_filter_bytes":small.x*small.y*16 if filter_on else 0,

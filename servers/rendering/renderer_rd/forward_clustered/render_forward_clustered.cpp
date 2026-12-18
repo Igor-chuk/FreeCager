@@ -1568,6 +1568,7 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 			for (const int &index : p_render_data->cube_shadows) {
 				_render_shadow_pass(p_render_data->render_shadows[index].light, p_render_data->shadow_atlas, p_render_data->render_shadows[index].pass, p_render_data->render_shadows[index].instances, lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, true, true, true, p_render_data->render_info, viewport_size, p_render_data->scene_data->cam_transform);
 			}
+			RENDER_TIMESTAMP("End OmniLight Shadows");
 		}
 
 		if (p_render_data->directional_shadows.size()) {
@@ -1613,6 +1614,7 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 
 	if (render_shadows) {
 		_render_shadow_end();
+		RENDER_TIMESTAMP("End Directional/SpotLight Shadows");
 	}
 
 	if (rb_data.is_valid() && ss_effects) {

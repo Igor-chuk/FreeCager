@@ -10,7 +10,8 @@ def make():
  shader=(p/'shaders.gd').read_text().split('\n',1)[1]
  effect=(p/'effect.gd').read_text().split('\n',1)[1].replace('const S = preload("shaders.gd")','class S extends RefCounted:\n'+inner(shader))
  ctrl=(p/'controller.gd').read_text().replace('const Effect = preload("effect.gd")','class Effect extends CompositorEffect:\n'+inner(effect))
- return ctrl
+ coverage=(p/'coverage.gd').read_text().split('\n',1)[1]
+ return ctrl.replace('const Coverage = preload("coverage.gd")','class Coverage extends RefCounted:\n'+inner(coverage))
 if __name__=='__main__':
  source=make()
  if len(sys.argv)>1:Path(sys.argv[1]).write_text(source)
