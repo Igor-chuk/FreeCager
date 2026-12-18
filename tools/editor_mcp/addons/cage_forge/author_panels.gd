@@ -700,17 +700,26 @@ func _preview():
 	local["materials"] = state.doc.get("materials", {})
 	if kind == "Bridge":
 		local.parts[operation.second.part] = state.doc.parts[operation.second.part]
-	var result = K.plan(local, [operation])
+	var cache = K.transaction_cache()
+	var result = K.plan(local, [operation], cache)
 	if result.has("error"):
 		show_issue(result.hint)
 		return
-	var info = K.summary(result.doc)
-	state.preview.bind_model(K.bake(result.doc, false), result.doc, true)
+	var info = K.summary(result.doc, cache)
+	state.preview.bind_model(K.bake(result.doc, false, true, cache), result.doc, true, cache)
 	state.report.text = (
 		"%d vertices • %d triangles (selected part)\nApply to record one undo step."
 		% [info.vertices, info.triangles]
 	)
-	state.report.tooltip_text = ""
+	var impact = K.impact(local, result.doc, info)
+	var notes = PackedStringArray()
+	notes.append("Affected parts  " + ", ".join(impact.affected_parts))
+	for name_ in impact.expanded_budget:
+		var budget = impact.expanded_budget[name_]
+		notes.append("%s  %d / %d" % [name_, budget[0], budget[1]])
+	for mat in impact.rt_material_limits:
+		notes.append(mat + "  " + impact.rt_material_limits[mat])
+	state.report.tooltip_text = "\n".join(notes)
 	if kind == "Bridge":
 		state.commit.disabled = false
 		state.report.text = "%d triangles · %d closed shells\nApply records one undo step." % [info.triangles,info.evaluated_shells]

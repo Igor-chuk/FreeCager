@@ -213,7 +213,39 @@ static func verify(p, custom = {}) -> String:
 	return ""
 
 
-static func evaluate(doc):
+# Owned by one edit or preview. Never placed in model metadata or undo state.
+# Compare the complete serialized input, including nested modifiers, materials,
+# shading and UV settings. Dictionary identity alone misses in-place edits.
+class Evaluation:
+	var key := PackedByteArray()
+	var result := {}
+	var hits := 0
+	var builds := 0
+
+
+static func transaction_cache():
+	return null if "--cage-forge-no-cache" in OS.get_cmdline_user_args() else Evaluation.new()
+
+
+static func evaluate(doc, cache = null):
+	if cache == null:
+		return _evaluate(doc)
+	var key := var_to_bytes(doc)
+	if not cache.result.is_empty() and cache.key == key:
+		cache.hits += 1
+		return cache.result
+	cache.builds += 1
+	var out = _evaluate(doc.duplicate(true))
+	if not out.has("error"):
+		cache.result = out
+		cache.key = key
+	else:
+		cache.result = {}
+		cache.key = PackedByteArray()
+	return out
+
+
+static func _evaluate(doc):
 	var result = []
 	var ids = doc.parts.keys()
 	ids.sort()
@@ -1060,7 +1092,7 @@ static func step(doc, a, feedback = []):
 	return ""
 
 
-static func plan(doc, ops):
+static func plan(doc, ops, cache = null):
 	if not ops is Array or ops.size() < 1 or ops.size() > 128:
 		return fail("Use 1–128 operations.")
 	var next = doc.duplicate(true)
@@ -1082,7 +1114,7 @@ static func plan(doc, ops):
 		return fail("A document needs one part.")
 	if not next.parts.has(last):
 		last = next.parts.keys()[-1]
-	var out = evaluate(next)
+	var out = evaluate(next, cache)
 	if out.has("error"):
 		return out
 	return {"doc": next, "part": last, "bevels": feedback}
@@ -1096,16 +1128,16 @@ static func palette(doc):
 	return result
 
 
-static func recipe(doc, payload):
+static func recipe(doc, payload, cache = null):
 	# GUI recipes may bundle multiple bounded MCP batches as one undoable edit.
 	if not payload is Dictionary:
-		return plan(doc, payload)
+		return plan(doc, payload, cache)
 	var batches = payload.get("batches")
 	if payload.size() != 1 or not batches is Array or batches.is_empty() or batches.size() > 6:
 		return fail("A recipe contains 1–6 operation batches.")
 	var result = {"doc": doc}
 	for i in batches.size():
-		result = plan(result.doc, batches[i])
+		result = plan(result.doc, batches[i], cache)
 		if result.has("error"):
 			result["batch"] = i
 			result.hint = "Batch %d: %s" % [i + 1, result.hint]
@@ -1113,12 +1145,12 @@ static func recipe(doc, payload):
 	return result
 
 
-static func bake(doc, editable = true, native_shader = true):
+static func bake(doc, editable = true, native_shader = true, cache = null):
 	var mesh = ArrayMesh.new()
 	var groups = {}
 	var styles = palette(doc)
 	# TSCN sorts Dictionary keys. Evaluation owns the stable order.
-	for entry in evaluate(doc).shells:
+	for entry in evaluate(doc, cache).shells:
 		var p = entry.shell
 		var normals = p.f.map(func(f): return normal(p, f))
 		var smoothed = Finish.corner_normals(p, normals)
@@ -1180,8 +1212,8 @@ static func bake(doc, editable = true, native_shader = true):
 	return mesh
 
 
-static func summary(doc):
-	var out = evaluate(doc)
+static func summary(doc, cache = null):
+	var out = evaluate(doc, cache)
 	var result = {
 		"vertices": out.vertices,
 		"polygons": out.polygons,
@@ -1215,4 +1247,74 @@ static func summary(doc):
 		)
 	result["min"] = xyz(whole.position)
 	result["max"] = xyz(whole.end)
+	return result
+
+# Only for validated documents. No changes to the revision guard, model or
+# saved mesh. These limits are charged on expanded geometry even in previews.
+static func impact(before, after, info):
+	var palette_before = palette(before)
+	var palette_after = palette(after)
+	var touched = []
+	var limits = {}
+	for id in after.parts:
+		var part = after.parts[id]
+		var dirty = not before.parts.has(id) or before.parts[id] != part
+		var used = {}
+		for key in part.m:
+			if used.has(key):
+				continue
+			used[key] = true
+			if palette_before.get(key) != palette_after[key]:
+				dirty = true
+			var kind = palette_after[key].type
+			if kind == "Brushed":
+				limits[key] = "V2 approximate grain"
+			elif kind in Materials.Maps.TYPES:
+				limits[key] = "mapped material requires raster"
+			elif kind != "PBR":
+				limits[key] = "shader requires raster"
+		if dirty:
+			touched.append(id)
+	for id in before.parts:
+		if not after.parts.has(id):
+			touched.append(id)
+	touched.sort()
+	return {
+		"affected_parts": touched,
+		"expanded_budget": {
+			"vertices": [info.vertices, TOTAL_VERTICES],
+			"polygons": [info.polygons, TOTAL_FACES],
+			"shells": [info.evaluated_shells, MAX_SHELLS]
+		},
+		"rt_material_limits": limits
+	}
+
+
+# Disposable offscreen snapshots only. UV projections and procedural local
+# coordinates can change under modifiers, so keep those on the full bake.
+static func linked_preview(doc, evaluated):
+	if evaluated.has("error") or evaluated.shells.size() <= doc.parts.size():
+		return []
+	var styles = palette(doc)
+	for part in doc.parts.values():
+		if part.get("shading", Finish.SHADING).angle != 0:
+			return []
+		for key in part.m:
+			if styles[key].type != "PBR":
+				return []
+	var ids = doc.parts.keys()
+	ids.sort()
+	var result = []
+	for id in ids:
+		var part = doc.parts[id].duplicate(true)
+		var transforms = Mods.placements(part.get("mods", []))
+		part.erase("mods")
+		var base = empty()
+		base.parts[id] = part
+		base["materials"] = doc.get("materials", {})
+		var mesh = bake(base, false)
+		for tx in transforms:
+			result.append({"mesh": mesh, "transform": tx, "part": id})
+	if result.size() != evaluated.shells.size():
+		return []
 	return result

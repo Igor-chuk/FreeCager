@@ -8,6 +8,7 @@ var node: MeshInstance3D
 var before: ArrayMesh
 var after: ArrayMesh
 var draft = {}
+var draft_cache = null
 var is_creation = false
 var initial_name: String
 
@@ -108,21 +109,24 @@ func prepare(scene, path, create, ops, dry, is_recipe = false, focus = ""):
 			return K.fail(
 				"Geometry or materials were changed outside Forge. Restore them or edit a new copy."
 			)
-	var plan = K.recipe(old, ops) if is_recipe else K.plan(old, ops)
+	var cache = K.transaction_cache()
+	var plan = K.recipe(old, ops, cache) if is_recipe else K.plan(old, ops, cache)
 	if plan.has("error"):
 		return plan
 	if focus:
 		if not plan.doc.parts.has(focus):
 			return K.fail("select_part must exist in the completed model.")
 		plan.part = focus
-	var info = K.summary(plan.doc)
+	var info = K.summary(plan.doc, cache)
 	if not plan.get("bevels", []).is_empty():
 		info["bevels"] = plan.bevels
 	info.merge({"model": path, "part": plan.part, "dry_run": dry, "operations": ops.size()})
 	if dry:
+		info.merge(K.impact(old, plan.doc, info))
 		draft = plan.doc
+		draft_cache = cache
 	else:
-		after = K.bake(plan.doc)
+		after = K.bake(plan.doc, true, true, cache)
 		after.resource_name = path
 		if create:
 			node = MeshInstance3D.new()

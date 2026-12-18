@@ -98,10 +98,10 @@ func _ready():
 	sync()
 
 
-func bind_model(mesh, data, frame):
+func bind_model(mesh, data, frame, cache = null):
 	display.mesh = mesh
 	doc = data
-	evaluated = K.evaluate(data).get("shells", [])
+	evaluated = K.evaluate(data, cache).get("shells", [])
 	if mesh:
 		var b = mesh.get_aabb()
 		look.fit(b)
@@ -219,7 +219,7 @@ func camera_state():
 
 # Freeze an independent copy of the Forge camera/mesh/lights. Do not
 # draw synchronously from the editor tick or change the real viewport.
-func begin_render(resolution, revision, draft = {}, info = {}):
+func begin_render(resolution, revision, draft = {}, info = {}, cache = null):
 	if not pending.is_empty():
 		return {"error": "RENDER_BUSY", "hint": "A Forge snapshot is in progress."}
 	var output = SubViewport.new()
@@ -234,7 +234,7 @@ func begin_render(resolution, revision, draft = {}, info = {}):
 		for node in [display, grid, look.plane] + look.lamps:
 			output.add_child(node.duplicate(0))
 	else:
-		_install_draft(output, lens, report, draft, info)
+		_install_draft(output, lens, report, draft, info, cache)
 	output.add_child(lens)
 	lens.current = true
 	var ticket = Crypto.new().generate_random_bytes(16).hex_encode()
@@ -248,16 +248,40 @@ func begin_render(resolution, revision, draft = {}, info = {}):
 
 # Render a proposed edit without selecting its model, changing the studio
 # camera/lighting, or committing to the mesh and undo history.
-func _install_draft(output, lens, report, draft, info):
+func _install_draft(output, lens, report, draft, info, cache = null):
 	var local = draft
 	if info.preview == "part":
 		local = K.empty()
 		local["materials"] = draft.get("materials", {})
 		local.parts[info.part] = draft.parts[info.part]
-	var prop = MeshInstance3D.new()
-	prop.mesh = K.bake(local, false)
-	output.add_child(prop)
-	var bounds = prop.mesh.get_aabb()
+	var expanded = K.evaluate(local, cache)
+	var linked = []
+	var use_links = "--cage-forge-linked-preview" in OS.get_cmdline_user_args()
+	if Engine.is_editor_hint():
+		var prefs = EditorInterface.get_editor_settings()
+		if prefs.has_setting("forge/preview/linked_drafts"):
+			use_links = use_links or prefs.get_setting("forge/preview/linked_drafts")
+	if use_links:
+		linked = K.linked_preview(local, expanded)
+	var bounds := AABB()
+	if linked.is_empty():
+		var prop = MeshInstance3D.new()
+		prop.mesh = K.bake(local, false, true, cache)
+		output.add_child(prop)
+		bounds = prop.mesh.get_aabb()
+	else:
+		for entry in linked:
+			var prop = MeshInstance3D.new()
+			prop.mesh = entry.mesh
+			prop.transform = entry.transform
+			output.add_child(prop)
+		# Match the full bake framing using the actual expanded vertices.
+		bounds = AABB(expanded.shells[0].shell.v[0], Vector3.ZERO)
+		for entry in expanded.shells:
+			for vertex in entry.shell.v:
+				bounds = bounds.expand(vertex)
+	report["linked_shells"] = linked.size()
+	report["evaluation_hits"] = cache.hits if cache != null else 0
 	var rig = Look.new()
 	rig.create(output)
 	rig.configure(look.settings)
@@ -271,7 +295,7 @@ func _install_draft(output, lens, report, draft, info):
 	var aspect = float(output.size.x) / output.size.y
 	var tangent = tan(deg_to_rad(lens.fov) * 0.5)
 	var scale = 0.01
-	for item in K.evaluate(local).shells:
+	for item in expanded.shells:
 		for v in item.shell.v:
 			var q = (v - focus) * axes
 			var projected = maxf(absf(q.x) / aspect, absf(q.y)) * 1.16

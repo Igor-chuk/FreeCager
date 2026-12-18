@@ -270,8 +270,10 @@ func forge(op, root, a):
 	result["version"] = revision.version
 	if result.has("_draft"):
 		var draft = result._draft
+		var cache = result.get("_evaluation")
 		result.erase("_draft")
-		return ui.stage.begin_render(Vector2i(960, 640), revision, draft, result)
+		result.erase("_evaluation")
+		return ui.stage.begin_render(Vector2i(960, 640), revision, draft, result, cache)
 	return result
 
 

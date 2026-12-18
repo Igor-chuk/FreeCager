@@ -116,6 +116,10 @@ func toggle_focus():
 
 
 func _enter_tree():
+	var prefs = EditorInterface.get_editor_settings()
+	if not prefs.has_setting("forge/preview/linked_drafts"):
+		prefs.set_setting("forge/preview/linked_drafts", false)
+		prefs.set_initial_value("forge/preview/linked_drafts", false, false)
 	panel = VBoxContainer.new()
 	panel.name = "CageForge"
 	panel.size_flags_vertical = Control.SIZE_EXPAND_FILL

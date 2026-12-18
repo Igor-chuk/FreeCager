@@ -101,3 +101,26 @@ The comparator is optional, test-only and outside the product. Blender 4.3.2 and
 | Kernel geometry, winding and invalid batches; GLB round trip; installer guards | Windows, macOS, Vulkan, hardware RT and physical GPU performance |
 | Real editor + stdio, XTest mouse/keys, native undo/redo, failed/stale batches, explicit consent and read-only refusals | Every keyboard layout/display scale and arbitrary imported scene hierarchies |
 | Scene restart and re-edit, Mistral re-export (127 parts, 3,924 control vertices, 2,966 polygons, 7,340 triangles); existing editor MCP integration suite | General mesh repair, all third-party add-ons, an independent timed artist study |
+
+### Transaction evaluation and draft previews
+
+Forge uses one short-lived evaluation for planning, counts and mesh generation in an edit. A full input comparison covers nested geometry, the modifier stack, materials and shading. An edit does not depend on the result of a previous transaction. Run the editor with `-- --cage-forge-no-cache` to disable reuse. The cache stays out of mesh metadata, GLB, undo state and MCP replies.
+
+For a proposed edit, `forge_edit` with `dry_run=true` also returns the sorted affected_parts, expanded_budget as [used, maximum] for each resource, and rt_material_limits for mapped and custom finishes. These describe the draft at authoring time. Runtime acceptance still depends on the active renderer, budgets and flags. Hover the report on the Bridge, Fillet or Rail preview to inspect the same data. The usual revision guard and confirmation still apply before committing.
+
+The **Forge → Preview → Linked Drafts** editor setting opts into linked geometry for compatible offscreen snapshots. For an isolated process, pass `-- --cage-forge-linked-preview`. A stack of Array, Mirror and Polar on flat PBR shells can share one mesh per source part, with individual transforms and correctly reversed mirrored draws. Smooth normals, mapped surfaces and procedural shaders take the full mesh path. A draft still has to pass the complete expanded limits, including disabled modifier handling, before the preview can run. The saved mesh, selection and editing model, GLB export and Take still use the full bake. camera.linked_shells and camera.evaluation_hits are available on draft snapshots. Linked previews may increase draw calls. Leave them disabled until tested on the target device.
+
+Run the additional tests from tools/editor_mcp with the editor path in EDITOR. Use a display for the two MCP suites. Each uses a disposable project and isolated editor preferences. The Python environment needs requirements.txt.
+
+~~~bash
+tmp=$(mktemp -d)
+mkdir "$tmp/addons"
+cp -R addons/cage_forge "$tmp/addons/"
+cp tests/forge_cache.gd "$tmp/"
+printf 'config_version=5\n' > "$tmp/project.godot"
+"$EDITOR" --headless --path "$tmp" --script res://forge_cache.gd
+python tests/forge_editor.py "$EDITOR" --output "$tmp/expanded" --recipe examples/mistral.json
+python tests/forge_editor.py "$EDITOR" --output "$tmp/linked" --recipe examples/mistral.json --linked-drafts
+~~~
+
+Compare 00-modifiers.png and the Mistral captures. The headless benchmark reports microseconds for planning, summary, expansion and preparation of mesh resources for 96 shells. It excludes viewport drawing, creating nodes, editor I/O and MCP transport. The test visits every variant twice before taking ten interleaved samples. It also checks winding, invalidation, the budget guard and the fallback for unsupported materials.

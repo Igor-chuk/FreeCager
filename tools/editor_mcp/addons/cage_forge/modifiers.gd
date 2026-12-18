@@ -101,3 +101,31 @@ static func shells(source, limit):
 						p.v[k] += d
 				list.append(p)
 	return {"shells": list}
+
+# Called only after shells has validated the stack and the *expanded* budget.
+# Composition is in model space. The determinant controls per-draw winding.
+static func placements(stack):
+	var result: Array[Transform3D] = [Transform3D.IDENTITY]
+	for m in stack:
+		if not m.get("enabled", true):
+			continue
+		var count = 2 if m.kind == "Mirror" else int(m.count)
+		var copies = result.size()
+		for i in range(1, count):
+			var tx := Transform3D.IDENTITY
+			if m.kind == "Mirror":
+				var axis = ["x", "y", "z"].find(m.axis)
+				var scale := Vector3.ONE
+				scale[axis] = -1
+				tx.basis = Basis.from_scale(scale)
+				tx.origin[axis] = 2.0 * m.get("pivot", 0)
+			elif m.kind == "Polar":
+				var center = vec(m.origin)
+				var axis = [Vector3.RIGHT, Vector3.UP, Vector3.BACK]["xyz".find(m.axis)]
+				tx.basis = Basis(axis, TAU * i / count)
+				tx.origin = center - tx.basis * center
+			else:
+				tx.origin = vec(m.offset) * i
+			for j in copies:
+				result.append(tx * result[j])
+	return result

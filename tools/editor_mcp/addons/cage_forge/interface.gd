@@ -442,6 +442,7 @@ static func request(ui, op, root, a):
 			if preview != null:
 				result["preview"] = preview
 				result["_draft"] = tx.draft
+				result["_evaluation"] = tx.draft_cache
 			return result
 		result["transaction"] = tx
 		return result

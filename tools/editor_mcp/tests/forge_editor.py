@@ -34,6 +34,7 @@ parser.add_argument(
 )
 parser.add_argument("--fillet-x11", action="store_true", help="Isolated 1280x720 XTest: chain and preview fillets")
 parser.add_argument("--recipe", type=Path)
+parser.add_argument("--linked-drafts", action="store_true", help="Exercise reference-based modifier snapshots")
 parser.add_argument(
     "--studio-regressions", type=Path,
     help="Run an isolated copy of the Studio example with snapshots produced by verify.gd -- --save-examples",
@@ -315,6 +316,25 @@ async def exercise(session, project, phase):
     )
     assert preview["dry_run"] and preview["preview"] == "model" and preview["bevels"][0]["edges"] == 2
     assert (out / "00-draft.png").stat().st_size > 5000
+    assert "_evaluation" not in preview and "_draft" not in preview
+    assert preview["affected_parts"] and preview["expanded_budget"]["shells"][1] == 768
+    assert preview["camera"]["evaluation_hits"] >= 2
+    stack = [
+        {"kind": "Array", "count": 3, "offset": [0.0, 0.6, 0.0]},
+        {"kind": "Mirror", "axis": "x", "pivot": 0.1},
+        {"kind": "Polar", "axis": "y", "origin": [0, 0, 0], "count": 4},
+    ]
+    linked = await invoke(
+        "forge_edit", model="Probe", scene_id=state["scene_id"], version=state["version"], create=True,
+        operations=[
+            {"op": "box", "part": "Fin", "size": [.45,.33,.16], "at": [1.4,0,.4], "finish": "bronze"},
+            {"op": "modifiers", "part": "Fin", "stack": stack},
+        ],
+        preview="model", shot="00-modifiers",
+    )
+    assert linked["affected_parts"] == ["Fin"] and linked["evaluated_shells"] == 24
+    assert linked["camera"]["linked_shells"] == (24 if opts.linked_drafts else 0)
+    assert linked["guard"] == preview["guard"] and linked["rt_material_limits"] == {}
     untouched = await invoke("forge_inspect")
     assert untouched["models"] == [] and untouched["guard"] == state["guard"]
     assert untouched["workspace_visible"] == state["workspace_visible"]
@@ -1138,6 +1158,7 @@ renderer/rendering_method="gl_compatibility"
                         "gl_compatibility",
                         "--single-window",
                         "res://lab.tscn",
+                        *(["--", "--cage-forge-linked-preview"] if opts.linked_drafts else []),
                     ],
                     env=env,
                     stdout=stream,
