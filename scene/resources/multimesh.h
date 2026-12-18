@@ -51,6 +51,9 @@ public:
 private:
 	Ref<Mesh> mesh;
 	RID multimesh;
+	// CPU consumers of placement data can skip unchanged buffers. Does not
+	// imply a renderer readback, Resource::changed or reimport notification.
+	uint64_t instance_data_revision = 0;
 	TransformFormat transform_format = TRANSFORM_2D;
 	AABB custom_aabb;
 	bool use_colors = false;
@@ -76,6 +79,7 @@ protected:
 	void _set_custom_data_array(const Vector<Color> &p_array);
 	Vector<Color> _get_custom_data_array() const;
 #endif
+	uint64_t get_instance_data_revision() const { return instance_data_revision; }
 	void set_buffer(const Vector<float> &p_buffer);
 	Vector<float> get_buffer() const;
 

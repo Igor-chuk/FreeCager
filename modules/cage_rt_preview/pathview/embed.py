@@ -9,8 +9,12 @@ def inner(s):
 def make():
  shader=(p/'shaders.gd').read_text().split('\n',1)[1]
  effect=(p/'effect.gd').read_text().split('\n',1)[1].replace('const S = preload("shaders.gd")','class S extends RefCounted:\n'+inner(shader))
+ acceleration=(p/'acceleration_v2.gd').read_text().split('\n',1)[1]
+ effect=effect.replace('const AccelerationV2 = preload("acceleration_v2.gd")','class AccelerationV2 extends RefCounted:\n'+inner(acceleration))
  ctrl=(p/'controller.gd').read_text().replace('const Effect = preload("effect.gd")','class Effect extends CompositorEffect:\n'+inner(effect))
  coverage=(p/'coverage.gd').read_text().split('\n',1)[1]
+ snapshot=(p/'snapshot_v2.gd').read_text().split('\n',1)[1]
+ ctrl=ctrl.replace('const SnapshotV2 = preload("snapshot_v2.gd")','class SnapshotV2 extends RefCounted:\n'+inner(snapshot))
  return ctrl.replace('const Coverage = preload("coverage.gd")','class Coverage extends RefCounted:\n'+inner(coverage))
 if __name__=='__main__':
  source=make()

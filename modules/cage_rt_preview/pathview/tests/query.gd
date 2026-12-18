@@ -29,6 +29,15 @@ func _initialize() -> void:
 	if tree.size() < 16 or tree.decode_u32(8) != v.size()/9:
 		fail("bad BVH build")
 		return
+	if FileAccess.file_exists(dir+"/placements.bin"):
+		if not real_builder:fail("V2 requires integrated builder");return
+		var placements:=FileAccess.get_file_as_bytes(dir+"/placements.bin").to_float32_array()
+		var top:PackedByteArray=api.call("build_compute_bvh",placements)
+		var offset:=top.size()
+		top.resize(offset+16)
+		top.encode_u32(offset,int(top.size()/16.0))
+		top.append_array(tree)
+		tree=top
 	var rays := FileAccess.get_file_as_bytes(dir + "/rays.bin")
 	var inputs: Array[PackedByteArray] = [tree, FileAccess.get_file_as_bytes(dir + "/frames.bin"), rays]
 	var results := PackedByteArray()

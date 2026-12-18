@@ -86,6 +86,7 @@ void initialize_cage_rt_preview_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(CagePathTracer3D);
 		GDREGISTER_CLASS(CageWaterSurface3D);
 		GLOBAL_DEF("rendering/cage/path_view/enabled", false);
+		GLOBAL_DEF("rendering/cage/path_view/experimental_snapshot_v2", false);
 		GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/cage/studio/mode", PROPERTY_HINT_ENUM, "Project raster,Scene mirrors,Global path tracing"), 0);
 		GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/cage/studio/trace_side", PROPERTY_HINT_RANGE, "0,4096,1"), 0);
 		GLOBAL_DEF("rendering/cage/studio/play_status", true);

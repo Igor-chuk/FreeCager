@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory() as tmp:
     for gd in [*src.glob("*.gd"), *here.glob("*_test.gd")]:
         shutil.copy(gd, project)
     for case in sorted(project.glob("*_test.gd")):
-        result = subprocess.run([sys.argv[1], "--headless", "--path", tmp, "--script", "res://"+case.name,
+        result = subprocess.run([sys.argv[1], *(["--rendering-method","forward_plus","--audio-driver","Dummy"] if case.name=="snapshot_test.gd" else ["--headless"]), "--path", tmp, "--script", "res://"+case.name,
                                  "--quit-after", "5"], timeout=45, capture_output=True, text=True)
         print(result.stdout, result.stderr)
         if result.returncode or "SCRIPT ERROR:" in result.stderr or " PASS" not in result.stdout:

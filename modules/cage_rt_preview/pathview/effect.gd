@@ -1,6 +1,9 @@
 extends CompositorEffect
 # Actual camera color path composition on main rendering device. No GPU readback or CPU frame tracing.
 const S = preload("shaders.gd")
+const AccelerationV2 = preload("acceleration_v2.gd")
+var _acceleration=AccelerationV2.new()
+var _using_v2:=false
 var _lock:=Mutex.new()
 var _state:Dictionary={}
 var _status:Dictionary={"backend":"raster","reason":"not_configured"}
@@ -91,6 +94,7 @@ func _note(v:Dictionary)->void:
 	if not v.get("msaa_correction",false) and _msaa_before.is_valid():_drop_msaa()
 	_lock.lock()
 	if _profiling and v.get("camera_color_composed",false):v["render_us"]=_render_us
+	if _using_v2:v["acceleration_v2"]=_acceleration.totals.duplicate()
 	_status=v
 	_lock.unlock()
 
@@ -115,6 +119,7 @@ func _dispose_gpu()->void:
 	if _rd:
 		_drop_msaa()
 		_free(_scene)
+		_acceleration.clear(self)
 		_release_history()
 		_release_edge()
 		_free(_global)
@@ -214,7 +219,10 @@ func _rt_pipeline()->bool:
 	if _global.has("rt_pipe"):return true
 	if _global.has("rt_shader"):return false
 	var sh:=RDShaderSource.new()
-	sh.source_raygen=S.RAYGEN;sh.source_miss=S.MISS;sh.source_closest_hit=S.HIT;sh.source_any_hit=S.ANY_HIT
+	sh.source_raygen=S.V2_RAYGEN if _using_v2 else S.RAYGEN
+	sh.source_miss=S.V2_MISS if _using_v2 else S.MISS
+	sh.source_closest_hit=S.V2_HIT if _using_v2 else S.HIT
+	sh.source_any_hit=S.V2_ANY_HIT if _using_v2 else S.ANY_HIT
 	var c:=_rd.shader_compile_spirv_from_source(sh)
 	for stage in [RenderingDevice.SHADER_STAGE_RAYGEN,RenderingDevice.SHADER_STAGE_MISS,RenderingDevice.SHADER_STAGE_CLOSEST_HIT,RenderingDevice.SHADER_STAGE_ANY_HIT]:
 		if not c.get_stage_compile_error(stage).is_empty():
@@ -248,6 +256,10 @@ func _geometry(data:Dictionary,native:bool)->bool:
 		return _scene.has("tlas" if native else "bvh") and _scene.has_all(["colors","normals","texels"])
 	_generation=int(data.gen)
 	_geometry_native=native
+	if _using_v2:
+		var ready:bool=_acceleration.prepare(self,data,native)
+		if not ready:_generation=-1
+		return ready
 	_free(_scene)
 	var v:PackedFloat32Array=data.vertices
 	var color:PackedFloat32Array=data.colors
@@ -270,6 +282,21 @@ func _geometry(data:Dictionary,native:bool)->bool:
 # Check the active RenderingDevice and pipeline creation; compile platform is
 # irrelevant. Native failures are latched so losing a feature cannot flicker.
 func _select_tracer(state:Dictionary)->int:
+	var version2:bool=not state.get("packet",{}).is_empty()
+	if _using_v2!=version2:
+		_free(_scene)
+		_acceleration.clear(self)
+		for key in ["rt_pipe","rt_shader","bvh_trace_pipe","bvh_trace"]:
+			if _global.has(key):
+				_rd.free_rid(_global[key])
+				_global.erase(key)
+		_using_v2=version2
+		_generation=-1
+		_last_key=[]
+		_native_pipeline_failed=false
+		_compute_pipeline_failed=false
+		_native_failed_gen=-1
+		_native_failed_reason=""
 	var native:bool=state.get("prefer_vulkan_rt",true) and RenderingServer.get_current_rendering_driver_name()=="vulkan" and _rd.has_feature(RenderingDevice.SUPPORTS_RAYTRACING_PIPELINE) and _rd.has_feature(RenderingDevice.SUPPORTS_BUFFER_DEVICE_ADDRESS)
 	if native and not _native_pipeline_failed and _native_failed_gen!=int(state.gen):
 		if not _rt_pipeline():
@@ -282,7 +309,7 @@ func _select_tracer(state:Dictionary)->int:
 			_native_failed_gen=int(state.gen)
 			_native_failed_reason="native_acceleration_structure_unavailable"
 	if _compute_pipeline_failed:return 0
-	if not _global.has("bvh_trace_pipe") and not _compute(S.COMPUTE_TRACE,"bvh_trace").is_valid():
+	if not _global.has("bvh_trace_pipe") and not _compute(S.V2_COMPUTE_TRACE if _using_v2 else S.COMPUTE_TRACE,"bvh_trace").is_valid():
 		_compute_pipeline_failed=true
 		return 0
 	return 1 if _geometry(state,false) else 0
@@ -605,4 +632,4 @@ func _render_callback(_kind:int,data:RenderData)->void:
 		"max_bounces":3,"trace_size":small,"compose_size":size,"output_size":b.get_target_size(),
 		"msaa_correction":not msaa.is_empty(),"msaa_correction_bytes":size.x*size.y*8 if not msaa.is_empty() else 0,
 		"msaa_buffer_samples":1<<int(b.get_msaa_3d()),
-		"triangles":int(state.vertices.size()/9.0),"camera_color_composed":true,"raster_normal_guide":has_normal})
+		"triangles":state.packet.stats.expanded_triangles if _using_v2 else int(state.vertices.size()/9.0),"camera_color_composed":true,"raster_normal_guide":has_normal})

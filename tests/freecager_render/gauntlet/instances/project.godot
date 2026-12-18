@@ -1,0 +1,14 @@
+config_version=5
+[application]
+config/name="FreeCager V2 reflection conformance"
+run/main_scene="res://main.tscn"
+[display]
+window/size/viewport_width=384
+window/size/viewport_height=216
+window/vsync/vsync_mode=0
+[rendering]
+renderer/rendering_method="forward_plus"
+cage/studio/play_status=false
+cage/optimization/profile=-1
+cage/studio/trace_edge_aa=false
+cage/studio/trace_side=256

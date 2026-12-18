@@ -37,6 +37,12 @@
 				Returns the custom data that has been set for a specific instance.
 			</description>
 		</method>
+		<method name="get_instance_data_revision" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns a revision for bulk buffer writes, reallocation, and individual transform, color or custom data writes through this resource. Compare values on the same resource only. Direct RenderingServer or GPU writes bypass this counter. Check [member visible_instance_count] and [member mesh] independently.
+			</description>
+		</method>
 		<method name="get_instance_transform" qualifiers="const">
 			<return type="Transform3D" />
 			<param index="0" name="instance" type="int" />

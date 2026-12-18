@@ -31,3 +31,27 @@ For software lab testing append `--software`. This authorizes the existing softw
 run.json contains input hashes including the binary and fixture sources. manifest.json records device, projection, exposure, geometry and initial placements. JSONL joins delayed RD timestamps to a source marker issued before drawing. The Frame End stamp excludes presentation. Earlier binaries without it have null full-frame time. Viewport stamps identify actual planar draws. Disabled viewports can retain stale counters. Draw arrays are calls, primitives, objects as reported by the renderer. Shadow intervals retain the parallel GI label. CPU traversal and signature exclude the snapshot. Render prepare includes the CPU BVH subinterval. Do not add overlapping measurements. RSS is sampled every 100 ms. Reported video allocation is the rendering server counter, not a physical VRAM measurement.
 
 In CageGraphicsSettings.get_status().runtime.coverage, scan is recomputed per traversal, snapshot describes the last materialized generation. Prefix excludes the hidden tail. Rejections are first-reason counts at each level, secondary reasons are non-additive. The surface/triangle denominator starts after early node selection. Visibility does not imply on-screen visibility. The default path does not request these counters or inject CAGE timestamp commands.
+
+## Experimental instance snapshots
+
+Enable Project Settings → Rendering → Cage → Path View → Experimental Snapshot V2 before starting a project, or append `-- --cage-snapshot-v2` to an engine invocation. The option only selects the geometry representation when the existing tracing policy permits it. Restart without the flag and with the setting disabled for V1. No scene migration or saved resource changes are needed. Direct RenderingServer/GPU-written transforms are outside the MultiMesh resource revision contract. Use resource setters or refresh via MultiMesh.set_buffer.
+
+Use the same binary for the following checks, from the repository root with a real display. The dummy headless renderer returns identity for MultiMesh transforms. test_data.py requests Forward+ for that case.
+
+```bash
+pv=modules/cage_rt_preview/pathview
+python3 "$pv/embed.py"
+git diff --exit-code -- modules/cage_rt_preview/cage_path_view_source.gen.h
+python3 "$pv/tests/compile_stages.py" /tmp/cage-stages
+python3 "$pv/tests/query_v2.py" "$ENGINE"
+python3 tests/freecager_render/gauntlet/test_data.py "$ENGINE"
+g=tests/freecager_render/gauntlet/instances
+mkdir -p proof/{v1,native,compute}
+CAGE_PROOF="$PWD/proof/v1" CAGE_EXPECT_BACKEND=cage_compute_scene_rt "$ENGINE" --path "$g" --audio-driver Dummy -- --cage-force-compute-rt --cage-rt-profile
+CAGE_PROOF="$PWD/proof/native" CAGE_EXPECT_BACKEND=vulkan_scene_rt "$ENGINE" --path "$g" --audio-driver Dummy -- --cage-snapshot-v2 --cage-rt-profile
+CAGE_PROOF="$PWD/proof/compute" CAGE_EXPECT_BACKEND=cage_compute_scene_rt "$ENGINE" --path "$g" --audio-driver Dummy -- --cage-snapshot-v2 --cage-force-compute-rt --cage-rt-profile
+```
+
+For software exercises only, prepend software_ to the expected backend and append --allow-software-lab. Inspect result.json and the engine log together. The test compares colored off-camera instances, a negative nonuniform transform, movement, a tint change, a singular placement, empty and full prefixes, high layers, removal and Off. A transform must increase the top build count once. A color change must leave both build counts unchanged.
+
+A prototype is one local surface at its authored resolution. Each record maps a placement and surface to one prototype, so a multi-surface mesh produces several records. A record stores full light layers, an opaque material binding, inverse basis and world origin, instance tint, orientation and a stable surface tag. Native traversal returns integer instance and primitive IDs. Compute traverses a world tree followed by local trees. Translations are subtracted before inverse scaling to preserve shared corners. Both pathways retain the existing bounded atlas. The limits are 65,536 surface placements, 2,048 candidate nodes and 131,072 unique triangles globally (32,768 locally). Unsupported resources and budgets are reported in snapshot_v2.reasons. Resource observation overflow triggers a conservative full refresh. Skinned, blended and unrecognized shader geometry retains its raster appearance.

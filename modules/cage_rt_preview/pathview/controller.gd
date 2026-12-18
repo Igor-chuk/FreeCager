@@ -1,6 +1,11 @@
 extends Node
 ## Opt-in experimental camera pass. Project default is OFF. Rendering never falls back to CPU path tracing.
 const Effect = preload("effect.gd")
+const SnapshotV2 = preload("snapshot_v2.gd")
+var _v2:bool="--cage-snapshot-v2" in OS.get_cmdline_user_args() or ProjectSettings.get_setting("rendering/cage/path_view/experimental_snapshot_v2",false)
+var _builder=SnapshotV2.new() if _v2 else null
+var _packet:Dictionary={}
+var _unobserved:=false
 const Coverage = preload("coverage.gd")
 var _profiling:bool="--cage-rt-profile" in OS.get_cmdline_user_args()
 var _coverage=Coverage.new() if _profiling else null
@@ -49,6 +54,10 @@ const LOCAL_LIGHT_LIMIT:=8
 
 func get_status()->Dictionary:
 	var result:=_runtime_status()
+	result["snapshot_version"]=2 if _v2 else 1
+	if _v2 and _packet.has("stats"):
+		result["snapshot_v2"]=_packet.stats.duplicate(true)
+		result["observation_fallback"]=_unobserved
 	if _profiling and _reason not in ["disabled","waiting_for_camera"] and _coverage.scan.has("nodes"):
 		result["coverage"]=_coverage.report()
 	return result
@@ -87,6 +96,7 @@ func _is_mirror(n:Node)->bool:
 
 func _invalidated(id:int)->void:
 	_image_cache.erase(id);_change_epoch+=1
+	if _v2:_builder.invalidate(id)
 func _observe(res:Resource)->void:
 	if not res:return
 	var id:=res.get_instance_id()
@@ -94,11 +104,13 @@ func _observe(res:Resource)->void:
 	if _observed.size()>=2048:
 		for key in _observed.keys():
 			if not is_instance_id_valid(key):_observed.erase(key)
-	if _observed.size()>=2048:return
+	if _observed.size()>=2048:
+		if _v2:_unobserved=true
+		return
 	_observed[id]=true;res.changed.connect(_invalidated.bind(id))
 func _track(n:Node)->void:
 	if n is MeshInstance3D:_meshes[n.get_instance_id()]=true
-	elif n is MultiMeshInstance3D and _profiling:_multimeshes[n.get_instance_id()]=true
+	elif n is MultiMeshInstance3D and (_profiling or _v2):_multimeshes[n.get_instance_id()]=true
 	elif n is Light3D:_lights[n.get_instance_id()]=true
 func _untrack(n:Node)->void:
 	var i:=n.get_instance_id()
@@ -109,7 +121,7 @@ func _start_tracking()->void:
 	_tracking=true
 	get_tree().node_added.connect(_track);get_tree().node_removed.connect(_untrack)
 	for n in get_tree().root.find_children("*","MeshInstance3D",true,false):_track(n)
-	if _profiling:
+	if _profiling or _v2:
 		for n in get_tree().root.find_children("*","MultiMeshInstance3D",true,false):_track(n)
 	for n in get_tree().root.find_children("*","Light3D",true,false):_track(n)
 func _objects(index:Dictionary)->Array:
@@ -280,15 +292,27 @@ func _process(_delta:float)->void:
 		_camera.set_meta("_cage_path_controller",get_instance_id())
 	var started:=Time.get_ticks_usec() if _profiling else 0
 	if _profiling:_coverage.begin(_change_epoch)
-	var selected:Array[MeshInstance3D]=[]
+	var selected:Array=[]
 	var sig:Array=[_change_epoch,global_scope,false]
+	if _v2:
+		sig.append_array([camera.get_instance_id(),camera.get_world_3d().get_instance_id(),camera.cull_mask])
+		if _unobserved:
+			_builder.clear_geometry()
+			_image_cache.clear()
+			sig.append(Engine.get_process_frames())
+			_unobserved=false
 	_seen=0;_mirrors=0;_skipped_instances=0;_water_count=0;_material_water_count=0
 	var water:=PackedFloat32Array()
 	var scene_meshes:Array=_objects(_meshes) if global_scope else get_tree().get_nodes_in_group("cage_path_geometry")
-	if global_scope and _profiling:scene_meshes.append_array(_objects(_multimeshes))
+	if global_scope and (_profiling or _v2):scene_meshes.append_array(_objects(_multimeshes))
 	for n in scene_meshes:
-		if _profiling:_coverage.visit(n,camera,get_tree().current_scene if global_scope==3 else null,false)
-		if not n is MeshInstance3D or not n.is_visible_in_tree() or n.get_world_3d()!=camera.get_world_3d() or not (n.layers&camera.cull_mask) or not n.mesh:continue
+		if _profiling:_coverage.visit(n,camera,get_tree().current_scene if global_scope==3 else null,_v2)
+		var multi:=n is MultiMeshInstance3D
+		if not (n is MeshInstance3D or (_v2 and multi)):continue
+		if not n.is_visible_in_tree() or n.get_world_3d()!=camera.get_world_3d() or not (n.layers&camera.cull_mask):continue
+		if multi and (not n.multimesh or n.multimesh.transform_format!=MultiMesh.TRANSFORM_3D or Coverage.count(n)==0):continue
+		var mesh:Mesh=SnapshotV2.mesh_of(n) if multi else n.mesh
+		if not mesh:continue
 		if global_scope==3 and get_tree().current_scene and n!=get_tree().current_scene and not get_tree().current_scene.is_ancestor_of(n):continue
 		_seen+=1
 		if n.is_class("CageWaterSurface3D") and not n.supports_analytic_trace():
@@ -309,16 +333,19 @@ func _process(_delta:float)->void:
 			var sz:Vector2=n.get_active_surface_size();var tint:Color=n.get_water_color().srgb_to_linear()
 			water.append_array(PackedFloat32Array([sz.x*.5,sz.y*.5,n.get_wave_amplitude(),n.get_wave_length(),tint.r,tint.g,tint.b,n.get_wave_time(),n.get_reflection_strength(),0,0,0]))
 			_water_count+=1;continue
-		if selected.size()>=256:
+		if selected.size()>=(2048 if _v2 else 256):
 			if _profiling:_coverage.reject(n,"node_limit")
 			if global_scope:_skipped_instances+=1;continue
 			_effect.commit({"on":false});_reason="geometry_limit";return
 		var sign_start:=Time.get_ticks_usec() if _profiling else 0
 		selected.append(n)
-		_observe(n.mesh)
-		sig.append_array([n.get_instance_id(),n.global_transform,n.mesh.get_rid(),n.skin!=null,n.material_overlay!=null,n.transparency,n.layers,n.cast_shadow,_is_mirror(n)])
-		for j in n.mesh.get_surface_count():
-			var m:Material=n.get_active_material(j)
+		_observe(mesh)
+		if multi:
+			var mm:MultiMesh=n.multimesh
+			sig.append_array([mm.get_instance_id(),mm.instance_count,mm.visible_instance_count,mm.get_instance_data_revision()])
+		sig.append_array([n.get_instance_id(),n.global_transform,mesh.get_rid(),not multi and n.skin!=null,n.material_overlay!=null,n.transparency,n.layers,n.cast_shadow,_is_mirror(n)])
+		for j in mesh.get_surface_count():
+			var m:Material=SnapshotV2.material_of(n,j) if multi else n.get_active_material(j)
 			_observe(m)
 			if m is BaseMaterial3D:_observe(m.albedo_texture)
 			sig.append(m.get_instance_id() if m else 0)
@@ -333,12 +360,19 @@ func _process(_delta:float)->void:
 	if _profiling:_coverage.cpu.signature+=Time.get_ticks_usec()-stamp
 	if rebuild:
 		if _profiling:stamp=Time.get_ticks_usec()
-		_sig=sig;_snapshot(selected);_generation+=1
+		_sig=sig
+		if _v2:
+			_packet=_builder.capture(self,selected,camera)
+			_vertices=PackedFloat32Array()
+		else:_snapshot(selected)
+		_generation+=1
 		if _profiling:_coverage.cpu.snapshot=Time.get_ticks_usec()-stamp
-	if _vertices.is_empty() and _water_count>0:
+	var has_packet:bool=_v2 and not _packet.transforms.is_empty()
+	if _v2:_skipped_instances+=_packet.stats.skipped
+	if not has_packet and _vertices.is_empty() and _water_count>0:
 		# A water-only scene still needs a nonempty native Vulkan TLAS for reflected rays.
 		_vertices=PackedFloat32Array([1e7,1e7,1e7,1e7+2,1e7,1e7,1e7,1e7+2,1e7]);_colors=PackedFloat32Array([0,0,0,0]);_normals.resize(32);_normals[30]=1.;_normals[3]=1.;_generation+=1
-	if _vertices.is_empty():
+	if not has_packet and _vertices.is_empty():
 		_reason="geometry_limit" if _overflow else ("no_geometry_selected" if selected.is_empty() else "no_supported_triangles")
 		_effect.commit({"on":false});return
 	var sky:=Color(.42,.62,.92);var ground:=Color(.13,.13,.15);var ambient:=Color(0,0,0)
@@ -396,7 +430,7 @@ func _process(_delta:float)->void:
 	candidates.sort_custom(func(a:Dictionary,b:Dictionary)->bool: return a.rank>b.rank if a.rank!=b.rank else a.id<b.id)
 	for i in mini(LOCAL_LIGHT_LIMIT,candidates.size()):locals.append_array(candidates[i].data)
 	if _profiling:stamp=Time.get_ticks_usec()
-	_effect.commit({"on":true,"prefer_vulkan_rt":prefer_vulkan_rt,"mirrors_only":global_scope==2,"scene_rt":global_scope==3,"mirror_on":surface_reflections and not auto_use_probes,"gen":_generation,"vertices":_vertices,"colors":_colors,"normals":_normals,"texels":_texels,"local_lights":locals,"water":water,"sun":sun,"sun_color":sc,"sun_energy":power,"sun_params":sun_params,"raster_shadow_end":raster_shadow_end,"raster_primary":global_scope==1 or global_scope==3,"emission_exposure":exposure,"sky":sky,"ground":ground,"ambient":ambient,"max_side":max_side,"quality":quality,"far_z":camera.far,"software":soft,"special_geometry":_special_geometry,
+	_effect.commit({"on":true,"packet":_packet if has_packet else {},"prefer_vulkan_rt":prefer_vulkan_rt,"mirrors_only":global_scope==2,"scene_rt":global_scope==3,"mirror_on":surface_reflections and not auto_use_probes,"gen":_generation,"vertices":_vertices,"colors":_colors,"normals":_normals,"texels":_texels,"local_lights":locals,"water":water,"sun":sun,"sun_color":sc,"sun_energy":power,"sun_params":sun_params,"raster_shadow_end":raster_shadow_end,"raster_primary":global_scope==1 or global_scope==3,"emission_exposure":exposure,"sky":sky,"ground":ground,"ambient":ambient,"max_side":max_side,"quality":quality,"far_z":camera.far,"software":soft,"special_geometry":_special_geometry,
 		"edge_aa":ProjectSettings.get_setting("rendering/cage/studio/trace_edge_aa",true)})
 	if _profiling:
 		_coverage.cpu.publish=Time.get_ticks_usec()-stamp
@@ -440,13 +474,13 @@ func _skip(reason:String,count:int=1)->void:
 	_skipped+=count
 	if _profiling:_coverage.skip(reason,count)
 
-func _snapshot(selected:Array[MeshInstance3D])->void:
+func _snapshot(selected:Array)->void:
 	if _profiling:_coverage.reset_snapshot()
 	_vertices=PackedFloat32Array();_colors=PackedFloat32Array();_normals=PackedFloat32Array();_skipped=0;_overflow=false;_texels=PackedByteArray();_tex_ids.clear();_special_geometry=0
 	_lighting_bounds.clear();_lighting_layers.clear();_light_distances.clear()
 	var surface_tag:=0
 	var physical:bool=ProjectSettings.get_setting("rendering/lights_and_shadows/use_physical_light_units",false)
-	for n in selected:
+	for n:MeshInstance3D in selected:
 		var mesh:=n.mesh
 		var before_vertex_count:=_vertices.size()
 		if n.skin or n.material_overlay or n.transparency!=0 or (mesh is ArrayMesh and mesh.get_blend_shape_count()>0):

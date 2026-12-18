@@ -82,6 +82,9 @@ bool best_anchor(vec2 pos,float z,vec3 n,out ivec2 ref_xy,out PixelSample ref){
 # Native and portable GPU tracing share the complete integrator. Only intersection
 # and launch coordinates differ; material, direct lighting, mirror rays, water,
 # indirect sampling, temporal reconstruction and subpixel AA use identical source.
+const V2_PAYLOAD := """
+struct Payload { uvec2 ids; vec3 hit; uint mask; uint shadow; };
+"""
 const TRACE_BODY := SURFACE_HISTORY+"""
 #ifdef CAGE_NATIVE
 layout(set=0,binding=0) uniform accelerationStructureEXT scene;
@@ -102,13 +105,33 @@ layout(set=0,binding=6,std430) readonly buffer Previous { PixelSample samples[];
 layout(set=0,binding=7,std140) uniform Dispatch{ivec2 src;ivec2 dst;ivec4 flags;} sz;
 layout(set=0,binding=8,std430) readonly buffer CoverageMask {uvec2 data[];} coverage_mask;
 layout(set=0,binding=9,std430) writeonly buffer EdgeCoverage {uvec4 data[];} edge;
+#ifdef CAGE_V2
+uint record_base, cached_record;
+#endif
 #ifdef CAGE_NATIVE
+#ifdef CAGE_V2
+"""+V2_PAYLOAD+"""
+layout(location=0) rayPayloadEXT Payload payload;
+vec4 info;
+void scene_query(vec3 o,vec3 d,float tmin,float tmax,bool is_shadow,bool filtered,uint mask) {
+ uint flags=(is_shadow?gl_RayFlagsTerminateOnFirstHitEXT:0u)|(filtered?gl_RayFlagsNoOpaqueEXT:gl_RayFlagsOpaqueEXT);
+ payload.mask=mask;payload.shadow=uint(is_shadow);payload.ids=uvec2(0xffffffffu);
+ traceRayEXT(scene,flags,255,0,0,0,o,tmin,d,tmax,0);
+ info=vec4(-1.);
+ if(payload.ids.x!=0xffffffffu) {
+  record_base=payload.ids.x*10u;
+  // Only the bounded prototype stream index (at most 131071) enters a float.
+  info=vec4(face.albedo[record_base+1u].z+float(payload.ids.y),payload.hit);
+ }
+}
+#else
 layout(location=0) rayPayloadEXT vec4 info;
 void scene_query(vec3 o,vec3 d,float tmin,float tmax,bool is_shadow,bool filtered,uint mask) {
  uint flags=(is_shadow?gl_RayFlagsTerminateOnFirstHitEXT:0u)|(filtered?gl_RayFlagsNoOpaqueEXT:gl_RayFlagsOpaqueEXT);
  info=is_shadow?vec4(-2.,-1.,float(mask),-1.):vec4(-1.);
  traceRayEXT(scene,flags,255,0,0,0,o,tmin,d,tmax,0);
 }
+#endif
 #else
 vec4 info;
 // Stackless, preorder BVH as in the standalone Arc compute prototype.
@@ -150,6 +173,51 @@ bool cage_triangle(vec3 a,vec3 b,vec3 c,vec3 d,float tmin,float tmax,out vec3 hi
  if(!(t>=tmin && t<=tmax))return false;
  hit=vec3(t,bary.y,bary.z);return true;
 }
+#ifdef CAGE_V2
+// A V1 tree of world bounds indexes placement records. Immediately after its
+// leaves, a uvec4 per prototype locates a separate stackless local V1 tree.
+void scene_query(vec3 o,vec3 d,float tmin,float tmax,bool is_shadow,bool filtered,uint mask) {
+ info=vec4(-1.);
+ uvec4 top=tree.data[0];uint i=0u;
+ uint best_slot=0xffffffffu,best_id=0xffffffffu;
+ while(i<top.x) {
+  uvec4 lo=tree.data[1u+2u*i],hi=tree.data[2u+2u*i];
+  if(!cage_box(uintBitsToFloat(lo.xyz),uintBitsToFloat(hi.xyz),o,d,tmin,tmax)){i=lo.w;continue;}
+  uint count=hi.w>>29u,first=hi.w&0x1fffffffu;
+  for(uint j=0u;j<count;j++){
+   uint slot=tree.data[top.y+3u*(first+j)].w, rec=10u*slot;
+   vec4 meta=face.albedo[rec+1u];
+   if(filtered && (is_shadow ? (meta.y==0. || (uint(meta.x)&mask)==0u) : meta.y==3.))continue;
+   vec4 x=face.albedo[rec+5u],y=face.albedo[rec+6u],z=face.albedo[rec+7u];
+   vec3 delta=o-vec3(x.w,y.w,z.w);
+   vec3 origin=vec3(dot(x.xyz,delta),dot(y.xyz,delta),dot(z.xyz,delta));
+   // Keep the length. Normalization would change the distance interval for scaled copies.
+   vec3 dir=vec3(dot(x.xyz,d),dot(y.xyz,d),dot(z.xyz,d));
+   uint proto=uint(face.albedo[rec+9u].x);
+   uint root=tree.data[top.y+3u*top.z+proto].x;
+   uvec4 h=tree.data[root];
+   uint k=0u;
+   while(k<h.x){
+    uvec4 a=tree.data[root+1u+2u*k],b=tree.data[root+2u+2u*k];
+    if(!cage_box(uintBitsToFloat(a.xyz),uintBitsToFloat(b.xyz),origin,dir,tmin,tmax)){k=a.w;continue;}
+    uint n=b.w>>29u,start=b.w&0x1fffffffu;
+    for(uint l=0u;l<n;l++){
+     uint q=root+h.y+3u*(start+l);
+     uvec4 v=tree.data[q];vec3 hit;
+     if(!cage_triangle(uintBitsToFloat(v.xyz)-origin,uintBitsToFloat(tree.data[q+1u].xyz)-origin,
+         uintBitsToFloat(tree.data[q+2u].xyz)-origin,dir,tmin,tmax,hit))continue;
+     if(hit.x==tmax && (slot>best_slot || (slot==best_slot && v.w>=best_id)))continue;
+     record_base=rec;info=vec4(meta.z+float(v.w),hit);
+     if(is_shadow)return;
+     tmax=hit.x;best_slot=slot;best_id=v.w;
+    }
+    k++;
+   }
+  }
+  i++;
+ }
+}
+#else
 void scene_query(vec3 o,vec3 d,float tmin,float tmax,bool is_shadow,bool filtered,uint mask) {
  info=vec4(-1.);
  uvec4 header=tree.data[0];uint i=0u,best_id=0xffffffffu;
@@ -177,6 +245,7 @@ void scene_query(vec3 o,vec3 d,float tmin,float tmax,bool is_shadow,bool filtere
  }
 }
 #endif
+#endif
 vec3 swatch(int layer,ivec2 p,bool repeat_uv){p=repeat_uv?ivec2((p.x%128+128)%128,(p.y%128+128)%128):clamp(p,ivec2(0),ivec2(127));vec3 c=unpackUnorm4x8(tex.rgba[layer*16384+p.y*128+p.x]).rgb;return mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),greaterThan(c,vec3(.04045)));}
 // Mesh colors are stored in the same RGB8 space as the original vertex
 // stream. Decode sRGB per vertex before interpolation, as BaseMaterial3D does.
@@ -186,6 +255,25 @@ vec3 corner_rgb(float code,bool srgb) {
  return srgb?mix(c/12.92,pow((c+.055)/1.055,vec3(2.4)),greaterThan(c,vec3(.04045))):c;
 }
 vec3 pigment(int id,vec2 bary) {
+#ifdef CAGE_V2
+ vec3 rgb=face.albedo[record_base].rgb;
+ vec4 a=geom.normal[id*6+4],b=geom.normal[id*6+5];
+ int flags=int(face.albedo[record_base+2u].y);
+ bool srgb=(flags&32)!=0;
+ vec3 tint=face.albedo[record_base+8u].rgb;
+ vec3 c0=corner_rgb(geom.normal[id*6+1].w,false)*tint;
+ vec3 c1=corner_rgb(geom.normal[id*6+2].w,false)*tint;
+ vec3 c2=corner_rgb(geom.normal[id*6+3].w,false)*tint;
+ if((flags&16)==0)c0=c1=c2=tint;
+ if(srgb){
+  c0=mix(c0/12.92,pow((c0+.055)/1.055,vec3(2.4)),greaterThan(c0,vec3(.04045)));
+  c1=mix(c1/12.92,pow((c1+.055)/1.055,vec3(2.4)),greaterThan(c1,vec3(.04045)));
+  c2=mix(c2/12.92,pow((c2+.055)/1.055,vec3(2.4)),greaterThan(c2,vec3(.04045)));
+ }
+ rgb*=c0*(1.-bary.x-bary.y)+c1*bary.x+c2*bary.y;
+ b.z=face.albedo[record_base+3u].w;
+ b.w=face.albedo[record_base+8u].w;
+#else
  vec3 rgb=face.albedo[id].rgb;
  vec4 a=geom.normal[id*8+4],b=geom.normal[id*8+5];
  int flags=int(geom.normal[id*8+3].w);
@@ -195,9 +283,14 @@ vec3 pigment(int id,vec2 bary) {
       +corner_rgb(geom.normal[id*8+6].w,srgb)*bary.x
       +corner_rgb(geom.normal[id*8+7].w,srgb)*bary.y;
  }
+#endif
  int layer=int(b.z);
  if(layer<0)return rgb;
  vec2 uv=a.xy*(1.-bary.x-bary.y)+a.zw*bary.x+b.xy*bary.y;
+#ifdef CAGE_V2
+ vec4 uv_transform=face.albedo[record_base+4u];
+ uv=uv*uv_transform.xy+uv_transform.zw;
+#endif
  bool rep=b.w>.5;
  vec2 pos=(rep?fract(uv):clamp(uv,vec2(0),vec2(1)))*128.-.5;
  ivec2 p=ivec2(floor(pos));
@@ -269,7 +362,11 @@ vec2 depth_gradient(vec3 n,vec3 point,vec2 dims) {
  vec4 plane=transpose(cam.inv)*vec4(n,-dot(n,point));
  return abs(plane.z)>1e-8 ? clamp(-2.*plane.xy/(plane.z*dims),vec2(-1.),vec2(1.)):vec2(0);
 }
+#ifdef CAGE_V2
+uint surface_key(int primitive) { return uint(face.albedo[record_base+1u].w); }
+#else
 uint surface_key(int primitive) { return uint(geom.normal[primitive*8+7].z); }
+#endif
 void accumulate_flux(vec3 flux,bool deterministic,inout vec3 direct,inout vec3 indirect) {
  if(deterministic)direct+=flux;else indirect+=flux;
 }
@@ -367,10 +464,18 @@ Traced trace_sample(vec2 uv,vec2 dims,uint seed,uint j,uint spp,bool direct_only
  bool first_reflect=false,deterministic=true,delta_primary=false,rough_target=false;
  vec3 direct=vec3(0),indirect=vec3(0),wt=vec3(1);
  for(int b=0;b<3;b++){
-  if(b==0 && j>0u)info=cached_primary_hit;
+  if(b==0 && j>0u){
+   info=cached_primary_hit;
+#ifdef CAGE_V2
+   record_base=cached_record;
+#endif
+  }
   else {
    scene_query(o,d,eps,far_t,false,(int(cam.ambient.w)&2)!=0,0u);
    if(b==0)cached_primary_hit=info;
+#ifdef CAGE_V2
+   if(b==0)cached_record=record_base;
+#endif
   }
   int id=int(info.x);
   if(b==0 && cam.ground.w>.5){
@@ -397,11 +502,22 @@ Traced trace_sample(vec2 uv,vec2 dims,uint seed,uint j,uint spp,bool direct_only
    // must preserve that existing lighting, not add the sky a second time.
    break;
   }
+#ifdef CAGE_V2
+  bool mirror=face.albedo[record_base].a>.5;
+#else
   bool mirror=face.albedo[id].a>.5;
+#endif
   if(b==0 && ((cam.limits.z==1. && !mirror)||(cam.ground.w<.5 && mirror)))break;
   vec3 hit=o+d*info.y;
+#ifdef CAGE_V2
+  mat3 normal_matrix=mat3(face.albedo[record_base+5u].xyz,face.albedo[record_base+6u].xyz,face.albedo[record_base+7u].xyz);
+  vec3 gn=normalize(normal_matrix*geom.normal[id*6].xyz)*face.albedo[record_base+9u].y;
+  vec3 n=normalize(normal_matrix*geom.normal[id*6+1].xyz)*(1.-info.z-info.w)
+         +normalize(normal_matrix*geom.normal[id*6+2].xyz)*info.z+normalize(normal_matrix*geom.normal[id*6+3].xyz)*info.w;
+#else
   vec3 gn=geom.normal[id*8].xyz;
   vec3 n=geom.normal[id*8+1].xyz*(1.-info.z-info.w)+geom.normal[id*8+2].xyz*info.z+geom.normal[id*8+3].xyz*info.w;
+#endif
   n=dot(n,n)>1e-10?normalize(n):gn;
   if(dot(gn,d)>0.)gn=-gn;if(dot(n,gn)<0.)n=-n;
   if(b==0){
@@ -411,10 +527,22 @@ Traced trace_sample(vec2 uv,vec2 dims,uint seed,uint j,uint spp,bool direct_only
    target.w=uint(delta_primary);
   }
   o=hit+gn*eps;far_t=cam.limits.y;
-  if(b!=0 || !delta_primary)accumulate_flux(wt*geom.normal[id*8+6].rgb*cam.sunColor.w,deterministic,direct,indirect);
+#ifdef CAGE_V2
+  vec3 emission=face.albedo[record_base+3u].rgb;
+  vec2 material=clamp(face.albedo[record_base+2u].zw,vec2(0),vec2(1));
+  uint receiver=uint(face.albedo[record_base+1u].x);
+  float specular=face.albedo[record_base+2u].x;
+  int styles=int(face.albedo[record_base+2u].y);
+#else
+  vec3 emission=geom.normal[id*8+6].rgb;
+  vec2 material=clamp(geom.normal[id*8+7].rg,vec2(0),vec2(1));
+  uint receiver=uint(geom.normal[id*8].w);
+  float specular=geom.normal[id*8+2].w;
+  int styles=int(geom.normal[id*8+3].w);
+#endif
+  if(b!=0 || !delta_primary)accumulate_flux(wt*emission*cam.sunColor.w,deterministic,direct,indirect);
   if(mirror){if(b==0)first_reflect=true;if(cam.limits.z==2. && b>0){direct+=wt*cam.sky.rgb;break;}d=reflect(d,n);continue;}
   vec3 base=pigment(id,info.zw);
-  vec2 material=clamp(geom.normal[id*8+7].rg,vec2(0),vec2(1));
   float diffuse=1.-material.y;
   if(b==0 && delta_primary && cam.limits.z<.5 && (material.y<.001 || material.x>=.18)){
    // Both secondary lobes of this integrator are tinted by the primary base.
@@ -427,9 +555,6 @@ Traced trace_sample(vec2 uv,vec2 dims,uint seed,uint j,uint spp,bool direct_only
   // Direct light is deterministic. Use the authored light's shape, spectrum,
   // shadow opacity and layer masks; do not make an unshadowed fill cast shadows.
   vec3 lit=vec3(0);
-  uint receiver=uint(geom.normal[id*8].w);
-  float specular=geom.normal[id*8+2].w;
-  int styles=int(geom.normal[id*8+3].w);
   bool primary_raster=b==0 && delta_primary;
   if((b==0 && !primary_raster) || (b==1 && first_reflect))lit+=base*diffuse*cam.ambient.rgb;
   if(dot(n,cam.sun.xyz)>.00001 && cam.sun.w!=0. && (receiver&uint(cam.sun_policy.y))!=0u){
@@ -626,6 +751,27 @@ void main(){
  if(info.x==-2.){
   if(mode==0 || (uint(info.z)&uint(geom.normal[i].w))==0u)ignoreIntersectionEXT;
  }else if(mode==3)ignoreIntersectionEXT;
+}
+"""
+const V2_RAYGEN := HDR+"#define CAGE_NATIVE 1\n#define CAGE_V2 1\n"+TRACE_BODY
+const V2_COMPUTE_TRACE := "#version 450\n#define CAGE_V2 1\n"+TRACE_BODY
+const V2_MISS := HDR+V2_PAYLOAD+"layout(location=0) rayPayloadInEXT Payload p;void main(){p.ids=uvec2(0xffffffffu);}"
+const V2_HIT := HDR+V2_PAYLOAD+"""
+layout(location=0) rayPayloadInEXT Payload p;
+hitAttributeEXT vec2 bary;
+void main(){
+ p.ids=uvec2(gl_InstanceCustomIndexEXT,gl_PrimitiveID);
+ p.hit=vec3(gl_HitTEXT,bary);
+}
+"""
+const V2_ANY_HIT := HDR+V2_PAYLOAD+"""
+layout(set=0,binding=1,std430) readonly buffer Faces { vec4 albedo[]; } face;
+layout(location=0) rayPayloadInEXT Payload p;
+void main(){
+ vec4 meta=face.albedo[gl_InstanceCustomIndexEXT*10+1];
+ if(p.shadow!=0u){
+  if(meta.y==0. || (uint(meta.x)&p.mask)==0u)ignoreIntersectionEXT;
+ }else if(meta.y==3.)ignoreIntersectionEXT;
 }
 """
 const MASK := "#version 450\n"+SURFACE_HISTORY+"""
