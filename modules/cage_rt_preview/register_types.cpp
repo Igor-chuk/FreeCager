@@ -11,6 +11,7 @@
 #include "core/input/input.h"
 #include "cage_reflection_plane_3d.h"
 #include "cage_path_tracer_3d.h"
+#include "cage_final_renderer.h"
 #include "core/config/project_settings.h"
 #include "core/config/engine.h"
 #include "scene/main/scene_tree.h"
@@ -84,6 +85,7 @@ void initialize_cage_rt_preview_module(ModuleInitializationLevel p_level) {
 		GDREGISTER_CLASS(CageTraceService);
 		GDREGISTER_CLASS(CageReflectionPlane3D);
 		GDREGISTER_CLASS(CagePathTracer3D);
+		GDREGISTER_CLASS(CageFinalRenderer);
 		GDREGISTER_CLASS(CageWaterSurface3D);
 		GLOBAL_DEF("rendering/cage/path_view/enabled", false);
 		GLOBAL_DEF("rendering/cage/path_view/experimental_snapshot_v2", false);

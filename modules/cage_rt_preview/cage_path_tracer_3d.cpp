@@ -79,3 +79,19 @@ void CagePathTracer3D::_notification(int p_what) {
 		add_child(driver, false, Node::INTERNAL_MODE_BACK);
 	}
 }
+
+Dictionary cage_final_capture(Node *root, Camera3D *camera, const Dictionary &options) {
+	Ref<Script> script = Object::cast_to<Script>(ClassDB::instantiate("GDScript"));
+	if (script.is_null()) {
+		return {};
+	}
+	script->set_source_code(String::utf8(CAGE_PATH_VIEW_SOURCE));
+	if (script->reload() != OK || !script->can_instantiate()) {
+		return {};
+	}
+	Node *capture = memnew(Node);
+	capture->set_script(script);
+	Dictionary packet = capture->call("capture_final", root, camera, options);
+	memdelete(capture);
+	return packet;
+}

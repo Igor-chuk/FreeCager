@@ -664,3 +664,84 @@ func _snapshot(selected:Array)->void:
 			_lighting_all_bounds=bounds if _lighting_bounds.is_empty() else _lighting_all_bounds.merge(bounds)
 			_lighting_bounds.append(bounds)
 			_lighting_layers.append(int(n.layers)&0xfffff)
+
+# Called on a detached, short-lived controller. The offline job keeps only values.
+func capture_final(root:Node,camera:Camera3D,options:Dictionary)->Dictionary:
+	_v2=true
+	_extended=true
+	_profiling=false
+	_coverage=null
+	_builder=SnapshotV2.new()
+	_builder.extended=true
+	global_scope=3
+	var selected:Array=[]
+	var lights:=PackedFloat32Array()
+	var nodes:Array=[root]
+	var world:=camera.get_world_3d()
+	var physical:bool=ProjectSettings.get_setting("rendering/lights_and_shadows/use_physical_light_units",false)
+	var ignored_lights:=0
+	while not nodes.is_empty():
+		var node:Node=nodes.pop_back()
+		for child in node.get_children():nodes.push_back(child)
+		if not node is Node3D or not node.is_visible_in_tree() or node.get_world_3d()!=world:continue
+		if node is Light3D:
+			var l:Light3D=node
+			if l.light_negative:
+				ignored_lights+=1
+				continue
+			var pos:=l.global_position
+			var dir:=-l.global_transform.basis.z.normalized()
+			var radius:=-1.
+			var att:=0.
+			var cone:=-2.
+			var exponent:=1.
+			var energy:=l.light_energy
+			if l is DirectionalLight3D:
+				if l.sky_mode==DirectionalLight3D.SKY_MODE_SKY_ONLY:continue
+				if physical:energy*=l.light_intensity_lux/PI
+			elif l is OmniLight3D or l is SpotLight3D:
+				if physical:energy*=l.light_intensity_lumens/(PI*PI*(4. if l is OmniLight3D else 1.))
+				radius=l.omni_range if l is OmniLight3D else l.spot_range
+				att=l.omni_attenuation if l is OmniLight3D else l.spot_attenuation
+				if l is SpotLight3D:
+					cone=cos(deg_to_rad(l.spot_angle))
+					exponent=1./maxf(.0001,l.spot_angle_attenuation)
+			else:
+				ignored_lights+=1
+				continue
+			var c:=l.light_color.srgb_to_linear()*energy
+			if physical:c*=l.get_correlated_color()
+			lights.append_array(PackedFloat32Array([pos.x,pos.y,pos.z,radius,c.r,c.g,c.b,att,dir.x,dir.y,dir.z,cone,exponent,
+				l.shadow_opacity if l.shadow_enabled else 0.,l.light_cull_mask&0xfffff,l.shadow_caster_mask&0xfffff]))
+		elif node is MeshInstance3D or node is MultiMeshInstance3D:
+			if not (node.layers&camera.cull_mask):continue
+			if node is MeshInstance3D:
+				if not node.mesh:continue
+				_builder.pose_signature(self,node,[])
+			elif not node.multimesh or not node.multimesh.mesh or node.multimesh.transform_format!=MultiMesh.TRANSFORM_3D or not Coverage.count(node):continue
+			selected.append(node)
+	var packet:Dictionary=_builder.capture(self,selected,camera)
+	var sky:=Color(.42,.62,.92)
+	var ground:=Color(.13,.13,.15)
+	var env:=camera.environment if camera.environment else world.environment
+	if env and env.background_mode==Environment.BG_COLOR:
+		sky=env.background_color.srgb_to_linear()*env.background_energy_multiplier*(env.background_intensity if physical else 1.)
+		ground=sky
+	packet.stats.ignored_lights=ignored_lights
+	packet.stats.approximate_sky=not env or env.background_mode!=Environment.BG_COLOR
+	packet.stats.lights=lights.size()>>4
+	# Keep the checkpoint key independent of ObjectIDs and frame counters.
+	var points:Array=[]
+	for proto in packet.prototypes:points.append(proto.positions)
+	var d:={"points":points,"rows":packet.rows,"transforms":packet.transforms,"attributes":packet.attributes,"texels":_texels,
+		"lights":lights,"sky":options.get("sky",sky),"ground":options.get("ground",ground),
+		"camera":camera.get_camera_transform(),"fov":camera.fov,"near":camera.near,"far":camera.far,
+		"aspect":camera.keep_aspect,"projection":camera.projection,"size":camera.size}
+	var ctx:=HashingContext.new()
+	ctx.start(HashingContext.HASH_SHA256)
+	for value in d.values():ctx.update(var_to_bytes(value))
+	for field in ["width","height","seed","samples","depth","noise","aperture","focus"]:
+		ctx.update(var_to_bytes(options.get(field)))
+	d["digest"]=ctx.finish()
+	d["stats"]=packet.stats
+	return d
