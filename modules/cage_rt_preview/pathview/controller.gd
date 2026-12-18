@@ -3,6 +3,7 @@ extends Node
 const Effect = preload("effect.gd")
 const SnapshotV2 = preload("snapshot_v2.gd")
 var _v2:bool="--cage-snapshot-v2" in OS.get_cmdline_user_args() or ProjectSettings.get_setting("rendering/cage/path_view/experimental_snapshot_v2",false)
+var _extended:bool=_v2 and "--cage-extended-rt" in OS.get_cmdline_user_args()
 var _builder=SnapshotV2.new() if _v2 else null
 var _packet:Dictionary={}
 var _unobserved:=false
@@ -346,6 +347,7 @@ func _process(_delta:float)->void:
 	var selected:Array=[]
 	var sig:Array=[_change_epoch,global_scope,false]
 	if _v2:
+		_builder.extended=_extended
 		sig.append_array([camera.get_instance_id(),camera.get_world_3d().get_instance_id(),camera.cull_mask])
 		if _unobserved:
 			_builder.clear_geometry()
@@ -384,13 +386,14 @@ func _process(_delta:float)->void:
 			var sz:Vector2=n.get_active_surface_size();var tint:Color=n.get_water_color().srgb_to_linear()
 			water.append_array(PackedFloat32Array([sz.x*.5,sz.y*.5,n.get_wave_amplitude(),n.get_wave_length(),tint.r,tint.g,tint.b,n.get_wave_time(),n.get_reflection_strength(),0,0,0]))
 			_water_count+=1;continue
-		if selected.size()>=(2048 if _v2 else 256):
+		if selected.size()>=(16384 if _extended else (2048 if _v2 else 256)):
 			if _profiling:_coverage.reject(n,"node_limit")
-			if global_scope:_skipped_instances+=1;continue
+			if global_scope:_skipped_instances+=Coverage.count(n);continue
 			_effect.commit({"on":false});_reason="geometry_limit";return
 		var sign_start:=Time.get_ticks_usec() if _profiling else 0
 		selected.append(n)
 		_observe(mesh)
+		if _extended and not multi:_builder.pose_signature(self,n,sig)
 		if multi:
 			var mm:MultiMesh=n.multimesh
 			sig.append_array([mm.get_instance_id(),mm.instance_count,mm.visible_instance_count,mm.get_instance_data_revision()])
@@ -399,7 +402,11 @@ func _process(_delta:float)->void:
 			var m:Material=SnapshotV2.material_of(n,j) if multi else n.get_active_material(j)
 			_observe(m)
 			if m is BaseMaterial3D:_observe(m.albedo_texture)
-			if _v2 and m is ShaderMaterial:_builder.signature(self,m,sig)
+			if _v2 and m is ShaderMaterial:
+				_builder.signature(self,m,sig)
+				m=_builder.effective(m)
+				_observe(m)
+				if m is BaseMaterial3D:_observe(m.albedo_texture)
 			if _v2 and m is BaseMaterial3D:sig.append_array([m.alpha_scissor_threshold,m.texture_filter,m.uv1_triplanar,m.metallic_texture,m.roughness_texture])
 			sig.append(m.get_instance_id() if m else 0)
 			if m is BaseMaterial3D:sig.append_array([m.albedo_color,m.vertex_color_use_as_albedo,m.vertex_color_is_srgb,m.transparency,m.albedo_texture,m.next_pass,m.metallic,m.roughness,m.metallic_specular,m.diffuse_mode,m.specular_mode,m.uv1_scale,m.uv1_offset,m.texture_repeat,m.emission_enabled,m.emission_operator,m.emission,m.emission_energy_multiplier,m.emission_intensity,m.emission_texture,m.normal_enabled])
@@ -529,18 +536,18 @@ func _light_distance_to_geometry(id:int,pos:Vector3,radius:float,layers:int)->fl
 	return best
 
 # Bounded atlas: never read a runtime ViewportTexture or GPU-only procedural texture;
-# standard imported albedo images and ImageTexture are cached, up to 16 x 128x128 per capture.
+# standard imported albedo images and ImageTexture are cached, 16 pages or up to 128 pages (8 MiB) in extended mode.
 func _atlas_index(t:Texture2D)->int:
 	if not t:return -1
 	var id:=t.get_instance_id()
 	if _tex_ids.has(id):return _tex_ids[id]
-	if _tex_ids.size()>=16 or (not t is CompressedTexture2D and not t is ImageTexture):return -2
+	if _tex_ids.size()>=(128 if _extended else 16) or (not t is CompressedTexture2D and not t is ImageTexture):return -2
 	if not _image_cache.has(id):
 		var im:=t.get_image()
 		if not im or im.is_empty():return -2
 		if im.is_compressed() and im.decompress()!=OK:return -2
 		im.clear_mipmaps();im.convert(Image.FORMAT_RGBA8);im.resize(128,128,Image.INTERPOLATE_BILINEAR)
-		if _image_cache.size()>=32:_image_cache.clear()
+		if _image_cache.size()>=(128 if _extended else 32):_image_cache.clear()
 		_image_cache[id]=im.get_data()
 	var index:=_tex_ids.size();_tex_ids[id]=index;_texels.append_array(_image_cache[id]);return index
 

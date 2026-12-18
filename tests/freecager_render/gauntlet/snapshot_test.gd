@@ -55,6 +55,7 @@ func run():
 	assert(f.rows.is_empty() and f.stats.instances==0)
 	check_authored(owner,cam)
 	check_reload(owner,cam,copies)
+	await check_extended(owner,cam)
 	owner.free()
 	print("SNAPSHOT V2 PASS")
 	quit()
@@ -123,3 +124,44 @@ func check_reload(owner,cam,copies):
 	assert(after.rows[4]==1<<18 and after.rows[34]==1.)
 	n.free()
 	print("SCENE SAVE RELOAD PASS")
+
+func check_extended(owner,cam):
+	var builder:=Snapshot.new()
+	builder.extended=true
+	owner._extended=true
+	var rig:=Skeleton3D.new()
+	root.add_child(rig)
+	rig.add_bone("moving")
+	rig.reset_bone_poses()
+	var obj:=MeshInstance3D.new()
+	var a:=[]
+	a.resize(Mesh.ARRAY_MAX)
+	a[Mesh.ARRAY_VERTEX]=PackedVector3Array([Vector3.ZERO,Vector3.UP,Vector3.RIGHT])
+	a[Mesh.ARRAY_BONES]=PackedInt32Array([0,0,0,0,0,0,0,0,0,0,0,0])
+	a[Mesh.ARRAY_WEIGHTS]=PackedFloat32Array([1,0,0,0,1,0,0,0,1,0,0,0])
+	var m:=ArrayMesh.new()
+	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,a)
+	obj.mesh=m
+	obj.skeleton=NodePath("..")
+	obj.skin=rig.create_skin_from_rest_transforms()
+	rig.add_child(obj)
+	var shader:=ShaderMaterial.new()
+	shader.shader=Shader.new()
+	shader.shader.code="shader_type spatial;"
+	shader.set_meta("cage_rt_material",StandardMaterial3D.new())
+	obj.material_override=shader
+	rig.force_update_all_bone_transforms()
+	await process_frame
+	builder.pose_signature(owner,obj,[])
+	var rest:=builder.capture(owner,[obj],cam)
+	assert(rest.stats.deformed==1 and rest.stats.proxy_bindings==1)
+	assert(builder.capture(owner,[obj],cam).keys==rest.keys)
+	rig.set_bone_pose_position(0,Vector3(0,0,2))
+	rig.force_update_all_bone_transforms()
+	await process_frame
+	builder.pose_signature(owner,obj,[])
+	var moved:=builder.capture(owner,[obj],cam)
+	assert(moved.keys!=rest.keys and moved.rows[7]==rest.rows[7])
+	assert(is_equal_approx(moved.prototypes[0].positions[2]-rest.prototypes[0].positions[2],2.0))
+	rig.free()
+	print("POSE AND PROXY PASS")

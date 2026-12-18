@@ -1,7 +1,48 @@
 extends RefCounted
 ## Local-space triangle streams shared by all bindings of one mesh surface.
 ## Published packets contain values only. No scene object is read on the render thread.
-const MAX_BINDINGS:=65536
+const MAX_BINDINGS:=131072
+var extended:=false
+var _poses:Dictionary={}
+var _pose_keys:Dictionary={}
+
+# An author may supply a static PBR representation for a custom shader.
+# This is always counted as an approximation, never an exact shader match.
+func effective(m:Material)->Material:
+	if extended and m is ShaderMaterial and not m.next_pass and m.has_meta("cage_rt_material"):
+		var proxy=m.get_meta("cage_rt_material")
+		if proxy is BaseMaterial3D:return proxy
+	return m
+
+func pose_signature(owner,n:MeshInstance3D,sig:Array)->void:
+	var ref:=n.get_skin_reference()
+	var count:=n.get_blend_shape_count()
+	if not ref and not count:return
+	var key:Array=[n.mesh,ref]
+	if ref:
+		owner._observe(ref.get_skin())
+		var rig:=n.get_node_or_null(n.skeleton) as Skeleton3D
+		if rig:
+			key.append(rig.get_version())
+			for i in rig.get_bone_count():key.append(rig.get_bone_global_pose(i))
+	for i in count:key.append(n.get_blend_shape_value(i))
+	_pose_keys[n.get_instance_id()]=key
+	sig.append(key)
+
+func posed(n:MeshInstance3D)->Mesh:
+	var id:=n.get_instance_id()
+	var key:Array=_pose_keys.get(id,[])
+	if key.is_empty() or not n.mesh is ArrayMesh:return null
+	var skin:=n.get_skin_reference()
+	if skin and n.get_blend_shape_count():return null
+	if _poses.has(id) and _poses[id].key==key:return _poses[id].mesh
+	for s in n.mesh.get_surface_count():
+		if n.mesh.surface_get_primitive_type(s)!=Mesh.PRIMITIVE_TRIANGLES:return null
+		if skin and (n.mesh.surface_get_format(s)&Mesh.ARRAY_FORMAT_BONES)==0:return null
+	var baked:=n.bake_mesh_from_current_skeleton_pose() if skin else n.bake_mesh_from_current_blend_shape_mix()
+	if not baked or baked.get_surface_count()!=n.mesh.get_surface_count():return null
+	_poses[id]={"key":key,"mesh":baked}
+	return baked
 const TAG_LIMIT:=1000000
 var _cache:Dictionary={}
 var _previous:Dictionary={}
@@ -67,7 +108,7 @@ func _page(t:Texture2D)->int:
 	var id:=t.get_instance_id()
 	if _pages.has(id):return _pages[id]
 	var size:=8+4*t.get_width()*t.get_height()
-	if _pages.size()>=16 or _linear.size()+size>MASK_BUDGET:return -2
+	if _pages.size()>=(128 if extended else 16) or _linear.size()+size>MASK_BUDGET:return -2
 	if not _mask_cache.has(id):
 		var im:=t.get_image()
 		if not im or im.is_empty() or (im.is_compressed() and im.decompress()!=OK):return -1
@@ -85,11 +126,16 @@ func _page(t:Texture2D)->int:
 	return _pages[id]
 
 func clear_geometry()->void:
+	_poses.clear()
+	_pose_keys.clear()
 	_revisions.clear()
 	_mask_cache.clear()
 	_cache.clear()
 
 func invalidate(id:int)->void:
+	for k in _poses.keys():
+		var key:Array=_poses[k].key
+		if key[0].get_instance_id()==id or (key[1] and key[1].get_skin().get_instance_id()==id):_poses.erase(k)
 	# A mesh change can also mean a new name, material or vertex color.
 	# Keep the old stream for comparison. Published dictionaries are immutable.
 	if _cache.has(id):
@@ -159,7 +205,7 @@ func _prototype(mesh:Mesh,s:int)->Dictionary:
 	return proto
 
 func _material_error(n:GeometryInstance3D,mesh:Mesh,s:int,m:Material)->String:
-	if n is MeshInstance3D and n.skin:return "skin"
+	if n is MeshInstance3D and mesh==n.mesh and (n.skin or (extended and n.get_skin_reference())):return "skin"
 	if n.material_overlay:return "overlay"
 	if n.transparency!=0:return "transparency"
 	if mesh is ArrayMesh:
@@ -217,6 +263,9 @@ func capture(owner,candidates:Array,camera:Camera3D)->Dictionary:
 	var rejected:Dictionary={}
 	var instances:=0
 	var skipped:=0
+	var deformed:=0
+	var proxies:=0
+	var live_poses:Dictionary={}
 	var changed:Array=[]
 	# Never allow a tag to enter the analytical water range. New generations
 	# invalidate temporal history, including a full reset of this namespace.
@@ -230,13 +279,20 @@ func capture(owner,candidates:Array,camera:Camera3D)->Dictionary:
 		if mm:copies=mm.instance_count if mm.visible_instance_count<0 else mini(mm.instance_count,mm.visible_instance_count)
 		var mesh:=mesh_of(n)
 		var mesh_id:=mesh.get_instance_id()
-		live[mesh_id]=true
+		if extended and n is MeshInstance3D and (n.get_skin_reference() or n.get_blend_shape_count()):
+			live_poses[n.get_instance_id()]=true
+			var baked:=posed(n)
+			if baked:
+				mesh=baked
+				deformed+=1
+		live[mesh.get_instance_id()]=true
 		var accepted:=0
 		var accepted_copies:Dictionary={}
 		var first_error:=""
 		for s in mesh.get_surface_count():
 			if audit:audit.surface(mesh,s,copies)
-			var m:=material_of(n,s)
+			var source:=material_of(n,s)
+			var m:=effective(source)
 			var error:=_material_error(n,mesh,s,m)
 			var proto:Dictionary
 			var idx:=-1
@@ -255,8 +311,8 @@ func capture(owner,candidates:Array,camera:Camera3D)->Dictionary:
 			if error.is_empty():
 				proto=_prototype(mesh,s)
 				if proto.is_empty():error="empty_or_invalid_surface"
-				elif not offsets.has(proto.key) and unique+proto.count>(131072 if owner.global_scope else 32768):error="triangle_limit"
-				elif transforms.size()+copies>MAX_BINDINGS:error="binding_limit"
+				elif not offsets.has(proto.key) and unique+proto.count>(524288 if extended else (131072 if owner.global_scope else 32768)):error="triangle_limit"
+				elif transforms.size()+copies>(MAX_BINDINGS if extended else 65536):error="binding_limit"
 				elif mask:
 					if not proto.textured:error="uv"
 					else:
@@ -266,12 +322,13 @@ func capture(owner,candidates:Array,camera:Camera3D)->Dictionary:
 					if not proto.textured:error="uv"
 					else:
 						idx=owner._atlas_index(m.albedo_texture)
-						if idx< -1:error="atlas_limit" if owner._tex_ids.size()>=16 else "texture"
+						if idx< -1:error="atlas_limit" if owner._tex_ids.size()>=(128 if extended else 16) else "texture"
 			if not error.is_empty():
 				if first_error.is_empty():first_error=error
 				owner._skip(error)
 				rejected[error]=int(rejected.get(error,0))+1
 				continue
+			if source!=m:proxies+=copies
 			var alb:=mat.albedo_color.srgb_to_linear() if mat else Color(.36,.36,.36)
 			var mirror:bool=owner._is_mirror(n) or (not owner.global_scope and mat and mat.metallic>=.9 and mat.roughness<=.15)
 			var emit:=Color.BLACK
@@ -366,6 +423,10 @@ func capture(owner,candidates:Array,camera:Camera3D)->Dictionary:
 			rejected[why+"_instances"]=int(rejected.get(why+"_instances",0))+lost
 			if audit:audit._add(audit.snapshot.instance_rejections,why,lost)
 	if audit:audit.snapshot.accepted_instances=instances
+	for id in _pose_keys.keys():
+		if not live_poses.has(id):
+			_poses.erase(id)
+			_pose_keys.erase(id)
 	for id in _cache.keys():
 		if not live.has(id):_cache.erase(id)
 	for id in _mask_cache.keys():
@@ -399,7 +460,7 @@ func capture(owner,candidates:Array,camera:Camera3D)->Dictionary:
 		_atlas_version+=1
 	var stats:={"version":2,"attributes":_attribute_version,"geometry":_geometry_version,"transform":_transform_version,"bindings":_binding_version,
 		"atlas":_atlas_version,"mask_pages":_pages.size(),"mask_bytes":_linear.size(),"adapters":adapters,
-		"rest_pose_boughs":adapters.has("boughs_v1"),"prototypes":prototypes.size(),"instances":instances,"records":transforms.size(),
+		"deformed":deformed,"proxy_bindings":proxies,"texture_pages":owner._tex_ids.size(),"rest_pose_boughs":adapters.has("boughs_v1"),"prototypes":prototypes.size(),"instances":instances,"records":transforms.size(),
 		"prototype_triangles":unique,"expanded_triangles":expanded,"skipped":skipped,"reasons":rejected}
 	return {"stats":stats,"world":camera.get_world_3d().get_instance_id(),"camera":camera.get_instance_id(),
 		"frame":Engine.get_process_frames(),"changed":changed,"keys":keys,"prototypes":prototypes,"layout":layout,
