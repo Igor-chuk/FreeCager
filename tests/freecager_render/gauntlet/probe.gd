@@ -53,6 +53,8 @@ func _ready():
 					block.add_child(copy)
 	var rd:=RenderingServer.get_rendering_device()
 	var physical:bool=rd!=null and RenderingServer.get_video_adapter_type() in [RenderingDevice.DEVICE_TYPE_DISCRETE_GPU,RenderingDevice.DEVICE_TYPE_INTEGRATED_GPU]
+	if not cfg.get("require_device","").is_empty() and (not physical or not RenderingServer.get_video_adapter_name().to_lower().contains(str(cfg.require_device).to_lower())):
+		printerr("GAUNTLET: wrong adapter ", RenderingServer.get_video_adapter_name());get_tree().quit(5);return
 	if not physical and not cfg.software and not cfg.compat:
 		printerr("GAUNTLET: physical adapter required");get_tree().quit(5);return
 	digest.start(HashingContext.HASH_SHA256)
@@ -229,6 +231,8 @@ func post():
 		if cfg.capture and i>=0:
 			var image:=get_viewport().get_texture().get_image()
 			if image.save_png(out+"/%04d.png"%int(row.pose))!=OK:get_tree().quit(6)
+			if cfg.get("final_samples",0)>0 and row.pose==int(cfg.final_pose):
+				film_frame()
 		last_end=end
 	elif i>=int(cfg.frames)+6:
 		checked=false
@@ -239,3 +243,32 @@ func post():
 		file.store_string(JSON.stringify({"samples":samples,"timings":events}))
 		file.close()
 		get_tree().quit()
+
+func film_frame():
+	var job=ClassDB.instantiate("CageFinalRenderer")
+	if not job:get_tree().quit(7);return
+	var size:=str(cfg.final_size).split("x")
+	var options:={"width":int(size[0]),"height":int(size[1]),"samples":int(cfg.final_samples),"depth":4,"seed":int(cfg.seed),"noise":0.}
+	var start:=Time.get_ticks_msec()
+	if job.begin(self,camera,options)!=OK:get_tree().quit(7);return
+	var ready:=Time.get_ticks_msec()
+	while not job.step(1024):pass
+	var stop:=Time.get_ticks_msec()
+	var state:Dictionary=job.get_status()
+	state["capture_ms"]=ready-start
+	state["trace_ms"]=stop-ready
+	state["options"]=options
+	state["pose"]=cfg.final_pose
+	state["camera"]=camera.global_transform
+	for label in ["beauty","denoised","error"]:
+		if job.save_exr(out+"/"+label+".exr",label)!=OK:get_tree().quit(8);return
+		if label=="error":continue
+		var hdr:Image=job.get_image(label)
+		# Display only. The three float EXRs are scene-referred.
+		for y in hdr.get_height():
+			for x in hdr.get_width():
+				var c:=hdr.get_pixel(x,y)
+				hdr.set_pixel(x,y,Color(c.r/(1.+c.r),c.g/(1.+c.g),c.b/(1.+c.b)).linear_to_srgb())
+		hdr.convert(Image.FORMAT_RGBA8)
+		if hdr.save_png(out+"/"+label+".png")!=OK:get_tree().quit(9);return
+	FileAccess.open(out+"/final.json",FileAccess.WRITE).store_string(JSON.stringify(state,"  "))

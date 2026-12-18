@@ -9,6 +9,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
+RESTORED = "448837f17b56f4e8d5692a5abb3ae188de08f597"
 BASELINE = "56f9d90442a769602dc3ebe92aae29ea85ab81f5"
 
 
@@ -31,11 +32,17 @@ def plan(args):
                     folder = args.output / scene / size / path / ("capture" if not i else f"pair-{i}")
                     for version in (["A", "B-off", "B-on"] if not i or i % 2 else ["B-on", "B-off", "A"]):
                         engine = args.a if version == "A" else args.b
-                        source = args.base if version == "A" else REPO
+                        source = args.base if version == "A" and not args.arc_a770 else REPO
                         cmd = [sys.executable, HERE / "run.py", engine, folder / version, "--source", source,
                                "--scene", scene, "--size", size, "--warmup", "240", "--frames", "720",
                                "--build-name", args.build_name, *switches]
-                        if version == "B-on":
+                        if args.arc_a770:
+                            cmd.extend(["--require-device","A770","--gpu-index",str(args.gpu_index)])
+                            if path != "off":
+                                cmd.extend(["--v2","--secondary-lights","--stable-history"])
+                                if version == "B-on":
+                                    cmd.append("--extended")
+                        elif version == "B-on":
                             cmd.append("--v2")
                         if i == 0:
                             cmd.append("--capture")
@@ -58,19 +65,22 @@ def main():
     parser.add_argument("--paths", nargs="+", default=["off", "compute", "native"], choices=["off","compute","native"])
     parser.add_argument("--build-name", required=True)
     parser.add_argument("--profile", action="store_true")
+    parser.add_argument("--arc-a770", action="store_true", help="Compare restored P1.4 with V2 control and extended coverage on a physical A770")
+    parser.add_argument("--gpu-index",type=int,default=0)
     parser.add_argument("--execute", action="store_true")
     args = parser.parse_args()
+    baseline = RESTORED if args.arc_a770 else BASELINE
     commands = list(plan(args))
     if not args.execute:
         print(json.dumps(commands, indent=2))
         return
-    if git(args.base, "rev-parse", "HEAD") != BASELINE:
-        parser.error("base must be a checkout of " + BASELINE)
+    if git(args.base, "rev-parse", "HEAD") != baseline:
+        parser.error("base must be a checkout of " + baseline)
     for checkout in [args.base, REPO]:
         if git(checkout, "status", "--porcelain", "--untracked-files=no"):
             parser.error(f"tracked changes in {checkout}")
     args.output.mkdir(parents=True, exist_ok=False)
-    facts = {"platform": platform.platform(), "baseline": BASELINE,
+    facts = {"platform": platform.platform(), "baseline": baseline,
              "candidate": git(REPO, "rev-parse", "HEAD"), "commands": commands}
     for cmd in [["vulkaninfo", "--summary"], ["lscpu"], ["lspci", "-nnk"]]:
         if shutil.which(cmd[0]):

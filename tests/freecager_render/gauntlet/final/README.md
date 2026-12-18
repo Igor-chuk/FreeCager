@@ -33,7 +33,7 @@ Linear scene-referred RGB is accumulated in double precision. Camera exposure, t
 
 The error pass gives a luminance standard error from running moments. A positive noise option tests standard error relative to mean luminance with a 0.02 floor every eight samples from sample 16, requiring two consecutive passes. A zero value always runs the fixed sample count. Rare paths can undermine early estimates. Use fixed samples for reference renders. Denoising applies three edge-aware à trous passes with first-hit normal, depth, albedo and variance guides in separate storage. Beauty always retains the original estimate. Samples and depth are scalar RGB passes. The distance guide is measured along the ray from the near plane.
 
-Review skipped surfaces, proxies, masks and ignored lights in get_status before accepting a frame. V2 texture limits apply. Unsupported custom shaders, participating media, negative lights, arbitrary sky shaders, transparency and refraction are not reconstructed. The emitter importance table covers up to two million triangles. Others remain visible to BSDF rays. Allow about 80 bytes per pixel for accumulation alone, plus geometry, images and scratch storage. This reference CPU backend is single-threaded.
+Review skipped surfaces, proxies, masks and ignored lights in get_status before accepting a frame. V2 texture limits apply. Unsupported custom shaders, participating media, negative lights, arbitrary sky shaders, transparency and refraction are not reconstructed. The emitter importance table covers up to two million triangles. Others remain visible to BSDF rays. Allow about 80 bytes per pixel for accumulation alone, plus geometry, images and scratch storage. Independent tiles run on the engine worker pool. Set parallel to false to use the calling thread only.
 
 ## Cross-process regression
 
@@ -49,3 +49,7 @@ cat "$FILM_DIR/report.json"
 ```
 
 This checks a mid-pass restart against a continuous render, invalid state rejection, HDR EXR round trip, adaptive stopping and denoising against an independent 128-sample reference. No new library is linked. The in-tree TinyEXR notices in COPYRIGHT.txt and thirdparty/tinyexr apply. Integrator and filter are original code under the project license.
+
+## Authored displacement
+
+A ShaderMaterial may provide a PackedFloat32Array in `cage_final_waves`. Each group of eight floats gives world frequencies kx, kz, angular speed, local amplitude xyz, second-harmonic coefficient and UV.y exponent (0, 1 or 2). The phase uses the shader's time uniform. Final evaluates the authored sum of sine terms minus their second-harmonic cosine terms before BVH construction, recomputes geometric normals and uses analytic slopes for vertical waves on planar surfaces. The safety budget is two million deformed faces. Check wave_overflow and proxy_bindings. In interactive extended RT the proxy keeps the undeformed mesh. The raster shader is unchanged.

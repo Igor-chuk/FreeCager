@@ -79,9 +79,11 @@ func run():
 	var result:=job.get_status()
 	print("FINAL ",result)
 	check(result.linear_samples==64*40*16 and result.sampled_emitter_triangles==12,"sample and emitter counts")
+	options.parallel=false
 	var other=new_job()
 	finish(other)
 	check(original.get_data()==other.get_image().get_data(),"raw identity")
+	options.parallel=true
 	var bad:=FileAccess.get_file_as_bytes(file)
 	bad[117]^=1
 	FileAccess.open(file+".bad",FileAccess.WRITE).store_buffer(bad)

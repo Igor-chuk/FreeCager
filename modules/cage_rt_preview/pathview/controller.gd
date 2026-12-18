@@ -673,6 +673,7 @@ func capture_final(root:Node,camera:Camera3D,options:Dictionary)->Dictionary:
 	_coverage=null
 	_builder=SnapshotV2.new()
 	_builder.extended=true
+	_builder.offline=true
 	global_scope=3
 	var selected:Array=[]
 	var lights:=PackedFloat32Array()
@@ -733,7 +734,7 @@ func capture_final(root:Node,camera:Camera3D,options:Dictionary)->Dictionary:
 	# Keep the checkpoint key independent of ObjectIDs and frame counters.
 	var points:Array=[]
 	for proto in packet.prototypes:points.append(proto.positions)
-	var d:={"points":points,"rows":packet.rows,"transforms":packet.transforms,"attributes":packet.attributes,"texels":_texels,
+	var d:={"waves":_builder.waves,"points":points,"rows":packet.rows,"transforms":packet.transforms,"attributes":packet.attributes,"texels":_texels,
 		"lights":lights,"sky":options.get("sky",sky),"ground":options.get("ground",ground),
 		"camera":camera.get_camera_transform(),"fov":camera.fov,"near":camera.near,"far":camera.far,
 		"aspect":camera.keep_aspect,"projection":camera.projection,"size":camera.size}

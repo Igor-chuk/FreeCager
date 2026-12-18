@@ -24,6 +24,15 @@ func generate(economy):
 	wave()
 	sea = ShaderMaterial.new()
 	sea.shader = max_water if water_ab else water
+	# Trace the displaced mesh without sampling a live planar viewport.
+	var liquid:=StandardMaterial3D.new()
+	liquid.albedo_color=Color(.024,.081,.109).linear_to_srgb()
+	liquid.roughness=.12
+	liquid.metallic_specular=.36
+	sea.set_meta("cage_rt_material",liquid)
+	sea.set_meta("cage_final_waves",PackedFloat32Array([
+		.67,.64,.87,0,.022,0,0,0, .39,1.9,-1.56,0,.03,0,0,0]) if water_ab else PackedFloat32Array([
+		.82,2.4,-1.81,0,.049,0,.24,0, -1.04,3.8,-2.39,0,.031,0,.24,0, 2.46,6.12,-3.7,0,.014,0,.24,0]))
 	if not water_ab:
 		sea.set_shader_parameter("economy",fast)
 		sea.set_shader_parameter("reflect_enabled","--quay-no-mirror" not in OS.get_cmdline_user_args())

@@ -1,4 +1,3 @@
-#include "core/object/class_db.h"
 #include "cage_final_renderer.h"
 
 #include "pathview/cage_compute_bvh.h"
@@ -7,6 +6,8 @@
 #include "core/io/dir_access.h"
 #include "core/io/file_access.h"
 #include "core/io/marshalls.h"
+#include "core/object/class_db.h"
+#include "core/object/worker_thread_pool.h"
 
 #include <algorithm>
 #include <cmath>
@@ -85,7 +86,7 @@ struct Ray {
 struct Tree {
 	Vector<NodeBox> nodes;
 	Vector<Primitive> refs;
-	PackedFloat32Array xyz;
+	PackedFloat32Array xyz, deformed;
 	void build() {
 		if (refs.is_empty()) {
 			return;
@@ -192,8 +193,14 @@ struct CageFinalRenderer::Job {
 	int w = 0, h = 0, depth = 0, limit = 0, tile = 0, pass = 0;
 	uint32_t seed = 0;
 	Vector<Pixel> pixels;
+	Pixel *active = nullptr;
+	bool parallel = true;
 	const float *row(int i) const { return rows.ptr() + 40 * i; }
-	const float *attr(const Hit &h) const { return attrs.ptr() + 24 * (objects[h.id].offset + h.face); }
+	const float *attr(const Hit &hit) const {
+		const Binding &obj = objects[hit.id];
+		const PackedFloat32Array &dynamic_attrs = meshes[obj.proto].deformed;
+		return dynamic_attrs.is_empty() ? attrs.ptr() + 24 * (obj.offset + hit.face) : dynamic_attrs.ptr() + 24 * hit.face;
+	}
 	const float *tri(int id, int face) const { return meshes[objects[id].proto].xyz.ptr() + 9 * face; }
 	bool setup(const Dictionary &data);
 	Color lookup(const Hit &hit, bool mask) const;
@@ -232,11 +239,81 @@ bool CageFinalRenderer::Job::setup(const Dictionary &data) {
 	if (rows.size() != 40 * transforms.size() || digest.size() != 32 || !sky.is_finite() || !ground.is_finite()) {
 		return false;
 	}
+	// A declared displacement is frozen in local space exactly once per binding.
+	// Keep the original instanced prototype when there is no displacement.
+	Dictionary waves = data["waves"];
+	Vector<int> mapping;
+	mapping.resize(transforms.size());
+	Vector<PackedFloat32Array> overrides;
+	int dynamic_faces = 0, omitted = 0;
+	for (int i = 0; i < transforms.size(); ++i) {
+		const float *f = row(i);
+		int proto = int(f[36]);
+		mapping.write[i] = proto;
+		if (!waves.has(i)) {
+			continue;
+		}
+		PackedFloat32Array wave = waves[i], stream = points[proto];
+		const int faces = stream.size() / 9;
+		if (dynamic_faces + faces > 2000000) {
+			++omitted;
+			continue;
+		}
+		dynamic_faces += faces;
+		Transform3D tx = transforms[i];
+		const float *base = attrs.ptr() + 24 * int(f[6]);
+		PackedFloat32Array adjusted;
+		adjusted.resize(faces * 24);
+		memcpy(adjusted.ptrw(), base, faces * 24 * sizeof(float));
+		for (int j = 0; j < faces; j++) {
+			float *v = stream.ptrw() + j * 9, *a = adjusted.ptrw() + j * 24;
+			for (int k = 0; k < 3; ++k) {
+				V local = read3(v + 3 * k), world = tx.xform(local);
+				float uv_y = a[17 + 2 * k];
+				V slope;
+				for (int q = 0; q < wave.size(); q += 8) {
+					const float *w = wave.ptr() + q;
+					float theta = w[0] * world.x + w[1] * world.z + w[2];
+					float factor = w[7] == 2 ? uv_y * uv_y : (w[7] == 1 ? uv_y : 1);
+					local += read3(w + 3) * (factor * (std::sin(theta) - w[6] * std::cos(2 * theta)));
+					if (w[4] != 0 && w[7] == 0) {
+						slope += tx.basis.xform_inv(V(w[0], 0, w[1])) * (w[4] * (std::cos(theta) + 2 * w[6] * std::sin(2 * theta)));
+					}
+				}
+				if (!local.is_finite() || !slope.is_finite()) {
+					return false;
+				}
+				for (int c = 0; c < 3; c++) {
+					v[3 * k + c] = local[c];
+				}
+				if (!slope.is_zero_approx()) {
+					V normal = V(-slope.x, 1, -slope.z).normalized();
+					for (int c = 0; c < 3; c++) {
+						a[4 + 4 * k + c] = normal[c];
+					}
+				}
+			}
+			V n = (read3(v + 3) - read3(v)).cross(read3(v + 6) - read3(v)).normalized();
+			for (int c = 0; c < 3; c++) {
+				a[c] = n[c];
+			}
+		}
+		mapping.write[i] = points.size();
+		points.append(stream);
+		overrides.push_back(adjusted);
+	}
+	stats["wave_triangles"] = dynamic_faces;
+	stats["wave_overflow"] = omitted;
+	stats["wave_bindings"] = overrides.size();
 	meshes.resize(points.size());
 	Vector<AABB> bounds;
 	for (int i = 0; i < points.size(); ++i) {
 		Tree &m = meshes.write[i];
 		m.xyz = points[i];
+		int index = i - (points.size() - overrides.size());
+		if (index >= 0) {
+			m.deformed = overrides[index];
+		}
 		m.refs.resize(m.xyz.size() / 9);
 		for (int j = 0; j < m.refs.size(); ++j) {
 			Primitive &p = m.refs.write[j];
@@ -261,7 +338,7 @@ bool CageFinalRenderer::Job::setup(const Dictionary &data) {
 		const float *f = row(i);
 		o.world = transforms[i];
 		o.inv = o.world.affine_inverse();
-		o.proto = int(f[36]);
+		o.proto = mapping[i];
 		o.offset = int(f[6]);
 		AABB box = o.world.xform(bounds[o.proto]).grow(.00002f);
 		Primitive &p = top.refs.write[i];
@@ -551,7 +628,7 @@ V CageFinalRenderer::Job::path(Ray ray, Sampler &r, Pixel &pixel) const {
 }
 void CageFinalRenderer::Job::sample(int x, int y) {
 	int id = x + y * w;
-	Pixel &p = pixels.write[id];
+	Pixel &p = active[id];
 	if (p.streak >= 2 || p.n >= uint32_t(limit)) {
 		return;
 	}
@@ -747,6 +824,7 @@ Error CageFinalRenderer::begin(Node *root, Camera3D *camera, const Dictionary &o
 	j->h = options.get("height", 1080);
 	j->depth = options.get("depth", 6);
 	j->limit = options.get("samples", 256);
+	j->parallel = options.get("parallel", true);
 	j->noise = options.get("noise", .02f);
 	j->seed = int64_t(options.get("seed", 7450));
 	j->aperture = options.get("aperture", 0.f);
@@ -773,14 +851,31 @@ bool CageFinalRenderer::step(int tiles) {
 	}
 	Job &j = *job;
 	int across = (j.w + 7) / 8, total = across * ((j.h + 7) / 8);
-	while (tiles-- > 0 && !j.done) {
-		int x0 = (j.tile % across) * 8, y0 = (j.tile / across) * 8;
-		for (int y = y0; y < MIN(y0 + 8, j.h); ++y) {
-			for (int x = x0; x < MIN(x0 + 8, j.w); ++x) {
-				j.sample(x, y);
+	j.active = j.pixels.ptrw();
+	auto run = [](void *ctx, uint32_t offset) {
+		Job &task = *static_cast<Job *>(ctx);
+		int columns = (task.w + 7) / 8;
+		int x0 = ((task.tile + offset) % columns) * 8, y0 = ((task.tile + offset) / columns) * 8;
+		for (int y = y0; y < MIN(y0 + 8, task.h); ++y) {
+			for (int x = x0; x < MIN(x0 + 8, task.w); ++x) {
+				task.sample(x, y);
 			}
 		}
-		if (++j.tile == total) {
+	};
+	while (tiles > 0 && !j.done) {
+		int batch = MIN(tiles, total - j.tile);
+		WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+		if (j.parallel && batch >= 8 && pool && pool->get_thread_count() > 1) {
+			auto group = pool->add_native_group_task(run, &j, batch, MIN(batch, pool->get_thread_count()), false, "Final render tiles");
+			pool->wait_for_group_task_completion(group);
+		} else {
+			for (int i = 0; i < batch; ++i) {
+				run(&j, i);
+			}
+		}
+		tiles -= batch;
+		j.tile += batch;
+		if (j.tile == total) {
 			j.tile = 0;
 			j.pass++;
 			j.done = j.pass >= j.limit;

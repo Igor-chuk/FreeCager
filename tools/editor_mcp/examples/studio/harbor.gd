@@ -366,7 +366,12 @@ func build(sea,fast=false):
 	gild(Vector3(28.,3.,-59.),REED,.129)
 	sea.set_shader_parameter("glint",points)
 	sea.set_shader_parameter("dye",colors)
-	glass.mount(self,G.shader(Facade),"Waterfront",false)
+	var facade=G.shader(Facade)
+	var proxy=G.standard(.59,.28)
+	proxy.vertex_color_is_srgb=false
+	proxy.albedo_color=Color(.52,.52,.52).linear_to_srgb()
+	facade.set_meta("cage_rt_material",proxy)
+	glass.mount(self,facade,"Waterfront",false)
 	stone.mount(self,G.standard(.67,.14),"Causeway",false)
 	bulbs.mount(self,G.standard(.29,.2,6.8),"Beacons",false)
 	crowns.mount(self,G.standard(.43,.11,2.1),"Retail",false)

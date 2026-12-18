@@ -164,6 +164,19 @@ func generate(fast):
 	soil.set_shader_parameter("ground",true)
 	granite=G.shader(bark)
 	granite.set_shader_parameter("granite",true)
+	# Offline and extended secondary paths use authored PBR proxies.
+	# Raster materials, parameters and placements are unchanged.
+	for source in [bark_mat,soil,granite,plant]:
+		var proxy=G.standard(.94 if source==plant else .88)
+		proxy.vertex_color_is_srgb=false
+		if source==plant:
+			proxy.albedo_color=Color(.73,.73,.73).linear_to_srgb()
+			proxy.metallic_specular=.08
+		source.set_meta("cage_rt_material",proxy)
+	plant.set_meta("cage_final_waves",PackedFloat32Array([
+		.8,.47,1.65,.039,0,.015,0,1, 3.1,0,2.7,.039*.32,0,.015*.32,0,1]))
+	twig_mat.set_meta("cage_final_waves",PackedFloat32Array([
+		.61,.31,1.28,.039,0,.021,0,2, 0,.86,2.7,.039*.28,0,.021*.28,0,2]))
 	shafts=preload("res://addons/cage_forge/sun_scatter.gd").new()
 	add_child(shafts)
 	shafts.point_at_sun(get_parent().sun,.178,8 if fast else 16)

@@ -1,4 +1,5 @@
 #include "cage_graphics_settings.h"
+
 #include "scene/resources/mesh.h"
 
 // Convert once per distinct vertex before expanding the indexed triangle stream.
@@ -81,23 +82,31 @@ Dictionary CageGraphicsSettings::pack_trace_surface(const Array &a, const Array 
 		if (!valid++) {
 			bounds = AABB(v, Vector3());
 		}
-		*y++ = face.x; *y++ = face.y; *y++ = face.z; *y++ = 0;
+		*y++ = face.x;
+		*y++ = face.y;
+		*y++ = face.z;
+		*y++ = 0;
 		for (int k : ids) {
 			const Vector3 &p = vertices[k];
 			bounds.expand_to(p);
-			*x++ = p.x; *x++ = p.y; *x++ = p.z;
+			*x++ = p.x;
+			*x++ = p.y;
+			*x++ = p.z;
 			Vector3 n = normal ? normals[k] : face;
 			if (!n.is_finite() || n.is_zero_approx()) {
 				n = face;
 			}
-			*y++ = n.x; *y++ = n.y; *y++ = n.z;
+			*y++ = n.x;
+			*y++ = n.y;
+			*y++ = n.z;
 			*y++ = painted ? colors[k].to_rgba32() >> 8 : 0xffffff;
 		}
 		for (int k : ids) {
 			*y++ = textured ? uv[k].x : 0;
 			*y++ = textured ? uv[k].y : 0;
 		}
-		*y++ = 0; *y++ = 0;
+		*y++ = 0;
+		*y++ = 0;
 	}
 	if (!valid) {
 		return {};

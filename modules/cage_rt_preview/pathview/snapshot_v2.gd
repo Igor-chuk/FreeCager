@@ -3,6 +3,8 @@ extends RefCounted
 ## Published packets contain values only. No scene object is read on the render thread.
 const MAX_BINDINGS:=131072
 var extended:=false
+var offline:=false
+var waves:Dictionary={}
 var _poses:Dictionary={}
 var _source_arrays:Dictionary={}
 var _pose_keys:Dictionary={}
@@ -397,6 +399,13 @@ func capture(owner,candidates:Array,camera:Camera3D)->Dictionary:
 			var off:=mat.uv1_offset if mat else Vector3.ZERO
 			var layers:=int(n.layers)&0xfffff
 			var shadow:=int(n.cast_shadow)
+			var field:=PackedFloat32Array()
+			if offline and source is ShaderMaterial and source.has_meta("cage_final_waves"):
+				var data=source.get_meta("cage_final_waves")
+				var phase=source.get_shader_parameter("time")
+				if data is PackedFloat32Array and data.size()%8==0 and data.size()<=128:
+					field=data.duplicate()
+					for k in range(2,field.size(),8):field[k]*=float(phase) if phase!=null else 0.
 			var start:=transforms.size()
 			for i in copies:
 				var tx:=n.global_transform
@@ -417,6 +426,7 @@ func capture(owner,candidates:Array,camera:Camera3D)->Dictionary:
 				bindings[ident]={"tag":tag,"tx":tx}
 				accepted_copies[i]=true
 				var slot:=transforms.size()
+				if not field.is_empty():waves[slot]=field
 				if prev.is_empty() or prev.tx!=tx:changed.append(slot)
 				old_transforms.append(prev.get("tx",tx))
 				transforms.append(tx)

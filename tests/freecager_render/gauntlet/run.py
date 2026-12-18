@@ -93,6 +93,7 @@ def run(args):
         cfg["sources"] = {str(f.relative_to(path)):sha(f) for f in sorted(path.rglob("*")) if f.is_file()}
         cfg["runner_sha256"] = sha(__file__)
         method = ["--rendering-method","gl_compatibility"] if args.compat else ["--rendering-method","forward_plus","--rendering-driver","vulkan"]
+        if args.gpu_index is not None: method.extend(["--gpu-index",str(args.gpu_index)])
         options = ["--clean","--still"]
         if args.scene.startswith("W"): options.append("--quay")
         if args.scene.startswith("M"): options.append("--bench")
@@ -140,6 +141,10 @@ def run(args):
         measured = [r for r in rows if not r["warmup"]]
         assert len(measured)==args.frames
         if args.capture: assert all((out/f"{i:04d}.png").is_file() for i in poses)
+        if args.final_samples:
+            state = json.loads((out/"final.json").read_text())
+            if not state["done"] or state["backend"] != "offline_cpu":
+                raise RuntimeError("incomplete Final render")
         (out/"events.json").unlink()
         metrics = {} if args.capture else {name:quantiles(r.get(name) for r in measured)
             for name in ["step_us","process_to_post_us","interval_us","gpu_frame_ms","gpu_viewports_ms",
@@ -170,6 +175,11 @@ if __name__ == "__main__":
     p.add_argument("--size",default="1920x1080")
     p.add_argument("--build-name", required=True)
     p.add_argument("--expect")
+    p.add_argument("--final-samples",type=int,default=0)
+    p.add_argument("--final-pose",type=int,default=180)
+    p.add_argument("--final-size",default="192x108")
+    p.add_argument("--gpu-index",type=int,default=None)
+    p.add_argument("--require-device",default="")
     for name,value in [("warmup",240),("frames",720),("clip",0),("timeout",7200),("trace-side",0),("expect-updates",None)]:
         p.add_argument("--"+name,type=int,default=value)
     for name in ["no-mirror","max-water","capture","compat","compute","profile","v2","cells","secondary-lights","stable-history","extended","software","fixture-only"]:
@@ -179,6 +189,9 @@ if __name__ == "__main__":
         p.error("secondary lights and stable history require --v2")
     if args.cells and (not args.scene.startswith("F") or (args.scene=="F25" and args.mode!="off")):
         p.error("cell partitioning is a forest experiment, F25 split is raster only")
+    if args.final_samples:
+        if not args.capture or args.clip or args.final_pose not in (0,180,360,540,690):
+            p.error("Final requires a still capture and a recorded pose")
     if args.clip: args.capture=True
     if args.frames<1 or args.warmup<0 or args.clip<0: p.error("invalid sample range")
     run(args)

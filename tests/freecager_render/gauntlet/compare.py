@@ -24,6 +24,8 @@ def pair(a,b):
         if ca[k] != cb[k]:raise ValueError(f"mismatched {k}")
     for k in ("adapter","driver","method","scene_sha256","viewport","projection","exposure","scale","msaa","counts","sun"):
         if ma[k] != mb[k]:raise ValueError(f"mismatched {k}")
+    for k in ("final_samples","final_pose","final_size","require_device","gpu_index"):
+        if ca.get(k)!=cb.get(k):raise ValueError(f"mismatched {k}")
     if ca["sources"]["probe.gd"] != cb["sources"]["probe.gd"]:
         raise ValueError("fixture changed")
     result = {"a":a.name,"b":b.name,"physical":ma["physical"] and mb["physical"],
@@ -35,6 +37,9 @@ def pair(a,b):
             if l[key][1:]!=r[key][1:]:result["same_coverage"]=False
         lc,rc=(row["runtime"].get("coverage",{}).get("snapshot",{}) for row in (l,r))
         if lc!=rc or l["runtime"].get("triangles")!=r["runtime"].get("triangles"):result["same_coverage"]=False
+        a2,b2=(r0["runtime"].get("snapshot_v2",{}) for r0 in (l,r))
+        for key in ("instances","records","expanded_triangles","skipped","reasons","proxy_bindings","deformed"):
+            if a2.get(key,0)!=b2.get(key,0):result["same_coverage"]=False
         if ca["capture"]:
             from PIL import Image,ImageChops
             name = "%04d.png"%l["pose"]

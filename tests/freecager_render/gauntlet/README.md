@@ -115,3 +115,33 @@ Use the reload.gd command with lights.gd instead. First run without the new opti
 Use `--v2 --extended` in run.py, or `--cage-snapshot-v2 --cage-extended-rt` after the engine's `--` separator. No project settings are changed. This permits 128 albedo pages, 128 mask pages within the existing byte budget, 131072 bindings, 16384 nodes and 524288 unique triangles (131072 per surface). Skinned triangle ArrayMeshes and standalone blend shapes use the current pose. Combined morph and skin stacks remain excluded. Compare only after the skeleton has updated. For ShaderMaterial, a project can explicitly set `material.set_meta("cage_rt_material", pbr)` with a BaseMaterial3D for secondary rays. The proxy uses mesh geometry, must be maintained by its author and appears in proxy_bindings. There is no automatic conversion of arbitrary shader code. Report proxy and deformed counts with accepted instances, surface rejections and triangles.
 
 Extended snapshots pack indexed geometry into V2 streams on the CPU. The pose palette uses named or indexed skin binds and current global bone poses, avoiding asynchronous skeleton readback. The extended path also evaluates multiplicative emission. Recheck custom rigs with corrective modifiers against the authored frame. The analytical two-wave solver in V2 exits only on an exact floating-point fixed point. Run `python3 water_iterations.py` with NumPy for the deterministic algorithm check. It measures function calls, not GPU time. Quay uses its own shader and planar view, so this change does not accelerate its live reflection.
+
+### ARC A770 — unverified physical lab
+
+The restored P1.4 tree is the control for this series. Use a Linux machine with Intel ARC A770, a Vulkan driver, git, Python 3, Pillow, SCons and the usual FreeCager build dependencies. From a clean checkout of this branch run the following. Choose the A770 index printed by the engine (default 0).
+
+```bash
+git worktree add --detach ../fc-arc-base 448837f17b56f4e8d5692a5abb3ae188de08f597
+export BASE="$(cd ../fc-arc-base && pwd)"
+for tree in "$BASE" "$PWD"; do
+  (cd "$tree" && scons platform=linuxbsd target=editor dev_build=no optimize=speed debug_symbols=no -j8)
+done
+export A="$BASE/bin/godot.linuxbsd.editor.x86_64"
+export B="$PWD/bin/godot.linuxbsd.editor.x86_64"
+g=tests/freecager_render/gauntlet
+python3 "$g/hardware.py" "$A" "$B" "$BASE" ../arc-results --arc-a770 --gpu-index 0 --build-name linux-speed > ../arc-plan.json
+python3 "$g/hardware.py" "$A" "$B" "$BASE" ../arc-results --arc-a770 --gpu-index 0 --build-name linux-speed --execute
+python3 "$g/hardware.py" "$A" "$B" "$BASE" ../arc-profile --arc-a770 --gpu-index 0 --build-name linux-speed --profile --execute
+```
+
+All three arms stage identical Studio sources from the candidate. A runs P1.4. B-off uses the candidate without extended coverage. B-on enables extended coverage for the RT paths. All three use V2 with secondary lights and stable history when tracing. The off path is raster for all arms. The launcher rejects CPU devices, a non-A770 name and unexpected backends. If native RT is missing, record it as untested and generate a separate series with `--paths off compute`. Use a new output directory. Capture temperatures, clocks and peak dedicated memory independently. The renderer memory counter and host RSS are separate quantities. Never derive speedup from coverage changes.
+
+### Final captures
+
+See [Final usage](final/README.md). To take a frozen frame without mixing CPU offline work into timings, run a separate capture. On llvmpipe add `--software` and remove the A770 device requirement. This command produces game PNGs, linear EXRs, display-only PNGs and a Final report per scene.
+
+```bash
+for scene in F M W; do
+  python3 "$g/run.py" "$B" "../final-$scene" --build-name linux-speed --scene "$scene" --mode rt --compute --v2 --extended --stable-history --secondary-lights --capture --warmup 3 --size 384x216 --trace-side 112 --final-samples 12 --final-size 192x108 --final-pose 180 --require-device A770
+done
+```
