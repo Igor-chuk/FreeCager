@@ -99,3 +99,13 @@ done
 ```
 
 The comparison checks the multiset of stamped placement buffers, mesh and shader inputs, layers and shadow flags before comparing camera poses, raster pixels and renderer counters. Use additional uncaptured, interleaved runs for timing. No timing threshold has been met by the experiment.
+
+### Secondary lights and conservative history
+
+With V2, opt in independently using --cage-secondary-lights and --cage-stable-history (Project Settings under Rendering → Cage → Path View, experimental_secondary_lights and experimental_stable_history). Both are disabled by default. In run.py use --v2 --secondary-lights --stable-history. These settings never enable tracing by themselves.
+
+The original list remains active for up to eight lights. Above that, the spatial mode keeps up to 128 ranked eligible local lights, subdivides their world-space centers into bounded groups and tests the actual secondary hit against each group's conservative range. Layers, spot cones, negative energy, fades, per-light shadows and the sun retain their policies. The raster primary never receives a second local-light evaluation. Inspect secondary_candidates, secondary_groups and secondary_overflow. Above 128 the remaining candidates are still omitted.
+
+The history option keys a generation on the camera, world, geometry, attributes, material bindings, transforms, texture contents and light revisions. Repeating an unchanged resource setter can keep history. Actual movement, changes to visibility, surfaces, lighting and camera cuts still use the conservative full reset. No moving-object reprojection or adaptive sampling is implied.
+
+Use the reload.gd command with lights.gd instead. First run without the new options. Repeat in fresh directories with both options, once with native and once with forced compute. The fixture has sixteen strong local lights on a distant object and a seventeenth on the reflected target. It checks mask exclusion, a live intensity change, a single-light reference, a no-op transform and actual displacement. Restoring both options to false and restarting with no experimental flags restores the original behavior.

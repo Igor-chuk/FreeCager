@@ -491,7 +491,8 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	var camera:=sd.get_cam_transform()
 	var view:=Projection(camera.affine_inverse())
 	var proj:=base*view
-	var key:Array=[tracer,size,small,state.gen,state.sun,state.sun_color,state.sun_energy,state.sun_params,state.raster_shadow_end,state.emission_exposure,state.far_z,state.mirrors_only,state.scene_rt,state.mirror_on,state.local_lights,state.sky,state.ground,state.ambient,quality]
+	var history_key:Variant=state.gen if state.history_versions.is_empty() else state.history_versions
+	var key:Array=[tracer,size,small,history_key,state.sun,state.sun_color,state.sun_energy,state.sun_params,state.raster_shadow_end,state.emission_exposure,state.far_z,state.mirrors_only,state.scene_rt,state.mirror_on,state.local_lights,state.sky,state.ground,state.ambient,quality]
 	var why:="none"
 	if key!=_last_key:
 		why="resolution_scene_or_lighting_changed"
@@ -508,7 +509,9 @@ func _render_callback(_kind:int,data:RenderData)->void:
 	_matrix(args,_last_view_projection if valid else proj)
 	_matrix(args,view)
 	var sun:Vector3=state.sun;var sc:Color=state.sun_color
-	args.append_array(PackedFloat32Array([state.raster_shadow_end if state.raster_primary else -1.,state.far_z,1 if state.mirrors_only else (2 if state.scene_rt else 0),float(state.local_lights.size()/20),sun.x,sun.y,sun.z,state.sun_energy,sc.r,sc.g,sc.b,state.emission_exposure]))
+	var lamp_count:=float(state.local_lights.size()/20)
+	if _using_v2 and not state.light_table.is_empty():lamp_count=-10.*float(state.packet.stats.records)
+	args.append_array(PackedFloat32Array([state.raster_shadow_end if state.raster_primary else -1.,state.far_z,1 if state.mirrors_only else (2 if state.scene_rt else 0),lamp_count,sun.x,sun.y,sun.z,state.sun_energy,sc.r,sc.g,sc.b,state.emission_exposure]))
 	var sky:Color=state.sky;var ground:Color=state.ground;var ambient:Color=state.ambient
 	args.append_array(PackedFloat32Array([sky.r,sky.g,sky.b,float(state.water.size()/24),ground.r,ground.g,ground.b,1 if state.mirror_on else 0,ambient.r,ambient.g,ambient.b,float(state.special_geometry),1.0 if valid else 0.0,float(_seed),float(cap),1.0 if water_same else 0.0]))
 	args.append_array(state.sun_params)

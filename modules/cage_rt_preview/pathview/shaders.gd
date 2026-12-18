@@ -622,8 +622,32 @@ Traced trace_sample(vec2 uv,vec2 dims,uint seed,uint j,uint spp,bool direct_only
   // The native material, lightmap, probes, local lights, and local shadow
   // maps are already in the primary camera color (not in this truncated
   // secondary-hit light list). Never rebuild primary light from this table.
+#ifdef CAGE_V2
+  // Negative count locates the spatial table following the binding rows.
+  // Cache the cursor locally. Shadow queries overwrite the hit payload.
+  int table_base=int(max(0.,-cam.limits.w));
+  int group_index=0,light_cursor=0,light_end=0;
+  int group_count=table_base==0?0:int(face.albedo[table_base].x);
+  for(int li=0;!primary_raster;li++){
+   vec4 lp,lc,axis,rules,lod;
+   if(table_base>0){
+    while(light_cursor==light_end && group_index<group_count){
+     int header=table_base+1+2*group_index++;
+     vec4 lo=face.albedo[header],hi=face.albedo[header+1];
+     if(any(lessThan(hit,lo.xyz)) || any(greaterThan(hit,hi.xyz)))continue;
+     light_cursor=table_base+int(lo.w);light_end=light_cursor+5*int(hi.w);
+    }
+    if(light_cursor==light_end)break;
+    lp=face.albedo[light_cursor];lc=face.albedo[light_cursor+1];axis=face.albedo[light_cursor+2];
+    rules=face.albedo[light_cursor+3];lod=face.albedo[light_cursor+4];light_cursor+=5;
+   }else{
+    if(li>=int(cam.limits.w))break;
+    lp=cam.lamps[li*5];lc=cam.lamps[li*5+1];axis=cam.lamps[li*5+2];rules=cam.lamps[li*5+3];lod=cam.lamps[li*5+4];
+   }
+#else
   for(int li=0;!primary_raster && li<int(cam.limits.w);li++){
    vec4 lp=cam.lamps[li*5],lc=cam.lamps[li*5+1],axis=cam.lamps[li*5+2],rules=cam.lamps[li*5+3],lod=cam.lamps[li*5+4];
+#endif
    if((receiver&uint(rules.z))==0u)continue;
    vec3 to=lp.xyz-hit;float r=length(to);if(r>=lp.w||r<.0001)continue;
    vec3 L=to/r;if(dot(n,L)<=0.)continue;

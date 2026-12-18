@@ -101,6 +101,8 @@ def run(args):
         if args.software: options.append("--allow-software-lab")
         if args.compute: options.append("--cage-force-compute-rt")
         if args.profile: options.append("--cage-rt-profile")
+        if args.secondary_lights: options.append("--cage-secondary-lights")
+        if args.stable_history: options.append("--cage-stable-history")
         if args.cells: options.append("--cage-forest-cells")
         if args.v2: options.append("--cage-snapshot-v2")
         cmd = [str(engine), "--path", tmp, "--audio-driver","Dummy","--fixed-fps","60","--disable-vsync",
@@ -169,9 +171,13 @@ if __name__ == "__main__":
     p.add_argument("--expect")
     for name,value in [("warmup",240),("frames",720),("clip",0),("timeout",7200),("trace-side",0),("expect-updates",None)]:
         p.add_argument("--"+name,type=int,default=value)
-    for name in ["no-mirror","max-water","capture","compat","compute","profile","v2","cells","software","fixture-only"]:
+    for name in ["no-mirror","max-water","capture","compat","compute","profile","v2","cells","secondary-lights","stable-history","software","fixture-only"]:
         p.add_argument("--"+name,action="store_true")
     args = p.parse_args()
+    if (args.secondary_lights or args.stable_history) and not args.v2:
+        p.error("secondary lights and stable history require --v2")
+    if args.cells and (not args.scene.startswith("F") or (args.scene=="F25" and args.mode!="off")):
+        p.error("cell partitioning is a forest experiment, F25 split is raster only")
     if args.clip: args.capture=True
     if args.frames<1 or args.warmup<0 or args.clip<0: p.error("invalid sample range")
     run(args)

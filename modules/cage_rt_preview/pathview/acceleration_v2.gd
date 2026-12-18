@@ -124,8 +124,10 @@ func prepare(fx,state:Dictionary,use_native:bool)->bool:
 	var top_changed:bool=geometry_changed or last.get("transform",-1)!=s.transform
 	var next:Dictionary={}
 	var ok:bool=s.records>0 and s.records<=65536 and p.rows.size()==s.records*40 and p.attributes.size()==s.prototype_triangles*24
-	if ok and last.get("bindings",-1)!=s.bindings:
-		ok=_bindings(fx,next,p.rows.to_byte_array())
+	if ok and (last.get("bindings",-1)!=s.bindings or last.get("lights",-1)!=state.light_version):
+		var bytes:PackedByteArray=p.rows.to_byte_array()
+		if not state.light_table.is_empty():bytes.append_array(state.light_table.to_byte_array())
+		ok=_bindings(fx,next,bytes)
 	if ok and last.get("attributes",-1)!=s.attributes:ok=_storage(fx,next,"normals",p.attributes.to_byte_array())
 	if ok and last.get("atlas",-1)!=s.atlas:
 		var texels:PackedByteArray=state.texels
@@ -154,4 +156,5 @@ func prepare(fx,state:Dictionary,use_native:bool)->bool:
 		for key in local_trees.keys():
 			if not keep.has(key):local_trees.erase(key)
 	last=s.duplicate()
+	last["lights"]=state.light_version
 	return true

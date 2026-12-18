@@ -51,6 +51,44 @@ var _lighting_layers:=PackedInt32Array()
 var _lighting_all_bounds:=AABB()
 var _light_distances:Dictionary={}
 const LOCAL_LIGHT_LIMIT:=8
+const SPATIAL_LIGHT_LIMIT:=128
+var _spatial:bool=_v2 and ("--cage-secondary-lights" in OS.get_cmdline_user_args() or ProjectSettings.get_setting("rendering/cage/path_view/experimental_secondary_lights",false))
+var _stable:bool=_v2 and ("--cage-stable-history" in OS.get_cmdline_user_args() or ProjectSettings.get_setting("rendering/cage/path_view/experimental_stable_history",false))
+var _light_source:=PackedFloat32Array()
+var _light_table:=PackedFloat32Array()
+var _light_version:=0
+var _light_count:=0
+
+# World-space groups of at most eight local lights. Conservative sphere
+# bounds are tested at the actual hit, including surfaces outside the camera.
+# The same light can affect many receivers without being stored per object.
+static func _light_groups(items:Array,groups:Array)->void:
+	var bounds:=AABB(items[0].position,Vector3.ZERO)
+	for item in items:bounds=bounds.expand(item.position)
+	if items.size()>8:
+		var axis:=bounds.size.max_axis_index()
+		items.sort_custom(func(a,b):return a.position[axis]<b.position[axis] if a.position[axis]!=b.position[axis] else a.id<b.id)
+		var mid:=items.size()>>1
+		_light_groups(items.slice(0,mid),groups)
+		_light_groups(items.slice(mid),groups)
+		return
+	for item in items:
+		var r:=Vector3.ONE*float(item.data[3])
+		bounds=bounds.expand(item.position-r).expand(item.position+r)
+	groups.append({"bounds":bounds.grow(.0001),"items":items})
+
+static func _pack_lights(items:Array)->PackedFloat32Array:
+	var groups:Array=[]
+	_light_groups(items,groups)
+	var table:=PackedFloat32Array([groups.size(),items.size(),0,0])
+	var cursor:=1+2*groups.size()
+	for group in groups:
+		var b:AABB=group.bounds
+		table.append_array(PackedFloat32Array([b.position.x,b.position.y,b.position.z,cursor,b.end.x,b.end.y,b.end.z,group.items.size()]))
+		cursor+=5*group.items.size()
+	for group in groups:
+		for item in group.items:table.append_array(item.data)
+	return table
 
 func get_status()->Dictionary:
 	var result:=_runtime_status()
@@ -58,6 +96,11 @@ func get_status()->Dictionary:
 	if _v2 and _packet.has("stats"):
 		result["snapshot_v2"]=_packet.stats.duplicate(true)
 		result["observation_fallback"]=_unobserved
+		result["local_lights_budget"]=SPATIAL_LIGHT_LIMIT if _spatial else LOCAL_LIGHT_LIMIT
+		result["secondary_candidates"]=_light_count
+		result["secondary_overflow"]=maxi(0,_light_count-int(result.local_lights_budget))
+		result["secondary_groups"]=int(_light_table[0]) if not _light_table.is_empty() else 0
+		result["stable_history"]=_stable
 	if _profiling and _reason not in ["disabled","waiting_for_camera"] and _coverage.scan.has("nodes"):
 		result["coverage"]=_coverage.report()
 	return result
@@ -83,6 +126,14 @@ func _detach()->void:
 		if _camera.get_meta("_cage_path_controller",0)==get_instance_id():_camera.remove_meta("_cage_path_controller")
 	if _effect:_effect.dispose()
 	_effect=null;_camera=null;_prior=null;_composite=null;_sig=[]
+	if _v2:
+		_packet={}
+		_builder=SnapshotV2.new()
+		_image_cache.clear()
+		_texels=PackedByteArray()
+		_light_table=PackedFloat32Array()
+		_light_source=PackedFloat32Array()
+		_light_count=0
 
 func _exit_tree()->void:
 	_clear_fallback()
@@ -431,8 +482,29 @@ func _process(_delta:float)->void:
 				cone_exp,shadow,receivers,casters,l.light_specular*2.0,l.distance_fade_begin,l.distance_fade_shadow,l.distance_fade_length if l.distance_fade_enabled else 0.])})
 	candidates.sort_custom(func(a:Dictionary,b:Dictionary)->bool: return a.rank>b.rank if a.rank!=b.rank else a.id<b.id)
 	for i in mini(LOCAL_LIGHT_LIMIT,candidates.size()):locals.append_array(candidates[i].data)
+	if _spatial:
+		var source:=PackedFloat32Array()
+		var items:Array=[]
+		if has_packet and candidates.size()>LOCAL_LIGHT_LIMIT:
+			for i in mini(SPATIAL_LIGHT_LIMIT,candidates.size()):
+				var light:=candidates[i]
+				source.append_array(light.data)
+				items.append({"position":Vector3(light.data[0],light.data[1],light.data[2]),"id":light.id,"data":light.data})
+		if source!=_light_source:
+			_light_source=source
+			_light_table=_pack_lights(items) if not items.is_empty() else PackedFloat32Array()
+			_light_version+=1
+			_generation+=1
+	_light_count=candidates.size()
+	var history:Array=[]
+	if has_packet and _stable:
+		var st:Dictionary=_packet.stats
+		# A no-op resource notification is not a camera cut. Remain
+		# conservative on any real occluder, texture, pose or light change.
+		history=[_packet.world,_packet.camera,st.geometry,st.attributes,st.bindings,st.transform,st.atlas,_light_version]
 	if _profiling:stamp=Time.get_ticks_usec()
 	_effect.commit({"on":true,"packet":_packet if has_packet else {},"prefer_vulkan_rt":prefer_vulkan_rt,"mirrors_only":global_scope==2,"scene_rt":global_scope==3,"mirror_on":surface_reflections and not auto_use_probes,"gen":_generation,"vertices":_vertices,"colors":_colors,"normals":_normals,"texels":_texels,"local_lights":locals,"water":water,"sun":sun,"sun_color":sc,"sun_energy":power,"sun_params":sun_params,"raster_shadow_end":raster_shadow_end,"raster_primary":global_scope==1 or global_scope==3,"emission_exposure":exposure,"sky":sky,"ground":ground,"ambient":ambient,"max_side":max_side,"quality":quality,"far_z":camera.far,"software":soft,"special_geometry":_special_geometry,
+		"light_table":_light_table,"light_version":_light_version,"history_versions":history,
 		"edge_aa":ProjectSettings.get_setting("rendering/cage/studio/trace_edge_aa",true)})
 	if _profiling:
 		_coverage.cpu.publish=Time.get_ticks_usec()-stamp
