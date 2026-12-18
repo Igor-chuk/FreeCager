@@ -419,7 +419,9 @@ func grasses(variant):
 			h*=.41
 		var tr = Transform3D(Basis(Vector3.UP,rand(0,TAU)).scaled(Vector3(1,h,1)),at(x,z)-Vector3.UP*.048)
 		entries.append([tr,Color.WHITE*rand(.63,1.13)])
-	clump.scatter(self,plant,"Meadow"+str(variant),entries,not economy)
+	# Wind displaces each blade locally by at most length(.039,.015)*1.32.
+	var cell_size=4.0 if "--cage-forest-cells" in OS.get_cmdline_user_args() else 0.0
+	clump.scatter(self,plant,"Meadow"+str(variant),entries,not economy,cell_size,.06)
 
 
 func fir(p,h):

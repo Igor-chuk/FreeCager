@@ -4,6 +4,7 @@
 #include "core/object/class_db.h"
 class CageScenePolicy;
 class Node;
+class MultiMesh;
 class CageGraphicsSettings : public Object {
  GDCLASS(CageGraphicsSettings,Object);
  int rt=-1, pt=-1, quality=-1; bool attempted_load=false;
@@ -25,6 +26,7 @@ public:
  bool use_probe_fallback() const { return get_reflections_policy()==AUTO && !auto_rt; }
  bool save_user_settings();bool load_user_settings();void use_project_defaults();Dictionary get_status() const;
  PackedByteArray build_compute_bvh(const PackedFloat32Array &p_vertices) const;
+ Dictionary partition_static_multimesh(const Ref<MultiMesh> &p_source, double p_cell_size, double p_displacement, int p_max_cells) const;
  void show_menu();void tick();
 };
 VARIANT_ENUM_CAST(CageGraphicsSettings::Policy);

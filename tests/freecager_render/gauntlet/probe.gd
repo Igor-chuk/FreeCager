@@ -56,6 +56,7 @@ func _ready():
 	if not physical and not cfg.software and not cfg.compat:
 		printerr("GAUNTLET: physical adapter required");get_tree().quit(5);return
 	digest.start(HashingContext.HASH_SHA256)
+	var placements:=PackedStringArray()
 	var counts:={"mesh":0,"multi":0,"placements":0}
 	for node in find_children("*","GeometryInstance3D",true,false):
 		var mesh:Mesh
@@ -75,6 +76,33 @@ func _ready():
 			ctx.start(HashingContext.HASH_SHA256)
 			for i in mesh.get_surface_count():ctx.update(var_to_bytes(mesh.surface_get_arrays(i)))
 			seen[mesh]=ctx.finish()
+		# Compare the multiset of stamped placements independent of batch order.
+		# This runs before warmup, never in the measured loop.
+		if node is MultiMeshInstance3D:
+			var group:MultiMesh=node.multimesh
+			var data:=group.buffer.to_byte_array()
+			var stride:=(12+4*int(group.use_colors)+4*int(group.use_custom_data))*4
+			var key:=var_to_bytes([seen[mesh],node.global_transform,node.layers,node.cast_shadow,group.use_colors,group.use_custom_data])
+			for j in mesh.get_surface_count():
+				var material:Material=node.material_override if node.material_override else mesh.surface_get_material(j)
+				if material is ShaderMaterial and material.shader:
+					key.append_array(material.shader.code.sha256_buffer())
+					for uniform in material.shader.get_shader_uniform_list():
+						var value=material.get_shader_parameter(uniform.name)
+						if value is ImageTexture:key.append_array(value.get_image().get_data())
+						elif not value is Object:key.append_array(var_to_bytes([uniform.name,value]))
+				elif material is BaseMaterial3D:
+					key.append_array(var_to_bytes([material.albedo_color,material.metallic,material.roughness,material.vertex_color_use_as_albedo]))
+			var header:=HashingContext.new()
+			header.start(HashingContext.HASH_SHA256)
+			header.update(key)
+			var prefix:=header.finish()
+			for i in (group.instance_count if group.visible_instance_count<0 else group.visible_instance_count):
+				var stamp:=HashingContext.new()
+				stamp.start(HashingContext.HASH_SHA256)
+				stamp.update(prefix)
+				stamp.update(data.slice(i*stride,(i+1)*stride))
+				placements.append(stamp.finish().hex_encode())
 		digest.update(seen[mesh])
 		for i in mesh.get_surface_count():
 			var mat:Material=node.get_active_material(i) if node is MeshInstance3D else (node.material_override if node.material_override else mesh.surface_get_material(i))
@@ -87,7 +115,8 @@ func _ready():
 					if key in ["planar","reflect_enabled"]:continue
 					var param=mat.get_shader_parameter(key)
 					if not param is Object:digest.update(var_to_bytes([key,param]))
-	var facts={"adapter":RenderingServer.get_video_adapter_name(),"physical":physical,
+	placements.sort()
+	var facts={"placements_sha256":"".join(placements).sha256_text(),"adapter":RenderingServer.get_video_adapter_name(),"physical":physical,
 		"driver":RenderingServer.get_current_rendering_driver_name(),"method":RenderingServer.get_current_rendering_method(),
 		"adapter_type":RenderingServer.get_video_adapter_type() if rd else null,"version":Engine.get_version_info(),
 		"native_capability":rd.has_feature(RenderingDevice.SUPPORTS_RAYTRACING_PIPELINE) and rd.has_feature(RenderingDevice.SUPPORTS_BUFFER_DEVICE_ADDRESS) if rd else false,

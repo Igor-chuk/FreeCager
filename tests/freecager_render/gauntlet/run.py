@@ -101,6 +101,7 @@ def run(args):
         if args.software: options.append("--allow-software-lab")
         if args.compute: options.append("--cage-force-compute-rt")
         if args.profile: options.append("--cage-rt-profile")
+        if args.cells: options.append("--cage-forest-cells")
         if args.v2: options.append("--cage-snapshot-v2")
         cmd = [str(engine), "--path", tmp, "--audio-driver","Dummy","--fixed-fps","60","--disable-vsync",
                "--resolution",args.size,*method,"--gpu-profile","--",*options]
@@ -168,7 +169,7 @@ if __name__ == "__main__":
     p.add_argument("--expect")
     for name,value in [("warmup",240),("frames",720),("clip",0),("timeout",7200),("trace-side",0),("expect-updates",None)]:
         p.add_argument("--"+name,type=int,default=value)
-    for name in ["no-mirror","max-water","capture","compat","compute","profile","v2","software","fixture-only"]:
+    for name in ["no-mirror","max-water","capture","compat","compute","profile","v2","cells","software","fixture-only"]:
         p.add_argument("--"+name,action="store_true")
     args = p.parse_args()
     if args.clip: args.capture=True

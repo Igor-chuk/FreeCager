@@ -82,3 +82,20 @@ python3 "$g/hardware.py" "$A" "$B" "$BASE" profiles --build-name linux-speed --p
 ```
 
 This runs one capture and five timed triplets per scene, resolution and path, with alternating order. B-off and B-on mean V2 disabled and enabled under the same tracing policy. Select --paths off compute on a system without native RT. Run native separately if the baseline lacks support. The runner stops on an unexpected adapter or backend. A missing metric or a coverage change disqualifies a speed comparison. Keep the hardware metadata and external measurements listed above. The matrix alone cannot certify release.
+
+### Static scatter experiment
+
+CageGraphicsSettings.partition_static_multimesh(source, cell_size, displacement = 0.0, max_cells = 128) makes a local XZ grid once, without changing source. On success each dictionary in cells has coord, multimesh and source_indices in source order. The shared mesh stays shared. Keep the original in your document. Use new nodes with the same parent transform, layers, shadow mode and material overrides. Do not mount both sets. Undo by restoring the original nodes. An empty cells array has a reason and requires retaining the original. The API rejects partial prefixes, custom source bounds, 2D and oversized inputs. It assumes static transforms, a local displacement margin that bounds all animated vertices and a material independent of INSTANCE_ID. Do not use this for physics-interpolated or GPU-written instances. Rebuild when source, geometry or displacement changes. Budget the extra scene nodes including the 2,048-node tracing limit.
+
+Studio only opts in for static grass via --cage-forest-cells. The 4 m choice is an experiment. It increases draw calls and can make performance worse. All cameras, shadow cascades and reflection passes keep their own culling. No main-camera visibility prefix is applied. Test F, Fturn and F25 with the same candidate and raster Off. F25 in split mode exceeds the RT node budget and is a raster stress test only.
+
+```bash
+g=tests/freecager_render/gauntlet
+for scene in F Fturn F25; do
+  python3 "$g/run.py" "$B" "$scene-plain" --scene "$scene" --build-name release --capture
+  python3 "$g/run.py" "$B" "$scene-cells" --scene "$scene" --build-name release --capture --cells
+  python3 "$g/compare_cells.py" "$scene-plain" "$scene-cells"
+done
+```
+
+The comparison checks the multiset of stamped placement buffers, mesh and shader inputs, layers and shadow flags before comparing camera poses, raster pixels and renderer counters. Use additional uncaptured, interleaved runs for timing. No timing threshold has been met by the experiment.

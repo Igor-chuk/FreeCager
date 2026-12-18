@@ -103,11 +103,9 @@ func mount(parent,mat,id,shadow=true):
 	return obj
 
 
-func scatter(parent,mat,id,instances,shadow=true):
+func scatter(parent,mat,id,instances,shadow=true,cell_size=0.,displacement=0.):
 	if not instances:
 		return
-	var item = MultiMeshInstance3D.new()
-	item.name = id
 	var mm = MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = true
@@ -116,7 +114,26 @@ func scatter(parent,mat,id,instances,shadow=true):
 	for i in instances.size():
 		mm.set_instance_transform(i,instances[i][0])
 		mm.set_instance_color(i,instances[i][1])
+	# Keep the original PRNG order. Split the fully built static buffer only
+	# when requested, falling back atomically on unsupported editors or data.
+	if cell_size>0. and Engine.has_singleton("CageGraphicsSettings"):
+		var api=Engine.get_singleton("CageGraphicsSettings")
+		if api.has_method("partition_static_multimesh"):
+			var result=api.partition_static_multimesh(mm,cell_size,displacement)
+			if not result.cells.is_empty():
+				for group in result.cells:
+					var tag="%s_%d_%d"%[id,group.coord.x,group.coord.y]
+					_mount_group(parent,tag,group.multimesh,shadow,group.source_indices)
+				return
+			push_warning("Static scatter retained original batch: "+result.reason)
+	_mount_group(parent,id,mm,shadow,PackedInt32Array())
+
+
+func _mount_group(parent,id,mm,shadow,indices):
+	var item = MultiMeshInstance3D.new()
+	item.name = id
 	item.multimesh = mm
+	if not indices.is_empty():item.set_meta("cage_source_indices",indices)
 	if not shadow:
 		item.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(item)
