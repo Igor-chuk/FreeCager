@@ -25,6 +25,7 @@ public:
  int effective_mode() const;int trace_side() const;bool uses_project_quality() const { return quality < 0; } bool mirrors_requested() const;bool is_hardware_capable() const;
  bool use_probe_fallback() const { return get_reflections_policy()==AUTO && !auto_rt; }
  bool save_user_settings();bool load_user_settings();void use_project_defaults();Dictionary get_status() const;
+ Dictionary pack_trace_surface(const Array &p_arrays, const Array &p_palette) const;
  PackedByteArray build_compute_bvh(const PackedFloat32Array &p_vertices) const;
  Dictionary partition_static_multimesh(const Ref<MultiMesh> &p_source, double p_cell_size, double p_displacement, int p_max_cells) const;
  void show_menu();void tick();

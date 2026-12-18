@@ -386,7 +386,14 @@ bool surface(vec3 ro,vec3 rd,int idx,float maxt,out float t,out vec3 n){
  float m=cfg.z*1.34+.00001,ta=(-m-o.y)/d.y,tb=(m-o.y)/d.y,lo=max(.001,min(ta,tb)),hi=min(maxt,max(ta,tb));
  if(hi<lo)return false;
  t=clamp(-o.y/d.y,lo,hi);vec2 g;
- for(int k=0;k<6;k++){vec3 p=o+t*d;float h=wave(p.xz,cfg,cam.waters[j+4].w,g);float f=p.y-h;float df=d.y-dot(g,d.xz);if(abs(df)<.00001)break;t=clamp(t-f/df,lo,hi);}
+ for(int k=0;k<6;k++){vec3 p=o+t*d;float h=wave(p.xz,cfg,cam.waters[j+4].w,g);float f=p.y-h;float df=d.y-dot(g,d.xz);if(abs(df)<.00001)break;
+  float candidate=clamp(t-f/df,lo,hi);
+#ifdef CAGE_V2
+  // Only an exact fixed point may leave early. No residual tolerance.
+  if(candidate==t)break;
+#endif
+  t=candidate;
+ }
  vec3 p=o+t*d;float h=wave(p.xz,cfg,cam.waters[j+4].w,g);
  if(t<=.0005||t>=maxt||any(greaterThan(abs(p.xz),cfg.xy))||abs(p.y-h)>.005+cfg.z*.035)return false;
  n=normalize(transpose(invM)*vec3(-g.x,1.,-g.y));if(dot(n,rd)>0.)n=-n;return true;
@@ -573,6 +580,7 @@ Traced trace_sample(vec2 uv,vec2 dims,uint seed,uint j,uint spp,bool direct_only
   float specular=geom.normal[id*8+2].w;
   int styles=int(geom.normal[id*8+3].w);
 #endif
+  if((styles&1024)!=0)emission*=pigment(id,info.zw);
   if(b!=0 || !delta_primary)accumulate_flux(wt*emission*cam.sunColor.w,deterministic,direct,indirect);
   if(mirror){if(b==0)first_reflect=true;if(cam.limits.z==2. && b>0){direct+=wt*cam.sky.rgb;break;}d=reflect(d,n);continue;}
   vec3 base=pigment(id,info.zw);

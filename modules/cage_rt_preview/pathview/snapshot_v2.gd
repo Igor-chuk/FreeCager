@@ -4,6 +4,7 @@ extends RefCounted
 const MAX_BINDINGS:=131072
 var extended:=false
 var _poses:Dictionary={}
+var _source_arrays:Dictionary={}
 var _pose_keys:Dictionary={}
 
 # An author may supply a static PBR representation for a custom shader.
@@ -29,20 +30,30 @@ func pose_signature(owner,n:MeshInstance3D,sig:Array)->void:
 	_pose_keys[n.get_instance_id()]=key
 	sig.append(key)
 
-func posed(n:MeshInstance3D)->Mesh:
+func pose_data(n:MeshInstance3D)->Dictionary:
 	var id:=n.get_instance_id()
 	var key:Array=_pose_keys.get(id,[])
-	if key.is_empty() or not n.mesh is ArrayMesh:return null
-	var skin:=n.get_skin_reference()
-	if skin and n.get_blend_shape_count():return null
-	if _poses.has(id) and _poses[id].key==key:return _poses[id].mesh
-	for s in n.mesh.get_surface_count():
-		if n.mesh.surface_get_primitive_type(s)!=Mesh.PRIMITIVE_TRIANGLES:return null
-		if skin and (n.mesh.surface_get_format(s)&Mesh.ARRAY_FORMAT_BONES)==0:return null
-	var baked:=n.bake_mesh_from_current_skeleton_pose() if skin else n.bake_mesh_from_current_blend_shape_mix()
-	if not baked or baked.get_surface_count()!=n.mesh.get_surface_count():return null
-	_poses[id]={"key":key,"mesh":baked}
-	return baked
+	if key.is_empty() or not n.mesh is ArrayMesh:return {}
+	if _poses.has(id) and _poses[id].key==key:return _poses[id]
+	var mesh:Mesh=n.mesh
+	if n.get_blend_shape_count():
+		mesh=n.bake_mesh_from_current_blend_shape_mix()
+		if not mesh or mesh.get_surface_count()!=n.mesh.get_surface_count():return {}
+	var palette:Array=[]
+	var ref:=n.get_skin_reference()
+	if ref:
+		var skin:=ref.get_skin()
+		var rig:=n.get_node_or_null(n.skeleton) as Skeleton3D
+		if not rig or not skin or not skin.get_bind_count():return {}
+		for i in skin.get_bind_count():
+			var name:=skin.get_bind_name(i)
+			var b:=rig.find_bone(name) if not name.is_empty() else skin.get_bind_bone(i)
+			if b<0 or b>=rig.get_bone_count():return {}
+			palette.append(rig.get_bone_global_pose(b)*skin.get_bind_pose(i))
+	invalidate_stream(id)
+	_poses[id]={"key":key,"mesh":mesh,"palette":palette}
+	return _poses[id]
+
 const TAG_LIMIT:=1000000
 var _cache:Dictionary={}
 var _previous:Dictionary={}
@@ -126,6 +137,7 @@ func _page(t:Texture2D)->int:
 	return _pages[id]
 
 func clear_geometry()->void:
+	_source_arrays.clear()
 	_poses.clear()
 	_pose_keys.clear()
 	_revisions.clear()
@@ -133,9 +145,15 @@ func clear_geometry()->void:
 	_cache.clear()
 
 func invalidate(id:int)->void:
+	_source_arrays.erase(id)
 	for k in _poses.keys():
 		var key:Array=_poses[k].key
 		if key[0].get_instance_id()==id or (key[1] and key[1].get_skin().get_instance_id()==id):_poses.erase(k)
+	invalidate_stream(id)
+	_revisions.erase(id)
+	_mask_cache.erase(id)
+
+func invalidate_stream(id:int)->void:
 	# A mesh change can also mean a new name, material or vertex color.
 	# Keep the old stream for comparison. Published dictionaries are immutable.
 	if _cache.has(id):
@@ -144,8 +162,6 @@ func invalidate(id:int)->void:
 			entry=entry.duplicate()
 			entry["dirty"]=true
 			_cache[id][surface]=entry
-	_revisions.erase(id)
-	_mask_cache.erase(id)
 
 static func mesh_of(n:GeometryInstance3D)->Mesh:
 	return n.multimesh.mesh if n is MultiMeshInstance3D else n.mesh
@@ -154,11 +170,24 @@ static func material_of(n:GeometryInstance3D,s:int)->Material:
 	if n is MeshInstance3D:return n.get_active_material(s)
 	return n.material_override if n.material_override else n.multimesh.mesh.surface_get_material(s)
 
-func _prototype(mesh:Mesh,s:int)->Dictionary:
-	var id:=mesh.get_instance_id()
+func _prototype(mesh:Mesh,s:int,pose:Dictionary={},instance:int=0)->Dictionary:
+	var source:=mesh.get_instance_id()
+	var id:=instance if pose else source
 	if not _cache.has(id):_cache[id]={}
 	var old:Dictionary=_cache[id].get(s,{})
 	if old and not old.get("dirty",false):return old
+	if extended:
+		if not _source_arrays.has(source):_source_arrays[source]={}
+		if not _source_arrays[source].has(s):_source_arrays[source][s]=mesh.surface_get_arrays(s)
+		var packed:Dictionary=CageGraphicsSettings.pack_trace_surface(_source_arrays[source][s],pose.get("palette",[]))
+		if packed.is_empty():return {}
+		_serial+=1
+		packed.key=_serial
+		if old and old.positions==packed.positions:
+			packed.key=old.key
+			if old.attributes!=packed.attributes:_attributes_changed=true
+		_cache[id][s]=packed
+		return packed
 	var arrays:=mesh.surface_get_arrays(s)
 	if arrays.size()!=Mesh.ARRAY_MAX or not arrays[Mesh.ARRAY_VERTEX] is PackedVector3Array:return {}
 	var vertices:PackedVector3Array=arrays[Mesh.ARRAY_VERTEX]
@@ -205,7 +234,7 @@ func _prototype(mesh:Mesh,s:int)->Dictionary:
 	return proto
 
 func _material_error(n:GeometryInstance3D,mesh:Mesh,s:int,m:Material)->String:
-	if n is MeshInstance3D and mesh==n.mesh and (n.skin or (extended and n.get_skin_reference())):return "skin"
+	if n is MeshInstance3D and n.skin and not extended:return "skin"
 	if n.material_overlay:return "overlay"
 	if n.transparency!=0:return "transparency"
 	if mesh is ArrayMesh:
@@ -279,11 +308,15 @@ func capture(owner,candidates:Array,camera:Camera3D)->Dictionary:
 		if mm:copies=mm.instance_count if mm.visible_instance_count<0 else mini(mm.instance_count,mm.visible_instance_count)
 		var mesh:=mesh_of(n)
 		var mesh_id:=mesh.get_instance_id()
-		if extended and n is MeshInstance3D and (n.get_skin_reference() or n.get_blend_shape_count()):
+		var pose:Dictionary={}
+		var needs_pose:=false
+		if extended and n is MeshInstance3D and (n.skin or n.get_skin_reference() or n.get_blend_shape_count()):
 			live_poses[n.get_instance_id()]=true
-			var baked:=posed(n)
-			if baked:
-				mesh=baked
+			needs_pose=true
+			pose=pose_data(n)
+			if pose:
+				mesh=pose.mesh
+				live[n.get_instance_id()]=true
 				deformed+=1
 		live[mesh.get_instance_id()]=true
 		var accepted:=0
@@ -293,7 +326,7 @@ func capture(owner,candidates:Array,camera:Camera3D)->Dictionary:
 			if audit:audit.surface(mesh,s,copies)
 			var source:=material_of(n,s)
 			var m:=effective(source)
-			var error:=_material_error(n,mesh,s,m)
+			var error:="pose" if needs_pose and pose.is_empty() else _material_error(n,mesh,s,m)
 			var proto:Dictionary
 			var idx:=-1
 			var mat:=m as BaseMaterial3D
@@ -309,7 +342,7 @@ func capture(owner,candidates:Array,camera:Camera3D)->Dictionary:
 				cutoff=mat.alpha_scissor_threshold/mat.albedo_color.a
 				kind="scissor"
 			if error.is_empty():
-				proto=_prototype(mesh,s)
+				proto=_prototype(mesh,s,pose,n.get_instance_id())
 				if proto.is_empty():error="empty_or_invalid_surface"
 				elif not offsets.has(proto.key) and unique+proto.count>(524288 if extended else (131072 if owner.global_scope else 32768)):error="triangle_limit"
 				elif transforms.size()+copies>(MAX_BINDINGS if extended else 65536):error="binding_limit"
@@ -332,9 +365,10 @@ func capture(owner,candidates:Array,camera:Camera3D)->Dictionary:
 			var alb:=mat.albedo_color.srgb_to_linear() if mat else Color(.36,.36,.36)
 			var mirror:bool=owner._is_mirror(n) or (not owner.global_scope and mat and mat.metallic>=.9 and mat.roughness<=.15)
 			var emit:=Color.BLACK
-			if mat and mat.emission_enabled and mat.emission_operator==BaseMaterial3D.EMISSION_OP_ADD:
+			if mat and mat.emission_enabled and (extended or mat.emission_operator==BaseMaterial3D.EMISSION_OP_ADD):
 				emit=mat.emission.srgb_to_linear()*mat.emission_energy_multiplier*(mat.emission_intensity if physical else 1.)
 			var style:=((int(mat.diffuse_mode)&3)|((int(mat.specular_mode)&3)<<2)) if mat else 0
+			if extended and mat and mat.emission_enabled and mat.emission_operator==BaseMaterial3D.EMISSION_OP_MULTIPLY:style|=1024
 			if mat and mat.vertex_color_use_as_albedo:
 				if proto.painted:style|=16
 				if mat.vertex_color_is_srgb:style|=32
@@ -427,6 +461,8 @@ func capture(owner,candidates:Array,camera:Camera3D)->Dictionary:
 		if not live_poses.has(id):
 			_poses.erase(id)
 			_pose_keys.erase(id)
+	for id in _source_arrays.keys():
+		if not live.has(id):_source_arrays.erase(id)
 	for id in _cache.keys():
 		if not live.has(id):_cache.erase(id)
 	for id in _mask_cache.keys():

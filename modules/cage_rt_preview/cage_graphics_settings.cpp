@@ -27,6 +27,7 @@ bool CageGraphicsSettings::is_local_tracing_allowed(Node *controller) const {
 }
 PackedByteArray CageGraphicsSettings::build_compute_bvh(const PackedFloat32Array &p_vertices) const { return cage_build_compute_bvh(p_vertices); }
 void CageGraphicsSettings::_bind_methods(){
+ ClassDB::bind_method(D_METHOD("pack_trace_surface", "arrays", "palette"), &CageGraphicsSettings::pack_trace_surface);
  ClassDB::bind_method(D_METHOD("build_compute_bvh","vertices"),&CageGraphicsSettings::build_compute_bvh);
  ClassDB::bind_method(D_METHOD("partition_static_multimesh", "source", "cell_size", "displacement", "max_cells"), &CageGraphicsSettings::partition_static_multimesh, DEFVAL(0.0), DEFVAL(128));
  ClassDB::bind_method(D_METHOD("is_local_tracing_allowed", "controller"), &CageGraphicsSettings::is_local_tracing_allowed, DEFVAL(Variant()));

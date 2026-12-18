@@ -55,7 +55,7 @@ func run():
 	assert(f.rows.is_empty() and f.stats.instances==0)
 	check_authored(owner,cam)
 	check_reload(owner,cam,copies)
-	await check_extended(owner,cam)
+	check_extended(owner,cam)
 	owner.free()
 	print("SNAPSHOT V2 PASS")
 	quit()
@@ -151,14 +151,12 @@ func check_extended(owner,cam):
 	shader.set_meta("cage_rt_material",StandardMaterial3D.new())
 	obj.material_override=shader
 	rig.force_update_all_bone_transforms()
-	await process_frame
 	builder.pose_signature(owner,obj,[])
 	var rest:=builder.capture(owner,[obj],cam)
 	assert(rest.stats.deformed==1 and rest.stats.proxy_bindings==1)
 	assert(builder.capture(owner,[obj],cam).keys==rest.keys)
 	rig.set_bone_pose_position(0,Vector3(0,0,2))
 	rig.force_update_all_bone_transforms()
-	await process_frame
 	builder.pose_signature(owner,obj,[])
 	var moved:=builder.capture(owner,[obj],cam)
 	assert(moved.keys!=rest.keys and moved.rows[7]==rest.rows[7])
