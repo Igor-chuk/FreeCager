@@ -328,6 +328,16 @@ func capture(owner,candidates:Array,camera:Camera3D)->Dictionary:
 			if audit:audit.surface(mesh,s,copies)
 			var source:=material_of(n,s)
 			var m:=effective(source)
+			var water:bool=offline and n.is_class("CageWaterSurface3D") and n.supports_analytic_trace()
+			if water:
+				var strength:float=n.get_reflection_strength()
+				var tint:Color=n.get_water_color().srgb_to_linear()
+				var liquid:=StandardMaterial3D.new()
+				liquid.albedo_color=tint.lerp(Color(.87,.94,.96),strength*.68).linear_to_srgb()
+				liquid.metallic=strength
+				liquid.roughness=lerpf(.22,.035,strength)
+				liquid.metallic_specular=.55
+				m=liquid
 			var error:="pose" if needs_pose and pose.is_empty() else _material_error(n,mesh,s,m)
 			var proto:Dictionary
 			var idx:=-1
@@ -365,7 +375,7 @@ func capture(owner,candidates:Array,camera:Camera3D)->Dictionary:
 				continue
 			if source!=m:proxies+=copies
 			var alb:=mat.albedo_color.srgb_to_linear() if mat else Color(.36,.36,.36)
-			var mirror:bool=owner._is_mirror(n) or (not owner.global_scope and mat and mat.metallic>=.9 and mat.roughness<=.15)
+			var mirror:bool=(not water and owner._is_mirror(n)) or (not owner.global_scope and mat and mat.metallic>=.9 and mat.roughness<=.15)
 			var emit:=Color.BLACK
 			if mat and mat.emission_enabled and (extended or mat.emission_operator==BaseMaterial3D.EMISSION_OP_ADD):
 				emit=mat.emission.srgb_to_linear()*mat.emission_energy_multiplier*(mat.emission_intensity if physical else 1.)
@@ -400,7 +410,15 @@ func capture(owner,candidates:Array,camera:Camera3D)->Dictionary:
 			var layers:=int(n.layers)&0xfffff
 			var shadow:=int(n.cast_shadow)
 			var field:=PackedFloat32Array()
-			if offline and source is ShaderMaterial and source.has_meta("cage_final_waves"):
+			if water:
+				# The built-in analytic grid uses local xz. Negative exponent
+				# selects this coordinate space and a constant amplitude.
+				var k:float=TAU/n.get_wave_length()
+				var phase:float=n.get_wave_time()
+				var amp:float=n.get_wave_amplitude()
+				field=PackedFloat32Array([.8192319*k,.5734623*k,phase,0.,amp,0.,0.,-1.,
+					-.3713907*k*1.63,.9284767*k*1.63,-1.37*phase,0.,.32*amp,0.,0.,-1.])
+			elif offline and source is ShaderMaterial and source.has_meta("cage_final_waves"):
 				var data=source.get_meta("cage_final_waves")
 				var phase=source.get_shader_parameter("time")
 				if data is PackedFloat32Array and data.size()%8==0 and data.size()<=128:

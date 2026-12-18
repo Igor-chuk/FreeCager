@@ -145,3 +145,9 @@ for scene in F M W; do
   python3 "$g/run.py" "$B" "../final-$scene" --build-name linux-speed --scene "$scene" --mode rt --compute --v2 --extended --stable-history --secondary-lights --capture --warmup 3 --size 384x216 --trace-side 112 --final-samples 12 --final-size 192x108 --final-pose 180 --require-device A770
 done
 ```
+
+For the large instancing check, run the following against the candidate. Keep cells off in this RT series. Inspect snapshot_v2, coverage.main_us.snapshot, skipped counts and acceleration_v2 on each frame before comparing the two builds.
+
+```bash
+python3 "$g/run.py" "$B" ../arc-large --build-name linux-speed --scene F25 --mode rt --compute --v2 --extended --stable-history --secondary-lights --profile --warmup 1 --frames 2 --size 256x144 --trace-side 80 --require-device A770
+```

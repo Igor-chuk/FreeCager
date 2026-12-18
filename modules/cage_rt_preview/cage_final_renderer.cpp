@@ -302,11 +302,14 @@ bool CageFinalRenderer::Job::setup(const Dictionary &data) {
 				V slope;
 				for (int q = 0; q < wave.size(); q += 8) {
 					const float *term = wave.ptr() + q;
-					float theta = term[0] * world.x + term[1] * world.z + term[2];
+					const bool local_space = term[7] < 0;
+					const V point = local_space ? read3(v + 3 * k) : world;
+					float theta = term[0] * point.x + term[1] * point.z + term[2];
 					float factor = term[7] == 2 ? uv_y * uv_y : (term[7] == 1 ? uv_y : 1);
 					local += read3(term + 3) * (factor * (std::sin(theta) - term[6] * std::cos(2 * theta)));
-					if (term[4] != 0 && term[7] == 0) {
-						slope += tx.basis.xform_inv(V(term[0], 0, term[1])) * (term[4] * (std::cos(theta) + 2 * term[6] * std::sin(2 * theta)));
+					if (term[4] != 0 && term[7] <= 0) {
+						V gradient(term[0], 0, term[1]);
+						slope += (local_space ? gradient : tx.basis.xform_inv(gradient)) * (term[4] * (std::cos(theta) + 2 * term[6] * std::sin(2 * theta)));
 					}
 				}
 				if (!local.is_finite() || !slope.is_finite()) {

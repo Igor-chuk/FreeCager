@@ -131,6 +131,25 @@ func run():
 	var st:Dictionary=adaptive.get_status()
 	check(st.converged_pixels>0 and st.linear_samples<48*64*40,"adaptive convergence")
 	print("ADAPTIVE ",st)
+	# Freeze built-in water with an arbitrary object transform.
+	var pool:=CageWaterSurface3D.new()
+	pool.set_animate(false)
+	pool.set_surface_size(Vector2(4,4))
+	pool.set_wave_amplitude(.19)
+	pool.set_wave_time(.45)
+	pool.position=Vector3(0,.27,1)
+	pool.rotation.y=.72
+	stage.add_child(pool)
+	options.samples=2
+	var first=new_job()
+	finish(first)
+	check(first.get_status().wave_bindings==1 and first.get_status().wave_triangles>0,"built-in water captured")
+	pool.set_wave_time(1.48)
+	var second=new_job()
+	finish(second)
+	check(first.get_image("depth").get_data()!=second.get_image("depth").get_data(),"animated water geometry")
+	check(first.get_status().fingerprint!=second.get_status().fingerprint,"frozen wave time in checkpoint key")
+	print("WATER ",second.get_status().wave_triangles)
 	var report={"fixed":result,"adaptive":st,"failures":failures,"raw_rmse":errors[0],"denoised_rmse":errors[1],"exr_max":maximum}
 	FileAccess.open(out+"/report.json",FileAccess.WRITE).store_string(JSON.stringify(report,"  "))
 	print("FINAL CHECK ",failures)
